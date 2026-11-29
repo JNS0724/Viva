@@ -7,7 +7,7 @@ export interface AgentInfo {
   topicId?: string
   reason?: string, problem?: string, remembersHistory?: boolean
   modelValue?: string, effort?: string
-  models?: readonly { value: string, name: string, group?: string }[]
+  models?: readonly { value: string, name: string, group?: string, image?: boolean }[]
   efforts?: readonly { value: string, name: string }[]
   mcp?: { active: readonly string[], connecting?: readonly { name: string, reason: string }[], dropped: readonly { name: string, reason: string }[] }
 }

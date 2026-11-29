@@ -101,6 +101,7 @@ function discoveredPanel(discovery: Discovery, version: string, handlers: Handle
         }),
         h('span', { class: 'mono ellipsis', title: model.id, text: model.id }),
         model.name !== model.id ? h('span', { class: 'ext-detail ellipsis', text: model.name }) : null,
+        model.image ? h('span', { class: 'badge', text: t('models.reads.images') }) : null,
         model.contextWindow ? h('span', { class: 'ext-detail', text: t('models.discovery.context', { count: model.contextWindow }) }) : null)))),
     shown.length > MAX_SHOWN ? h('p', { class: 'help', text: t('models.discovery.more', { count: shown.length - MAX_SHOWN }) }) : null,
     shown.length === 0 ? h('p', { class: 'help', text: t('models.discovery.no.match') }) : null,

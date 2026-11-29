@@ -71,7 +71,7 @@ import { sameDir } from './work-dir.ts'
 import { registerWorkDirIpc } from './work-dir-ipc.ts'
 import { externalUrl } from './links.ts'
 import { createMcpConfigStore } from './mcp-config.ts'
-import { createModelStore, defaultModel, modelValue, parseModelValue, piAiProviders, providerEnv } from './model-providers.ts'
+import { createModelStore, defaultModel, modelSupportsImage, modelValue, parseModelValue, piAiProviders, providerEnv, selectImageModel } from './model-providers.ts'
 import { registerModelsIpc } from './models-ipc.ts'
 import { createPersonal } from './personal.ts'
 import { createPreferences } from './preferences.ts'
@@ -203,7 +203,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   const pendingHumanPrompts = new Map<string, { fingerprint: string, turnId: string, context(): ConversationContext, sources: readonly string[], started(): boolean, promise: Promise<IpcResults['agent:prompt']> }>()
   let closed = false
   const knownUnsentPrompts = new Set<string>()
-  let humanAdmission: { turnId: string, started: boolean, delivered(): void, current(): boolean, recovered(): void, topicId?: () => string } | null = null
+  let humanAdmission: { turnId: string, started: boolean, delivered(): void, current(): boolean, recovered(): void, rebound(nextAgent: Bridge): void, topicId?: () => string } | null = null
   function retireForegroundRequests() {
     try {
       if (!closed) knownUnsentPrompts.clear()
@@ -235,10 +235,30 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   const rendererContext = () => stoppedContext?.conversationId === sessions.current().id ? stoppedContext : sessions.context()
 
+  function decorateModelImages(info: AgentInfo): AgentInfo {
+    if (!info.models?.length) return info
+    const providers = modelStore.list()
+    return {
+      ...info,
+      models: info.models.map((item) => {
+        const parsed = parseModelValue(item.value)
+        return modelSupportsImage(parsed, providers) ? { ...item, image: true } : item
+      }),
+    }
+  }
+
   /** A push for the window, numbered by the event core (a transient one: what changes state goes through apply). */
   function emitToRenderer(event: HostEvent) {
-    if (event.type === 'ready') lastInfo = event.info
-    if (event.type === 'config') lastInfo = { ...lastInfo, ...event.info }
+    if (event.type === 'ready') {
+      const decorated = decorateModelImages(event.info)
+      lastInfo = decorated
+      event = { ...event, info: decorated }
+    }
+    if (event.type === 'config') {
+      const merged = decorateModelImages({ ...lastInfo, ...event.info })
+      lastInfo = merged
+      event = { ...event, info: merged }
+    }
     if (core) core.transient(event)
     else host.window.send({ ...event, seq: 0, transient: true })
     foregroundHistory?.receive(event)
@@ -275,6 +295,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** The pictures folder: where the user moved it, or in the app's data. */
   const imagesDir = () => preferences.get().imagesDir || path.join(userData, 'images')
   const workDirNow = sessions.cwd
+  let reconnectingForVision = false
 
   type DshContext = { config: Config, cwd: string, resumeSessionId: string | null, carryHistory?: boolean }
   const dsh = createDshLifecycle({
@@ -294,7 +315,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       scheduleRuns?.wake()
     },
     onGone: () => {
-      retireForegroundRequests()
+      if (!reconnectingForVision) retireForegroundRequests()
       taskRuntime?.dsh.gone(); unattended.gone()
       emitToRenderer({ type: 'memory_changed' })
       // Retired generations cannot deliver a final error/turn_end. Settle the foreground here too,
@@ -789,6 +810,16 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     }
   }
 
+  /** True only when restarting dsh to enable inline image admission will not interrupt any foreground, background, or unattended work. */
+  function canReconnectForImages(bridge: Bridge, insideActiveHumanTicket = false): boolean {
+    if (turn.active || stoppedContext !== null || bridge.needsRecovery() || sessions.isChanging() || bridge.isSwitching() || dsh.isQuitting()) return false
+    if (insideActiveHumanTicket ? foregroundRequests.hasWaiting() : foregroundRequests.busy()) return false
+    if ((bridge.busyTasks?.() ?? bridge.workingTasks?.() ?? 0) > 0) return false
+    if (taskRuntime?.hasActiveOrPending() ?? false) return false
+    if (unattended.busy()) return false
+    return true
+  }
+
   /** New models for the same conversation: dsh restarts and resumes the session on screen. */
   async function restartKeepingConversation() {
     await stopBridge()
@@ -894,7 +925,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       // keeps sending off while it switches; this holds for every other way in (the desktop island) too.
       if (agent.isSwitching()) throw new Error(switchingMessage())
       const retrying = operation !== undefined && (pendingHumanPrompts.has(JSON.stringify(operation))
-        || typeof operation === 'string' && !pictures.length && historyDb.promptDelivery(operation) === 'sent')
+        || typeof operation === 'string' && historyDb.promptDelivery(operation) === 'sent')
       // Following questions already shown while a turn ended register together
       // in FIFO order. A first delivery needs the host's definite not-sent receipt;
       // canonical replay arrays still undergo the owner's exact source checks.
@@ -923,13 +954,20 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     })
     ipcMain.handle('agent:cancel', async (_event, target) => {
       const agent = dsh.current
-      if (!agent || !sameContext(target, sessions.context())) return false
+      if (!sameContext(target, sessions.context())) return false
       if (turn.active && turn.id !== target.turnId) return false
       const queued = [...pendingHumanPrompts.values()].some(prompt => prompt.turnId === target.turnId
         && !prompt.started() && sameContext(target, prompt.context()))
       if (!turn.active && !queued) return false
+      if (!agent) {
+        if (!reconnectingForVision || !queued) return false
+        retireForegroundRequests()
+        emitToRenderer({ type: 'turn_end', stopReason: 'cancelled', context: sessions.context() })
+        return true
+      }
       if (await agent.cancel(target.sessionId)) return true
-      if (agent !== dsh.current || !sameContext(target, sessions.context()) || turn.active && turn.id !== target.turnId) return false
+      if (agent !== dsh.current && !reconnectingForVision
+        || !sameContext(target, sessions.context()) || turn.active && turn.id !== target.turnId) return false
       retireForegroundRequests()
       if (turn.active) finishForegroundTurn()
       emitToRenderer({ type: 'turn_end', stopReason: 'cancelled', context: sessions.context() })
@@ -954,14 +992,30 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     })
     ipcMain.handle('agent:set-config', async (_event, configId, value) => {
       if (!CONFIG_IDS.includes(configId)) throw new Error(`invalid config option: ${configId}`)
-      const info = await requireBridge().setConfig(configId, assertText(value, 'config value', 200))
+      const bridge = requireBridge()
+      const info = decorateModelImages(await bridge.setConfig(configId, assertText(value, 'config value', 200)))
       lastInfo = { ...lastInfo, ...info }
       const picked = configId === 'model' ? parseModelValue(value) : null
       if (picked) {
         modelStore.setLastModel(picked)
+        // dsh advertises inline prompt image admission once at ACP initialization from its startup model. When the user
+        // started on a text-only model and switches to an image-capable model while idle, reconnect once keeping the
+        // conversation so pasted images work immediately without losing context.
+        if (modelSupportsImage(picked, modelStore.list()) && !bridge.canSeeImages?.() && dsh.current === bridge && canReconnectForImages(bridge, false)) {
+          const origin = sessions.context()
+          await restartKeepingConversation()
+          if (dsh.current && sessions.context().conversationId === origin.conversationId && lastInfo.modelValue !== value) {
+            const synced = decorateModelImages(await dsh.current.setConfig('model', value))
+            lastInfo = { ...lastInfo, ...synced }
+            const context = sessions.context()
+            emitToRenderer({ type: 'config', info: lastInfo, ...(context.conversationId ? { context } : {}) })
+          }
+          emitToRenderer({ type: 'memory_changed' })
+          return lastInfo
+        }
         emitToRenderer({ type: 'memory_changed' })
       }
-      return info
+      return lastInfo
     })
     ipcMain.handle('agent:permission', (_event, requestId, optionId) => {
       const id = assertText(requestId, 'requestId', 200)
@@ -1023,7 +1077,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   /** A retained prompt keeps its original selection and operation through a report turn. */
   function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = []): Promise<IpcResults['agent:prompt']> {
-    const agent = requireBridge()
+    let agent = requireBridge()
     let origin = sessions.context()
     let originTopicId = sessions.topicId()
     const retained = foregroundRequests.deferred()
@@ -1039,8 +1093,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       && !historyDb.matchesPromptText([operation], question)) {
       return Promise.reject(new Error(t('main.memory.operation.conflict')))
     }
-    if (!pictures.length && typeof operation === 'string' && historyDb.promptDelivery(operation) === 'sent') {
-      // The native steer may have acknowledged while this report is still running.
+    if (typeof operation === 'string' && historyDb.promptDelivery(operation) === 'sent') {
+      // Already delivered (including a fast native steer or a retried image prompt).
       return historyDb.matchesPromptText([operation], question) ? Promise.resolve(undefined)
         : Promise.reject(new Error(t('main.memory.context.stale')))
     }
@@ -1081,6 +1135,18 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         const recovered = sessions.context()
         if (dsh.current !== agent || origin.conversationId !== recovered.conversationId
           || agent.currentSession() !== recovered.sessionId || sessions.isChanging()) throw new ForegroundRequestRetired()
+        origin = recovered
+        originTopicId = sessions.topicId()
+        if (userMessage && origin.conversationId && origin.sessionId) {
+          historyDb.rebindMessageSession(origin.conversationId, operation, origin.sessionId)
+        }
+      }, rebound(nextAgent: Bridge) {
+        const recovered = sessions.context()
+        if (!generation() || dsh.current !== nextAgent || origin.conversationId !== recovered.conversationId
+          || nextAgent.currentSession() !== recovered.sessionId || sessions.isChanging() || dsh.isQuitting()) {
+          throw new ForegroundRequestRetired()
+        }
+        agent = nextAgent
         origin = recovered
         originTopicId = sessions.topicId()
         if (userMessage && origin.conversationId && origin.sessionId) {
@@ -1129,11 +1195,48 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   /** chat.said's route: the question goes to the conversation on screen. */
   async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID()) {
-    const agent = requireBridge()
+    let agent = requireBridge()
     const admission = humanAdmission
     const assertAdmitted = () => { if (admission && !admission.current()) throw new ForegroundRequestRetired() }
     assertAdmitted()
     const replay = Array.isArray(operation)
+    if (pictures.length > 0) {
+      const providers = modelStore.list()
+      const activeChoice = parseModelValue(lastInfo.modelValue ?? '') ?? modelStore.lastModel()
+      let targetChoice = modelSupportsImage(activeChoice, providers) ? activeChoice : null
+      if (!targetChoice) {
+        const runtimePick = await agent.pickImageModel?.(activeChoice?.provider)
+        assertAdmitted()
+        targetChoice = runtimePick
+          ?? selectImageModel({ current: activeChoice, providers, hasDeepSeek: Boolean(currentConfig().apiKey) })
+      }
+      if (targetChoice) {
+        const targetValue = modelValue(targetChoice)
+        if (!agent.canSeeImages?.() && canReconnectForImages(agent, true)) {
+          modelStore.setLastModel(targetChoice)
+          reconnectingForVision = true
+          try {
+            await restartKeepingConversation()
+          } finally {
+            reconnectingForVision = false
+          }
+          const nextAgent = requireBridge()
+          admission?.rebound(nextAgent)
+          agent = nextAgent
+          assertAdmitted()
+        }
+        if (agent.canSeeImages?.() && lastInfo.modelValue !== targetValue) {
+          assertAdmitted()
+          modelStore.setLastModel(targetChoice)
+          const info = decorateModelImages(await agent.setConfig('model', targetValue))
+          lastInfo = { ...lastInfo, ...info }
+          assertAdmitted()
+          const context = sessions.context()
+          emitToRenderer({ type: 'config', info: lastInfo, ...(context.conversationId ? { context } : {}) })
+          emitToRenderer({ type: 'memory_changed' })
+        }
+      }
+    }
     const id = agent.currentSession()
     turn = { active: true, by: 'user', stopping: false, startedAt: Date.now(), id: admission?.turnId ?? randomUUID() }
     emitToRenderer({ type: 'turn_started', turnId: turn.id, by: 'user', context: sessions.context() })

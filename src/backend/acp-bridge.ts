@@ -36,6 +36,7 @@ import { createAssistantStream } from './assistant-stream.ts'
 import { createFreshSessions } from './fresh-sessions.ts'
 import { sessionTiming, type SessionTiming } from './session-timing.ts'
 import { describeConfig, describeError } from './session-info.ts'
+import { parseModelValue } from './model-providers.ts'
 import pkg from '../../package.json' with { type: 'json' }
 
 import { createToolBudgetWatchdog } from './tool-budget-watchdog.ts'
@@ -363,7 +364,20 @@ export function createAcpBridge({
       },
     },
     foreground: () => ({ sessionId, cwd: sessionCwd, config: configNow }), canResume: () => canResume, prepareFresh,
+    canSeeImages: () => seesImages, noImagesMessage,
     operations, permissions: broker, questions,
+    selectTaskModel: overlay ? async ({ sessionId: taskId, resumed, hasImages }) => {
+      const currentModelValue = configNow?.find(option => option.id === 'model')?.currentValue
+      const foregroundModel = typeof currentModelValue === 'string' ? parseModelValue(currentModelValue) ?? undefined : undefined
+      const routed = await routingDesk.routeTask({
+        sessionId: taskId,
+        preferredProvider: foregroundModel?.provider,
+        foregroundModel,
+        modality: hasImages ? 'require-image' : 'any',
+        resumed,
+      })
+      if (hasImages && !routed.ok) throw new Error(noImagesMessage())
+    } : undefined,
     preparePrompt: async (_id, text, meta) => {
       const origin = meta?.origin ?? 'router'
       const wrapped = withTaskRequestSource(text, randomUUID())
@@ -435,6 +449,7 @@ export function createAcpBridge({
     }))
     await measure('session.source', async () => {}, source)
     sessionId = response.sessionId
+    routingDesk.noteForeground(sessionId)
     onSessionCreated?.(sessionId, sessionCwd)
     prepareFresh()
     return { ...infoFrom(response.configOptions), resumed: false }
@@ -456,6 +471,7 @@ export function createAcpBridge({
       return openSession()
     }
     sessionId = resumeSessionId
+    routingDesk.noteForeground(sessionId)
     onSessionCreated?.(sessionId, sessionCwd)
     prepareFresh()
     return { ...infoFrom(response.configOptions), resumed: true }
@@ -492,6 +508,7 @@ export function createAcpBridge({
       retire(leaving, measure)
     }
     sessionId = targetSessionId
+    routingDesk.noteForeground(sessionId)
     sessionCwd = targetCwd
     prepareFresh()
     return { ...infoFrom(response.configOptions), resumed: true }
@@ -676,6 +693,7 @@ export function createAcpBridge({
         if (leaving) broker.cancelAll(leaving)
         // Detach immediately: a closing session must never update the new topic or ask for permission.
         sessionId = null
+        routingDesk.noteForeground(null)
         configNow = null
         for (const id of failedCloses) retire(id, measure)
         if (leaving) retire(leaving, measure)
@@ -787,6 +805,19 @@ export function createAcpBridge({
   const reportStatus = (session: string, reportId: string, token: string) => steering.reportStatus(session, reportId, token)
   /** The main conversation's session, as dsh knows it; null while there is none. */
   const currentSession = (): string | null => sessionId
+  /** Whether the running dsh connection advertised inline prompt image support at initialization. */
+  const canSeeImages = (): boolean => seesImages
+
+  /** Queries the runtime model pool for a healthy, idle vision-capable model when the foreground session sends images. */
+  async function pickImageModel(preferredProvider?: string): Promise<{ provider: string, model: string } | null> {
+    if (!overlay || !sessionId || !child?.connected) return null
+    const routed = await routingDesk.routeTask({
+      sessionId,
+      preferredProvider,
+      modality: 'require-image',
+    })
+    return routed.ok && routed.provider && routed.model ? { provider: routed.provider, model: routed.model } : null
+  }
 
   /** optionId: the option picked, or null to turn it down without one. */
   function respondPermission(requestId: string, optionId: string | null) {
@@ -848,6 +879,8 @@ export function createAcpBridge({
 
   /** Background tasks working right now: a turn running, not waiting on the user's permission. */
   const workingTasks = taskSessions.workingCount
+  /** Background task sessions acquiring, retiring, preparing, or actively running on this connection. */
+  const busyTasks = taskSessions.busyCount
 
   /** One call to dsh's plugin manager for the plugins page; refused while dsh is not running. */
   function plugins(op: PluginsOp, args: Record<string, unknown> = {}): Promise<PluginsResult> {
@@ -874,5 +907,5 @@ export function createAcpBridge({
     return promptTask(taskId, text, meta, images)
   }
 
-  return { applyMcp, restartMcp, start, prompt, steer, deliverReport, reportStatus, currentSession, fork, resumeTask, startTask, startUnattendedTask, promptTask: promptTaskWithImages, canReadImages: () => seesImages, cancelTask, closeTask, steerTask, cancel, newSession, switchSession, reloadSession, setConfig, respondPermission, answerQuestion, taskWaits, sessionWaits, provideSecrets, plugins, workingTasks, needsRecovery: () => recoveryRequired, isSwitching, dispose, pid, memoryOwnerPid, memory }
+  return { applyMcp, restartMcp, start, prompt, steer, deliverReport, reportStatus, currentSession, canSeeImages, pickImageModel, fork, resumeTask, startTask, startUnattendedTask, promptTask: promptTaskWithImages, canReadImages: () => seesImages, cancelTask, closeTask, steerTask, cancel, newSession, switchSession, reloadSession, setConfig, respondPermission, answerQuestion, taskWaits, sessionWaits, provideSecrets, plugins, workingTasks, busyTasks, needsRecovery: () => recoveryRequired, isSwitching, dispose, pid, memoryOwnerPid, memory }
 }

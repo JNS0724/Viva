@@ -26,6 +26,27 @@ export type RoutingDecided = { type: 'routing_decided', version: 1, id: string }
 export const FAST_OUTCOMES = ['handed', 'deferred', 'late', 'failed'] as const
 export type FastOutcome = (typeof FAST_OUTCOMES)[number]
 export type RoutingFast = { type: 'routing_fast', version: 1, sessionId: string, requestId: string, outcome: FastOutcome, reason: string | null, ms: number }
+export const TASK_MODALITIES = ['any', 'require-image'] as const
+export type TaskModality = (typeof TASK_MODALITIES)[number]
+export type RoutingForeground = { type: 'routing_foreground', version: 1, sessionId: string | null }
+export type RoutingTaskRoute = {
+  type: 'routing_task_route'
+  version: 1
+  id: string
+  sessionId: string
+  preferredProvider?: string
+  foregroundModel?: { provider: string, model: string }
+  modality?: TaskModality
+  resumed?: boolean
+}
+export type RoutingTaskRouted = {
+  type: 'routing_task_routed'
+  version: 1
+  id: string
+  ok: boolean
+  provider?: string
+  model?: string
+}
 
 const MAX_ID_CHARS = 200
 const MAX_REASON_CHARS = 2000
@@ -69,4 +90,45 @@ export function asFast(value: unknown): RoutingFast | null {
   const reason = typeof m?.reason === 'string' ? m.reason.slice(0, MAX_CODE_CHARS) : null
   return m && id(m.sessionId) && id(m.requestId) && outcome && typeof m.ms === 'number' && Number.isFinite(m.ms) && m.ms >= 0
     ? { type: 'routing_fast', version: 1, sessionId: m.sessionId, requestId: m.requestId, outcome, reason, ms: Math.round(m.ms) } : null
+}
+export function asForeground(value: unknown): RoutingForeground | null {
+  const m = of(value, 'routing_foreground')
+  if (!m) return null
+  if (m.sessionId === null) return { type: 'routing_foreground', version: 1, sessionId: null }
+  return id(m.sessionId) ? { type: 'routing_foreground', version: 1, sessionId: m.sessionId } : null
+}
+export function asTaskRoute(value: unknown): RoutingTaskRoute | null {
+  const m = of(value, 'routing_task_route')
+  if (!m || !id(m.id) || !id(m.sessionId)) return null
+  const preferredProvider = id(m.preferredProvider) ? m.preferredProvider : undefined
+  const fgRaw = record(m.foregroundModel)
+  const foregroundModel = fgRaw && id(fgRaw.provider) && id(fgRaw.model)
+    ? { provider: fgRaw.provider, model: fgRaw.model }
+    : undefined
+  const modality = TASK_MODALITIES.find(known => known === m.modality)
+  const resumed = typeof m.resumed === 'boolean' ? m.resumed : undefined
+  return {
+    type: 'routing_task_route',
+    version: 1,
+    id: m.id,
+    sessionId: m.sessionId,
+    ...(preferredProvider ? { preferredProvider } : {}),
+    ...(foregroundModel ? { foregroundModel } : {}),
+    ...(modality ? { modality } : {}),
+    ...(resumed !== undefined ? { resumed } : {}),
+  }
+}
+export function asTaskRouted(value: unknown): RoutingTaskRouted | null {
+  const m = of(value, 'routing_task_routed')
+  if (!m || !id(m.id) || typeof m.ok !== 'boolean') return null
+  const provider = id(m.provider) ? m.provider : undefined
+  const model = id(m.model) ? m.model : undefined
+  return {
+    type: 'routing_task_routed',
+    version: 1,
+    id: m.id,
+    ok: m.ok,
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+  }
 }

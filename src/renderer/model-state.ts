@@ -63,8 +63,8 @@ export function adoptPicked(draft: ModelDraft, current: readonly ModelRow[]): Pi
   const have = new Set(kept.map((row) => row.id.trim()))
   const picked = new Set(draft.discovery.picked)
   const adding = (draft.discovery.found ?? []).filter((model) => picked.has(model.id) && !have.has(model.id))
-  const rows = [...kept, ...adding.map(({ id, contextWindow, maxTokens }, index) => ({
-    key: draft.nextKey + index, id, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}),
+  const rows = [...kept, ...adding.map(({ id, contextWindow, maxTokens, image }, index) => ({
+    key: draft.nextKey + index, id, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}), ...(image ? { image: true } : {}),
   }))]
   return { rows, nextKey: draft.nextKey + adding.length, discovery: NO_DISCOVERY }
 }

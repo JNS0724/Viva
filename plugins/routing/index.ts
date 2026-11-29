@@ -27,6 +27,7 @@ import { SUBAGENT_TOOLS } from '../../src/shared/subagent-tools.ts'
 import { stepNote, withIncoming } from './lib/recent-tasks.ts'
 import { routingModelHistory } from './lib/model-history.ts'
 import { completeFastRouting } from './lib/model-call.ts'
+import { createRuntimeModelPool } from './lib/runtime-pool.ts'
 import { enableMainToolBudgets, executeToolCall, isMemoryTool } from '../../src/shared/node/tool-call-budget.ts'
 
 export const name = 'viva-routing'
@@ -92,14 +93,22 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     if (agent.session.header.origin !== 'subagent') return
     agent.ctx.tools.restrict({ allow: SUBAGENT_TOOLS.filter(tool => ctx.tools.get(tool)) })
   }
+  const runtimePool = createRuntimeModelPool(ctx, {
+    isMainSession: sessionId => mains.has(sessionId),
+  })
   ctx.on('agent/created', ({ agent }) => { narrow(agent); narrowSubagent(agent); return undefined })
 
   const host = createHostChannel(port, {
     onBind: (sessionId) => {
       mains.add(sessionId)
+      runtimePool.noteMainBound(sessionId)
       const agent = ctx.agents.get(SessionId(sessionId))
       if (agent) narrow(agent)
     },
+    onForeground: (sessionId) => {
+      runtimePool.setForegroundSession(sessionId)
+    },
+    onRouteTask: (request) => runtimePool.routeTaskSession(request),
   })
   const tasks = createTasksChannel({ send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) }, TASK_LIST_WAIT_MS)
   const onSteer = (raw: unknown) => {
@@ -154,11 +163,23 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     return decision.allowed ? next() : { kind: 'deny', reason: decision.reason ?? '' }
   }, { prepend: true })
 
-  ctx.on('tools/execute', (exec, next) => {
-    if (!mains.has(String(exec.agent?.session.id ?? '')) || isMemoryTool(exec.name)) return next()
-    const layer = layerOf(exec.name)
-    return executeToolCall(exec, next, { declared: ctx.tools.get(exec.name, exec.agent, exec.toolSet)?.timeoutMs,
-      mutates: layer === 'app-change' || layer === 'route', cooperativeReceipt: exec.name === ROUTE_TOOL })
+  ctx.on('tools/execute', async (exec, next) => {
+    const id = String(exec.agent?.session.id ?? '')
+    if (mains.has(id) && !isMemoryTool(exec.name)) {
+      const layer = layerOf(exec.name)
+      return executeToolCall(exec, next, { declared: ctx.tools.get(exec.name, exec.agent, exec.toolSet)?.timeoutMs,
+        mutates: layer === 'app-change' || layer === 'route', cooperativeReceipt: exec.name === ROUTE_TOOL })
+    }
+    const result = await next()
+    const code = (result as { isError?: boolean, error?: { info?: { code?: unknown } } } | null)?.error?.info?.code
+    if (result?.isError && exec.agent && exec.name === 'read_image' && code === 'IMAGE_UNSUPPORTED_MODEL' && !mains.has(id)) {
+      const switched = await runtimePool.upgradeToImageModel(exec.agent).catch(() => null)
+      if (switched) {
+        const deferContext = (exec as unknown as { deferContext?: (msg: ReturnType<typeof userNote>) => void }).deferContext
+        deferContext?.call(exec, userNote(`【读图模型已切换】已自动切换至支持读图的模型 ${switched.model}，请立即重新调用 read_image 读取该图片。`))
+      }
+    }
+    return result
   })
 
   /** commit_route, registered on each main agent: the plan goes to the app, which decides it (lib/host.ts). */
@@ -246,7 +267,10 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     const listed = fastTasks(await tasks.request({ op: 'list', limit: 30 }, sessionId, signal))
     if (!stillOn()) return { decided: null, reason: 'turn ended' }
     const history = routingModelHistory(agent.session)
-    const decision = parseFastDecision(await completeFastRouting(ctx, agent, fastInput({ recent: history.recent, tasks: listed, words }), signal, history.current), listed)
+    const decision = parseFastDecision(
+      await completeFastRouting(ctx, agent, fastInput({ recent: history.recent, tasks: listed, words }), signal, history.current, runtimePool.service),
+      listed,
+    )
     if (!history.current()) return { decided: null, reason: 'context changed' }
     if (!stillOn()) return { decided: null, reason: 'turn ended' }
     if (decision.decision === 'defer') return { decided: null, reason: deferCode(decision) }

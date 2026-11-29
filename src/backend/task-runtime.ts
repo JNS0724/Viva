@@ -985,6 +985,8 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     },
     /** Results back in the conversation (task-reports.ts). */
     reports: { superseded },
+    /** True while any background task is running, waiting on the user, or reserving a slot to start/resume. */
+    hasActiveOrPending: () => registry.live() + places.size > 0,
   }
 }
 export type TaskRuntime = ReturnType<typeof createTaskRuntime>

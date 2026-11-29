@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { LONG_TOOL_TIMEOUT_MS } from '../../../src/shared/request-budget.ts'
 import { RequestTimeout } from '../../../src/shared/request-budget.ts'
-import { asBind, asDecided, type Decided, type FastOutcome } from '../../../src/shared/request-routing/channel.ts'
+import { asBind, asDecided, asForeground, asTaskRoute, type Decided, type FastOutcome, type RoutingTaskRoute } from '../../../src/shared/request-routing/channel.ts'
 
 /** Starting a task can take a while (dsh opens its session and connects the user's MCP servers). */
 const DECIDE_WAIT_MS = LONG_TOOL_TIMEOUT_MS
@@ -17,8 +17,10 @@ const DECIDE_WAIT_MS = LONG_TOOL_TIMEOUT_MS
  */
 export interface Unanswered { accepted: 'unanswered', reason: string }
 
-export function createHostChannel(port: NodeJS.Process, { onBind }: {
+export function createHostChannel(port: NodeJS.Process, { onBind, onForeground, onRouteTask }: {
   onBind: (sessionId: string) => void
+  onForeground?: (sessionId: string | null) => void
+  onRouteTask?: (request: Omit<RoutingTaskRoute, 'type' | 'version' | 'id'>) => Promise<{ ok: boolean, provider?: string, model?: string }>
 }) {
   const waiting = new Map<string, (decided: Decided | Unanswered) => void>()
   const send = (message: object) => { if (port.connected) port.send!(message, () => {}) }
@@ -28,6 +30,36 @@ export function createHostChannel(port: NodeJS.Process, { onBind }: {
     if (bind) {
       onBind(bind.sessionId)
       send({ type: 'routing_bound', version: 1, id: bind.id })
+      return
+    }
+    const fg = asForeground(message)
+    if (fg) {
+      onForeground?.(fg.sessionId)
+      return
+    }
+    const routeTask = asTaskRoute(message)
+    if (routeTask) {
+      if (!onRouteTask) {
+        send({ type: 'routing_task_routed', version: 1, id: routeTask.id, ok: false })
+        return
+      }
+      void onRouteTask({
+        sessionId: routeTask.sessionId,
+        ...(routeTask.preferredProvider ? { preferredProvider: routeTask.preferredProvider } : {}),
+        ...(routeTask.foregroundModel ? { foregroundModel: routeTask.foregroundModel } : {}),
+        ...(routeTask.modality ? { modality: routeTask.modality } : {}),
+        ...(routeTask.resumed !== undefined ? { resumed: routeTask.resumed } : {}),
+      }).then(
+        result => send({
+          type: 'routing_task_routed',
+          version: 1,
+          id: routeTask.id,
+          ok: result.ok,
+          ...(result.provider ? { provider: result.provider } : {}),
+          ...(result.model ? { model: result.model } : {}),
+        }),
+        () => send({ type: 'routing_task_routed', version: 1, id: routeTask.id, ok: false }),
+      )
       return
     }
     const decided = asDecided(message)

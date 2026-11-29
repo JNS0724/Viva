@@ -5,7 +5,7 @@ import { initialTheme, type ThemeSlice } from '../theme-state.ts'
 import type { ThemePreference } from '../../shared/theme.ts'
 import { formatSize } from '../selectors.ts'
 import { h, keepingInput, label } from './dom.ts'
-import { modelsSection } from './models.ts'
+import { customProviderStatus, modelsSection } from './models.ts'
 import { diagnosticsSection } from './diagnostics.ts'
 import { initialDiagnostics } from '../diagnostics-state.ts'
 
@@ -20,7 +20,7 @@ let SOURCE_COPY: Readonly<Record<string, string>> = { saved: t("settings.saved.o
 function keyStatus(settings: Settings) {
   return h('div', { class: 'key-status', 'data-has-key': String(settings.hasKey) },
     h('div', { class: 'key-status-copy' },
-      label('DeepSeek key'),
+      label(t('settings.deepseek.api')),
       h('span', { class: 'key-status-text', text: settings.hasKey ? SOURCE_COPY[settings.source] : t("settings.no.key.entered.yet") })),
     h('span', { class: 'key-hint', text: settings.hasKey ? settings.keyHint : '----' }))
 }
@@ -73,6 +73,31 @@ function feedback(settings: Settings) {
   if (settings.error) return h('p', { class: 'form-error', role: 'alert', text: settings.error })
   if (settings.notice) return h('p', { class: 'form-notice', role: 'status', text: settings.notice })
   return null
+}
+
+function deepseekSection(settings: Settings, form: HTMLElement) {
+  return h('section', { class: 'ext model-access-card', 'aria-label': t('settings.deepseek.api') },
+    h('h3', { class: 'profile-heading', text: t('settings.deepseek.api') }),
+    form,
+    feedback(settings),
+    h('p', {
+      class: 'help',
+      id: 'settings-help',
+      text: t("settings.encrypted.on.this.computer.only.the.last"),
+    }))
+}
+
+function modelAccessSection(settings: Settings, models: State['models'], form: HTMLElement, handlers: Handlers) {
+  return h('section', { class: 'model-access', 'aria-label': t('settings.model.access') },
+    h('div', { class: 'pref-copy' },
+      label(t('settings.model.access')),
+      h('p', { class: 'help', text: t('settings.model.access.help') })),
+    h('div', { class: 'model-access-status' },
+      customProviderStatus(models),
+      keyStatus(settings)),
+    h('div', { class: 'model-access-panels' },
+      modelsSection(models, handlers),
+      deepseekSection(settings, form)))
 }
 
 /** The shortcut as the keyboard of this platform writes it. */
@@ -234,15 +259,7 @@ export function renderSettings(
       h('h2', { class: 'settings-title', id: 'settings-title', text: t("settings.settings") }),
       languageControl(),
       themeControl(latestTheme.get(container) ?? theme, handlers),
-      keyStatus(settings),
-      form,
-      feedback(settings),
-      h('p', {
-        class: 'help',
-        id: 'settings-help',
-        text: t("settings.encrypted.on.this.computer.only.the.last"),
-      }),
-      modelsSection(models, handlers),
+      modelAccessSection(settings, models, form, handlers),
       deskSection(settings, handlers),
       webSearchSection(settings, handlers),
       imagesSection(settings, handlers),
@@ -250,7 +267,8 @@ export function renderSettings(
       h('section', { class: 'ext', 'aria-label': t("handoff.privacy.title") },
         h('span', { class: 'profile-heading', text: t("handoff.privacy.title") }),
         h('p', { class: 'help', text: t("handoff.privacy.scope") })))))
-  if (isFirstShow && !input.disabled) input.focus()
+  const needsSetupKey = !settings.hasKey && models.loaded && models.providers.length === 0 && !models.draft
+  if (isFirstShow && needsSetupKey && !input.disabled) input.focus()
 }
 
 onLocaleChange(() => {

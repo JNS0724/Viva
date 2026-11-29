@@ -3,7 +3,7 @@
 export type ModelEntry = Readonly<{ id: string, contextWindow?: number, maxTokens?: number, image?: boolean }>
 
 /** A model the endpoint listed (model-discovery.ts). */
-export type DiscoveredModel = Readonly<{ id: string, name: string, contextWindow?: number, maxTokens?: number }>
+export type DiscoveredModel = Readonly<{ id: string, name: string, contextWindow?: number, maxTokens?: number, image?: boolean }>
 
 /** A row of the form: a key that names its fields, and what they start with; what is typed stays in them. */
 export type ModelRow = Readonly<{ key: number } & ModelEntry>

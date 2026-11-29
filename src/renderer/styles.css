@@ -42,6 +42,10 @@
   --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', Consolas, Menlo, Monaco, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace;
   --font-dot: 'Doto', 'JetBrains Mono', ui-monospace, monospace;
   --radius-tile: 28px;
+  --model-access-gap: 14px;
+  --model-access-status-gap: 12px;
+  --model-access-card-pad: 18px;
+  --model-access-card-radius: 16px;
   /* main's window-options.ts TITLEBAR_HEIGHT matches it; the vertical badge (view/island-dom.ts) sits inside with her 46px portrait on the same midline as the window buttons. */
   --titlebar-h: 72px;
   --island-h: 64px;
@@ -904,6 +908,8 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
 .model-option:hover { background: var(--raised); }
 .model-option[aria-pressed="true"] { border-color: var(--accent); background: var(--raised); }
 .model-option-name { font-size: 14px; font-weight: 700; }
+/* Vision badge beside the model name in the composer picker (view/model-picker.ts). */
+.model-option-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink-2); flex: none; }
 .model-option-group { font-size: 12px; color: var(--ink-3); }
 .model-check { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .effort-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--panel-2); border-radius: 10px; }
@@ -921,6 +927,15 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
 .settings { display: flex; flex-direction: column; gap: 18px; }
 .settings > .row-between .label { color: var(--ink-3); }
 .settings-title { margin: 0; font-size: 28px; font-weight: 700; }
+/* Peer model access section: custom providers and DeepSeek API side by side (view/settings.ts, view/models.ts). */
+.model-access { display: flex; flex-direction: column; gap: var(--model-access-gap); }
+.model-access > .pref-copy > .label { color: var(--ink-3); }
+.model-access-status { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--model-access-status-gap); }
+.model-access-panels { display: flex; flex-direction: column; gap: var(--model-access-gap); }
+.model-access-card { padding: var(--model-access-card-pad); border-radius: var(--model-access-card-radius); border: 1px solid var(--line); background: var(--panel); border-top: 1px solid var(--line); }
+@media (max-width: 720px) {
+  .model-access-status { grid-template-columns: minmax(0, 1fr); }
+}
 .key-status { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; border-radius: 20px; padding: 18px 20px; background: var(--raised); }
 .key-status[data-has-key="true"] { background: var(--accent); color: var(--bg); }
 .key-status-copy { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
