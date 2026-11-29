@@ -121,6 +121,17 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'chat')
 
+  // Open 查看过程 on the finished turn and inspect its read-only model call prompt detail.
+  await run(win, `[...document.querySelectorAll('#thread button.receipt')].at(-1)?.click()`)
+  await until(win, `[...document.querySelectorAll('.drawer .trace-node')].some((el) => el.dataset.traceKey?.startsWith('model-'))`, 'the trace model node')
+  await run(win, `[...document.querySelectorAll('.drawer .trace-node')].filter((el) => el.dataset.traceKey?.startsWith('model-')).at(-1)?.click()`)
+  await until(win, q('.drawer .trace-model-overview'), 'the read-only model prompt detail')
+  await run(win, `[...document.querySelectorAll('#thread .msg-user-row')].at(-1).scrollIntoView({ block: 'start' })`)
+  await wait(UI_WAIT_MS)
+  await capture(win, outDir, 'agent-activity-detail')
+  await run(win, `document.getElementById('toggle-drawer').click()`)
+  await until(win, `document.getElementById('drawer').dataset.open !== 'true'`, 'the drawer closed')
+
   // 自动 lets ordinary steps through and asks before removing files, so the cleanup shows its permission card.
   await run(win, `${q('#perm-area .perm-chip')}.click()`)
   await run(win, `${q('#perm-area .perm-item[data-level="auto"]')}.click()`)
