@@ -8,9 +8,7 @@ import type { Menu as ElectronMenu, NativeImage, Tray as ElectronTray } from 'el
  * running there. Clicking it, or 打开 Viva in its menu, brings the window back; 退出 Viva quits.
  */
 const TOOLTIP = 'Viva'
-
-/** macOS takes a black template image and colours it to suit the menu bar; Windows shows the app icon. */
-const iconFile = (platform: string) => (platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')
+const ICON_FILE = 'tray.png'
 
 /** Electron's Tray, Menu and nativeImage, handed in so the tray can be tested without Electron. */
 interface TrayDeps {
@@ -31,8 +29,8 @@ interface TrayDeps {
 export function createTray({ Tray, Menu, nativeImage, iconDir, platform, onOpen, onQuit, onDiagnosticsExport, onDiagnosticsOpen, onDiagnosticsClear, onDiagnosticsDebug, onDiagnosticsDebugStop }: TrayDeps): {
   destroy: () => void, refresh: () => void,
 } {
-  const image = nativeImage.createFromPath(path.join(iconDir, iconFile(platform)))
-  if (platform === 'darwin') image.setTemplateImage(true)
+  const image = nativeImage.createFromPath(path.join(iconDir, ICON_FILE))
+  image.setTemplateImage(false)
   const tray = new Tray(image as NativeImage)
 
   function refresh() {

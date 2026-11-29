@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "reviewedOn": "2026-11-28",
+  "reviewedOn": "2026-11-29",
   "pairs": [
     {
       "en": "README.md",
       "zh": "README.zh-CN.md",
-      "enHash": "8b298e9825b6144d059c4eaf78068e2bea2c28995b52176ae08c82fa48485df2",
-      "zhHash": "e5689d50bdc7aaf40eadf6eeffd7a05b1ab662321831e88cc5916e7a6983927f"
+      "enHash": "f71fc2437b622331c528d4c4ebdb50ac9d69dc1e499a7970162796734e93aad6",
+      "zhHash": "22ce60d000f4329279cd4b7bc7a7e0030082a5be884dd9b888ccb4b814e7e64e"
     },
     {
       "en": "docs/development.md",

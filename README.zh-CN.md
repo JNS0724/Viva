@@ -2,57 +2,79 @@
 
 <div align="center">
 
-<img src="docs/images/icon.png" width="96" alt="Viva 的图标：一只黑猫">
+<img src="docs/images/icon.png" width="96" alt="Viva 的女仆图标">
 
 # Viva
 
-**会主动跟进的桌面 AI 助手。**<br>
-你随口说的事，它记着；到点替你做好，直接发回主对话；动手之前先问你。
+**会主动跟进、也会替你分担的桌面 AI 助手。**<br>
+主对话理解上下文并调度后台任务；随口提的事到点做好，直接发回主对话；动手之前先问你。
 
 [![最新版本](https://img.shields.io/github/v/release/JNS0724/Viva?include_prereleases&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/JNS0724/Viva/releases)
 [![检查](https://github.com/JNS0724/Viva/actions/workflows/check.yml/badge.svg)](https://github.com/JNS0724/Viva/actions/workflows/check.yml)
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows-5AA9FF)](#下载安装)
 [![许可证](https://img.shields.io/github/license/JNS0724/Viva?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
 
-[下载](https://github.com/JNS0724/Viva/releases) · [功能说明](docs/features.zh-CN.md) · [开发](docs/development.zh-CN.md)
+[下载](https://github.com/JNS0724/Viva/releases) · [功能说明](docs/features.zh-CN.md) · [系统设计](docs/system-design.zh-CN.md) · [开发](docs/development.zh-CN.md)
 
-<img src="docs/images/demo.gif" width="880" alt="定时任务演示（旧版界面录屏）：说「周五下班前要交周报」，出现「要我定时做吗」卡片并确认定时">
+<img src="docs/images/demo.gif" width="880" alt="定时任务的全过程：说「周五下班前要交周报」，出现「要我定时做吗」卡片，点定时保存，在「定时任务」页查看安排">
 
-<sub>真实应用录屏（旧版界面）：说一句 → 它提议定时 → 你点头确认。现版本到点后直接把结果发回主对话。</sub>
+<sub>真实应用的录屏：说一句 → 它提议定时 → 你点头保存 → 到点无人值守运行并直接把结果发回主对话。</sub>
 
 </div>
 
-> Viva 是个人项目，不是 DeepSeek 的官方产品。它基于 DeepSeek 开源的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh），可以连接 DeepSeek，也可以连接兼容 OpenAI 或 Anthropic 接口的其他模型。
+> Viva 是个人项目，不是 DeepSeek 的官方产品。它基于 DeepSeek 开源的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh），可同时接入自定义提供方（兼容 OpenAI 或 Anthropic 接口）与 DeepSeek API。
+>
+> 设置中可独立切换界面语言（跟随系统 / 简体中文 / English）与外观主题（深海蓝深色 / 晴海瓷白浅色 / 跟随系统），不影响对话语言与当前会话。
 
 ## 为什么是 Viva
 
-大多数 AI 助手要等你开口。可工作里真正费心的，常常是「周五前要交周报」「合同明天到期」这种说过就忘的事。
+大多数 AI 助手要等你开口、让你守着跑完。可日常工作里真正费心的，往往是两件事：说过就忘的后续事项，以及一做起来就打断当前思路的多步杂活。
 
-- **它会主动**：从你说的话里听出以后要做的事，问你要不要定时。
-- **但不越界**：只定你点了头的事；到点运行按你选的权限档位，需要确认的没人在场就不做。
-- **一切靠说**：定、改、暂停、删除，在对话里说一句就行。
+- **它会主动跟进**：从你说的话里听出以后要做的事，问你要不要定时；到点自动跑完，把结果送回主对话并通知你。
+- **主对话不卡手**：主会话专注理解、检索背景与分派请求，调研、改文件、跑命令自动交给独立的后台会话；工作中随时插话，明确的新活走快速旁路直接派给后台。
+- **始终在你的边界内**：定时只定你点过头的事，无人值守运行时凡需确认的操作一律拒绝；有风险的修改和命令先弹确认卡片问你。
 
 ## 亮点
 
 ### 要我定时做吗？
 
-说「周五下班前要交周报，到时候帮我起草」，模型把要做的事写成一段提示词，对话下面出现一张卡片：什么时候、做什么，都写清楚了。点「定时」才会保存。时间可以是一次、每天、每周或 cron。之后想改时间、暂停或删掉，在对话里说一句就行。
+说「周五下班前要交周报，到时候帮我按上周的格式起草」，模型把要做的事写成自包含的提示词，那一轮下面出现一张卡片：什么时候、做什么一目了然。可以直接在卡片上点「修改」调整名称、内容或频率（一次、每天、每周、每月或 cron），点「定时」才会保存；之后想改时间、暂停或删掉，在对话里说一句就行。
 
-<img src="docs/images/schedule-card.png" alt="「要我定时做吗」卡片：周报，每周五 16:00，按上周的模板起草本周周报">
+<table>
+<tr>
+<td width="50%"><img src="docs/images/schedule-card.png" alt="「要我定时做吗」卡片：周报，每周五 16:00，支持定时、修改或不用"></td>
+<td width="50%"><img src="docs/images/schedules-page.png" alt="定时任务子页面：查看已安排的周报定时，支持暂停、恢复或删除"></td>
+</tr>
+<tr>
+<td align="center"><sub>提议定时：卡片上可直接修改时间与内容，点头才保存</sub></td>
+<td align="center"><sub>定时任务页：集中管理接下来与已暂停的定时安排</sub></td>
+</tr>
+</table>
 
 ### 到点运行，结果直投主对话
 
-到点时，提示词在一个单独的无人值守会话里运行，按你选的权限档位执行；按那个档位要弹窗确认的直接拒绝，不会等你，因为那时没人在。它的回答直接发回主对话，并发一条桌面通知，点击即可唤起 Viva 主窗口。错过的（电脑睡着、Viva 关着）下次启动补上，每次到点只跑一次。
+到点时，提示词在单独的无人值守会话里按你选的权限档位运行；按该档位本该弹窗确认的操作直接拒绝，不会干等。它的回答直接送回主对话（附折叠回执与原文），同时发出桌面通知，点击即可回到 Viva。电脑休眠或应用关闭期间错过的定时，下次启动自动补跑最近一次。
 
-已安排的定时集中在独立的「定时任务」子页面里，与「后台」分开，可以随时查看、暂停、恢复或删除。
+已安排的定时集中在独立的「定时任务」子页面里，与「后台」分开，随时查看、暂停、恢复或删除。
 
-### 先问你，再动手
+### 主对话调度、内联确认、过程全透明
 
-删文件、跑会改东西的命令之前，弹出一张确认卡片，写明要做什么。权限分四档（仅可查看 / 工作区修改 / 自动 / 完全），在输入框旁边随时换。思考过程和每一次工具调用都收在右侧的「过程」里。
+主会话通过 `viva-routing` 路由每条提问与工作中插话：简单问答直接回复，调研、跑命令和改文件委派给后台会话（最多 5 个并发执行，等待你处理的任务自动释放执行槽位），做完后汇总回传主对话。等待审批或提问的后台任务会直接在**主对话底部**展示卡片（也可在对话里直接代答或一键恢复中断任务），标题栏与桌面岛只统计正在执行或等你的任务。
 
-<img src="docs/images/approval.png" alt="确认卡片：运行命令删除 drafts 里的临时文件，下面是允许和拒绝">
+删文件、跑有风险的命令或改配置前，弹出橙色确认卡片写明操作与完整参数。输入框旁随时切换四档权限（**仅可查看** / **工作区修改** / **自动** / **完全**）。点每轮回执上的「查看过程」，可在右侧抽屉只读查看每一步思考、工具调用，以及模型调用的完整提示词、消息角色和原始 JSON（凭据值不落盘、不显示）。
 
-### 对话、文件、桌面岛
+<table>
+<tr>
+<td width="50%"><img src="docs/images/approval.png" alt="主对话底部的确认卡片：运行命令删除 drafts 里的临时文件，支持允许或拒绝"></td>
+<td width="50%"><img src="docs/images/agent-activity-detail.png" alt="右侧过程抽屉的模型调用只读详情：查看实际提示词、消息角色与原始 JSON"></td>
+</tr>
+<tr>
+<td align="center"><sub>先问再动手：主对话与后台任务的敏感操作直接在对话底部确认</sub></td>
+<td align="center"><sub>查看过程：每一步工具与模型调用的实际提示词、原始 JSON 只读可查</sub></td>
+</tr>
+</table>
+
+### 对话、文件、桌面岛与双主题
 
 <table>
 <tr>
@@ -60,35 +82,39 @@
 <td width="50%"><img src="docs/images/files.png" alt="文件页：右侧是工作区目录和本周进展.md 的预览"></td>
 </tr>
 <tr>
-<td align="center"><sub>回答按 Markdown 排版：表格、清单、代码</sub></td>
-<td align="center"><sub>工作区里的 Markdown、代码、表格、图片直接预览</sub></td>
+<td align="center"><sub>Markdown 流式排版、轮次刻度、改了重发、对话列宽可拖拽</sub></td>
+<td align="center"><sub>工作区目录树与 Markdown、高亮代码、CSV/TSV 表格、图片实时预览</sub></td>
 </tr>
 </table>
 
-关掉窗口后，Viva 留在托盘里，屏幕顶部有一座小岛：助手在做什么、要你确认什么，一眼就能看到。在任何程序里按 `⌘⇧Space`（Windows 上是 `Ctrl+Shift+Space`）就能提问，也可以把文件拖给她。
+关掉窗口后 Viva 留在托盘里，屏幕上方留下桌面岛：通过头像外圈动画与状态符号（处理中、确认 `!`、提问 `?`、完成 `✓`、出错 `×`）一眼分辨状态，审批和单选提问直接在岛上点按处理。在任何程序里按 `⌘⇧Space`（Windows 为 `Ctrl+Shift+Space`）打开快捷输入，或把文件与图片拖给 Viva。内置开源可变字体，离线也不闪字；提供「深海蓝」深色与「晴海瓷白」浅色双主题，可跟随系统切换。
 
-<img src="docs/images/desk-island.png" alt="桌面上的 Viva 岛：左边在等你确认运行一条命令，可以直接点允许或拒绝；右边是按快捷键打开的输入框">
+<img src="docs/images/desk-island.png" alt="桌面上的 Viva 岛：左边直接处理任务的命令确认，右边是按全局快捷键打开的输入框">
 
 ### 还有
 
-- **今天**：首页的「今天」写着今天还有几个定时，点一下就打开「定时任务」里对应的定时。
-- **记得你**：说一句「记住……」，或者让它在对话中自己学。记下的内容都在「关于你」里，可以查看、修改和恢复。
-- **说一句就能接入工具**：「帮我接入 GitHub」「把刚才的做法存成 skill」。密钥在对话里的卡片中填写，加密保存在本机，不会交给模型。
-- **不确定就先问**：回答取决于你没说的信息时，它会先问你，不会乱猜。
-- **历史对话**：全文搜索、置顶、导出 Markdown；重新打开旧对话，可以接着聊。
+- **今天**：首页「今天」卡片显示当天待跑的定时数量，点一下直达「定时任务」。
+- **长期记忆（关于你）**：支持明确说「记住……」、采纳提问卡片中的长期偏好，以及按话题提炼每日笔记与多维度夜间整理（Dream）。以本地 Markdown 文件为单一事实源并保留原文依据与变更历史，可在「关于你」查看依据、修改、遗忘或删除；由 `viva-memory` 插件在 dsh 侧独立持有，也可直接用于独立 DSH 与 DSH Web。
+- **能力中心（技能 · MCP · 插件）**：对话里说一句即可接入 MCP 服务或存为 skill，密钥在专用本地卡片中加密填写、绝不经过模型；支持按 dsh 规则校验技能，从 dsh、Claude Desktop、Claude Code、Cursor、Codex 一键导入技能和 MCP；自带 `pnpm` 安装启停 dsh 插件、预检 Viva 兼容性，并支持加密配置公司私有源与目录搜索。
+- **多模型接入与自适应模型池**：「设置 → 模型接入」并列支持自定义提供方（OpenAI Chat Completions / Responses、Anthropic Messages）与 DeepSeek API，拉取模型列表时自动识别读图能力（`读图` 标记）。配置多个模型后，后台任务、快速路由与记忆计算自动优先分配较空闲模型，遇限流或配额自动指数退避冷却；发送或读取图片时可自动切换到空闲视觉模型。
+- **不确定就先问**：缺少会影响结果的关键信息且记忆里查不到时，弹出提问卡片给你选项，不靠弱线索乱猜。
+- **回顾、单时间线与本地诊断**：`⌘F` / `Ctrl+F` 全文搜索（FTS5 trigram）、按月日与类型筛选话题、单条消息收藏、跨目录任务看护、导出 Markdown；支持本机脱敏 JSONL 诊断日志与一键导出诊断 ZIP 归档。
 
 ## 它是怎么工作的
 
 ```mermaid
 flowchart LR
-  A["你说的话"] --> P{"要我定时做吗？"}
-  P -->|你点「定时」| S["定时任务子页面"]
-  S -->|到点，无人值守会话| R["结果回到主对话"]
-  R -->|桌面通知| N["点击回到 Viva"]
+  U["提问 / 工作中插话"] --> R{"主会话路由<br>viva-routing"}
+  R -->|直接回答 / 应用操作| M["主对话 · 定时与能力卡片"]
+  R -->|调研 / 命令 / 改文件| B["后台任务会话 · 自适应模型池"]
+  B -->|内联审批 · 完成后回传| M
+  M -->|你点「定时」| S["定时任务子页面"]
+  S -->|到点无人值守运行| M
 ```
 
-- 对话由内嵌的 dsh 驱动，走 ACP 协议。dsh 是 Viva 后端进程的子进程，历史、后台任务和定时都由后端管；Electron 主进程只管桌面。记忆、权限，以及模型用来开任务、定时的工具是 dsh 插件，不改 dsh 本身；定时的时间计算用 dsh 的 `dsh-schedule`。
-- 细节见 [系统架构设计](docs/system-design.zh-CN.md) 和 [功能说明](docs/features.zh-CN.md)。
+- **四层进程边界**：沙箱渲染进程（`src/renderer`，原生 TypeScript + DOM，无前端框架，内置本地可变字体）只经契约校验过的 IPC 找 Electron 外壳进程（`src/shell`，窗口、托盘、桌面岛、全局快捷键与系统钥匙串）；外壳经本机回环 HTTP + SSE 连接不依赖 Electron 的 Node 后端进程（`src/backend`，事件内核 `app.db`、单一写入方历史与任务运行时、定时调度）；后端经 ACP 协议和插件通道驱动子进程 **dsh**。
+- **插件化契约**：主会话路由与模型池协调（`viva-routing`）、独立文件记忆 owner（`viva-memory`）、过程记录（`viva-trace`）、插话（`viva-steer`）、权限、提问、配置、MCP 管理等由 12 个 `viva-*` 插件按契约协作，不修改 dsh 本身；定时到期计算复用 `@deepseek-ai/dsh-schedule`。
+- 详见 [系统架构设计](docs/system-design.zh-CN.md)、[主 Agent 路由设计](docs/agent-routing-design.zh-CN.md)、[记忆运行时解耦](docs/memory-runtime-decoupling.zh-CN.md) 和 [功能说明](docs/features.zh-CN.md)。
 
 ## 下载安装
 
@@ -99,61 +125,69 @@ flowchart LR
 | macOS（Apple 芯片） | `Viva-x.y.z-mac-arm64.dmg` |
 | Windows（x64） | `Viva-x.y.z-win-x64-setup.exe` |
 
-安装包没有签名，第一次打开要多一步：
+安装包暂未代码签名，首次打开需多一步：
 
-- **macOS**：把 Viva 拖进「应用程序」，然后右键点 Viva →「打开」→「打开」。如果提示「已损坏」，在终端运行 `xattr -dr com.apple.quarantine /Applications/Viva.app`。
+- **macOS**：把 Viva 拖进「应用程序」，右键点 Viva →「打开」→「打开」。如提示「已损坏」，在终端运行 `xattr -dr com.apple.quarantine /Applications/Viva.app`。
 - **Windows**：出现「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。
 
 ## 快速开始
 
-1. 打开 Viva，点首页的「连接模型」，填入 [DeepSeek API key](https://platform.deepseek.com/api_keys)，也可以在设置里添加其他模型。
-2. 在输入框里说你要做什么，比如「把工作区里的周报整理成一份摘要」。需要写文件或运行命令时，看清确认卡片再点「允许」。
-3. 说一件以后要做的事，比如「周五下班前要交周报，到时候帮我起草」，在卡片上点「定时」。到点后结果直接发回主对话。
+1. 打开 Viva，点首页「连接模型」，在「设置 → 模型接入」中添加自定义提供方或填入 [DeepSeek API key](https://platform.deepseek.com/api_keys)。
+2. 直接说出你要做的事，比如「把工作区里的周报整理成摘要」或「清理临时文件」；多步读写会自动交给后台，敏感操作先看清对话底部的确认卡片再点「允许」。
+3. 说一件以后要做的事并在卡片上点「定时」；可在「定时任务」页管理，到点后结果直接回到主对话。
+4. 在「设置」中按喜好选择界面语言（跟随系统 / 简体中文 / English）与外观（跟随系统 / 深色（深海蓝） / 浅色（晴海瓷白））。
 
 ## 隐私与安全
 
-- **key 加密保存**：key 用系统钥匙串加密（macOS 钥匙串 / Windows DPAPI），只保存在本机，界面上只显示最后 4 位。
-- **按 dsh 的权限档位**：助手不问你就能做什么，由你选的 dsh 档位决定（仅可查看、工作区修改、自动、完全），Viva 不另加规则。定时运行时没人可问，按档位本该确认的一律拒绝。
-- **数据在本机**：对话、记忆、任务和定时都保存在本机，Viva 没有自己的服务器。只有在调用模型、使用联网工具或你接入的服务时才会联网。对话内容在本机以明文保存。
+- **密钥本机加密**：模型 key、MCP 凭据与私有插件源令牌均通过系统钥匙串保护的数据密钥（macOS Keychain / Windows DPAPI + AES-256-GCM）加密保存在本机，界面只显示末 4 位，绝不发给模型或写入事件库。
+- **遵守 dsh 权限档位**：助手不问你就能做什么完全由所选 dsh 档位（仅可查看、工作区修改、自动、完全）与沙箱决定，Viva 不另加黑盒规则；定时任务无人值守运行时，凡需交互确认的操作一律拒绝。
+- **数据留在本机**：对话、记忆文件与索引、后台任务、定时及脱敏诊断日志均保存在本机（字体亦随包离线内置），Viva 没有自建服务器。仅在调用模型、联网工具（内网网关下默认关闭 DeepSeek 联网搜索）或你主动接入的服务时访问网络。本地对话内容以明文存于 SQLite（开启 `secure_delete`）。
 
 ## 从源码运行
 
-需要 Node.js：
+开发与打包需要 Node.js 24：
 
 ```bash
 npm install
-npm start           # 启动应用
-npm test            # 单元 / 集成测试
-npm run smoke       # 真的启动 Electron，走一遍主要流程
-npm run showcase    # 重新拍 README 里的截图和动图（需要 ffmpeg）
+npm start                # 编译并启动应用
+npm run typecheck        # 全仓 TypeScript 类型检查
+npm test                 # 运行完整单元与集成测试
+npm run test:fast        # 快速反馈测试子集
+npm run smoke            # 启动真实 Electron 跑桌面端到端冒烟
+npm run smoke:language   # 语言切换与桌面岛专项冒烟
+npm run showcase         # 重新生成 README 截图与 demo.gif（需 ffmpeg）
+npm run check:i18n       # 校验中英文文档配对、本地链接与哈希
 ```
 
-打包、测试和内嵌 dsh 的细节，见 [docs/development.md](docs/development.zh-CN.md)。
+打包、分层测试与内嵌 dsh 的细节见 [开发、打包与测试](docs/development.zh-CN.md)。
 
 ## 文档
 
-- [功能说明](docs/features.zh-CN.md)：定时任务、后台任务、Viva 岛、文件、模型、记忆、历史对话等功能的细节
+- [功能说明](docs/features.zh-CN.md)：Viva 岛、工作中插话、后台任务、定时任务、能力（技能 / MCP / 插件）、多模型池、记忆、回顾等完整说明
 - [开发、打包与测试](docs/development.zh-CN.md)
-- [系统架构设计](docs/system-design.zh-CN.md)：外壳与后端两个进程、事件内核、数据存储、插件、安全边界和生命周期
-- [界面规范](docs/ui-guidelines.zh-CN.md)
+- [系统架构设计](docs/system-design.zh-CN.md)：外壳与后端双进程、回环协议、事件内核、存储、插件契约与容错恢复
+- [主 Agent 路由设计](docs/agent-routing-design.zh-CN.md)：主会话请求路由、输出门控与插话快速旁路
+- [记忆运行时解耦](docs/memory-runtime-decoupling.zh-CN.md) 与 [记忆 Owner 隔离](docs/memory-owner-isolation.zh-CN.md)
+- [本地日志与诊断设计](docs/logging-design.zh-CN.md)
+- [界面规范](docs/ui-guidelines.zh-CN.md)：深海蓝 / 晴海瓷白双主题、组件与角色状态规范
 - [发版前的真模型验证](docs/live-check.zh-CN.md)
 
 ## 参与
 
-欢迎在 [Issues](https://github.com/JNS0724/Viva/issues) 里报问题、提想法。提 PR 之前，请在本机跑过 `npm run typecheck`、`npm test` 和 `npm run smoke`；每个 PR 都会在 macOS 和 Windows 上各跑一遍全部检查。
+欢迎在 [Issues](https://github.com/JNS0724/Viva/issues) 反馈问题或建议。提交 PR 前请在本机运行 `npm run typecheck` 和 `npm test`（改动文档需运行 `npm run check:i18n`，涉及主进程、dsh 生命周期、IPC、存储或打包的重大变更需运行 `npm run build` 与 `npm run smoke`）。每个 PR 会在 macOS 和 Windows 上执行类型检查、基础对话验证并构建原生安装包；完整源码测试、桌面冒烟与安装后验收由每日构建和发布工作流执行。
 
 ## 许可证
 
 Viva 以 [MIT 许可证](LICENSE) 发布。
 
-安装包里还带有第三方软件，各自遵循自己的许可证，大部分是 MIT、Apache-2.0、BSD 或 ISC，DeepSeek Harness 是 MIT。完整清单、许可证原文和源码获取方式见应用里的 `THIRD_PARTY_NOTICES.txt`，同一份也附在每个 Release 里。其中：
+安装包内置的第三方软件遵循各自许可证（主要为 MIT、Apache-2.0、BSD 或 ISC，DeepSeek Harness 为 MIT）。完整清单、许可证原文和源码位置见应用内及每个 Release 附带的 `THIRD_PARTY_NOTICES.txt`：
 
-- **Electron 和 Chromium**：许可文件随应用一起分发（`LICENSE.electron.txt`、`LICENSES.chromium.html`）。
-- **LibreOffice（MPL-2.0）**：声明里写明了源码仓库和提交，补丁随包附带。
-- **libvips（LGPL-3.0）**：独立的动态库，可以替换；声明里写明了版本和源码地址。
+- **Electron 和 Chromium**：许可文件随应用分发（`LICENSE.electron.txt`、`LICENSES.chromium.html`）。
+- **LibreOffice（MPL-2.0）**：声明中标明源码仓库与提交，相关补丁随包附带。
+- **libvips（LGPL-3.0）**：独立可替换动态库，声明中标明版本与源码地址。
 
-也可以在 [Issues](https://github.com/JNS0724/Viva/issues) 里索取以上源码。
+你也可以在 [Issues](https://github.com/JNS0724/Viva/issues) 中索取上述对应源码。
 
-## 界面语言
+## 国际化与外观
 
-设置 → 语言可选跟随系统、简体中文、English。新用户跟随系统，旧配置保留中文；切换不重启会话，不改变对话内容。README 与项目文档提供双语入口；已有演示截图/录像为中文。维护和验证方式见[开发：国际化](docs/development.zh-CN.md#国际化)。
+「设置 → 语言」支持跟随系统、简体中文、English；「设置 → 外观」支持跟随系统、深色（深海蓝）、浅色（晴海瓷白）。切换立即生效，不重启会话、不改写已有对话内容。项目文档提供中英双语并由 `npm run check:i18n` 校验同步；维护方式见 [开发：国际化](docs/development.zh-CN.md#国际化)。

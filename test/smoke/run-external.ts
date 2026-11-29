@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { startFakeLlm } from '../fixtures/fake-llm.ts'
-import { showcaseDecide } from '../fixtures/showcase-llm.js'
+import { routeFixtureTools, startFakeLlm } from '../fixtures/fake-llm.ts'
+import { showcaseDecide } from '../fixtures/showcase-llm.ts'
 import { createOwnedProfile, disposeOwnedProfile } from './owned-profile.ts'
 import { configureFakeProvider, launchSmokeApplication, type SmokeApplication } from './application.ts'
 import { failureDiagnostics, recordMemoryEvents } from './diagnostics.ts'
@@ -21,7 +21,7 @@ export async function runExternalScenario(options: { phases: SmokePhase[], outpu
   let succeeded = false
   const problems: string[] = []
   try {
-    if (!options.apiKey) model = await startFakeLlm({ decideFirst: options.phases[0] === 'showcase' ? showcaseDecide : undefined })
+    if (!options.apiKey) model = await startFakeLlm({ decideFirst: options.phases[0] === 'showcase' ? routeFixtureTools(showcaseDecide) : undefined })
     const start = (label: string) => launchSmokeApplication({ profile, model, bridge: 'real', apiKey: options.apiKey, executable: options.executable, waitForAgent: label !== 'bootstrap', outputDirectory: path.join(output, 'harness', label) })
     if (model) {
       session = await start('bootstrap')

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { memoryRequest } from '../src/memory/contracts/memory-contract.ts'
 import { withRequestHeader } from '../src/shared/request-routing/header.ts'
 import { CITY_QUESTION, decide, questionOf, routeFixtureTools, startFakeLlm } from './fixtures/fake-llm.ts'
+import { SHOWCASE_PROMPTS, showcaseDecide } from './fixtures/showcase-llm.ts'
 import { currentTurnTextParts } from './fixtures/model-user-text.ts'
 import { eventually } from './fixtures/eventually.ts'
 
@@ -197,4 +198,57 @@ test('the native TypeScript fixture serves models, tool SSE, HTTP failures and h
     assert.ok(await eventually(() => fake.requests.length === 3), 'the held HTTP request reaches the fixture before cancellation')
     controller.abort(); release(); await rejected
   } finally { release(); await fake.close() }
+})
+
+test('showcase fixture routes schedules, Markdown replies, and background cleanup tasks cleanly', () => {
+  assert.equal(existsSync(new URL('./fixtures/showcase-llm.js', import.meta.url)), false)
+  const respond = routeFixtureTools(showcaseDecide)
+  const mainTools = [{ name: 'commit_route' }, { name: 'schedule_create' }]
+
+  const followupReq = { tools: mainTools, messages: [human(withRequestHeader(SHOWCASE_PROMPTS.followup, 'req-followup'))] }
+  const followupRoute = respond(followupReq)
+  assert.ok(followupRoute && 'tool' in followupRoute && followupRoute.tool?.name === 'commit_route')
+  const followupAfterRoute = respond({
+    tools: mainTools,
+    messages: [
+      ...followupReq.messages,
+      { role: 'assistant', content: [{ type: 'tool_use', name: 'commit_route', input: followupRoute.tool!.input }] },
+      { role: 'user', content: [{ type: 'tool_result', content: 'accepted' }] },
+    ],
+  })
+  assert.ok(followupAfterRoute && 'tool' in followupAfterRoute && followupAfterRoute.tool?.name === 'schedule_create')
+
+  const reportReq = { tools: mainTools, messages: [human(withRequestHeader(SHOWCASE_PROMPTS.report, 'req-report'))] }
+  assert.equal(respond(reportReq), null, 'unrouted text replies defer to fake-llm commit_route first')
+  const reportRoute = decide(reportReq)
+  const reportReply = respond({
+    tools: mainTools,
+    messages: [
+      ...reportReq.messages,
+      { role: 'assistant', content: [{ type: 'tool_use', name: 'commit_route', input: reportRoute.tool!.input }] },
+      { role: 'user', content: [{ type: 'tool_result', content: 'accepted' }] },
+    ],
+  })
+  assert.ok(reportReply && 'text' in reportReply && reportReply.text?.includes('## 本周进展'))
+
+  const cleanupReq = { tools: mainTools, messages: [human(withRequestHeader(SHOWCASE_PROMPTS.cleanup, 'req-cleanup'))] }
+  const cleanupRoute = respond(cleanupReq)
+  assert.ok(cleanupRoute && 'tool' in cleanupRoute && cleanupRoute.tool?.name === 'commit_route')
+  assert.deepEqual(cleanupRoute.tool!.input.actions, [{ kind: 'start', title: '清理临时文件', brief: SHOWCASE_PROMPTS.cleanup }])
+
+  const taskCmd = respond({ tools: [{ name: 'bash' }], messages: [human(SHOWCASE_PROMPTS.cleanup)] })
+  assert.ok(taskCmd && 'tool' in taskCmd && taskCmd.tool?.name === 'bash')
+
+  const taskReported = respond({
+    tools: mainTools,
+    messages: [
+      ...cleanupReq.messages,
+      { role: 'assistant', content: [{ type: 'tool_use', name: 'commit_route', input: cleanupRoute.tool!.input }] },
+      { role: 'user', content: [{ type: 'tool_result', content: 'accepted' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '已经交给后台：把 drafts 里的临时文件清理掉' }] },
+      human('【后台任务结束】\n任务：「清理临时文件」'),
+      human('<system-reminder>\nRuntime notice.\n</system-reminder>'),
+    ],
+  })
+  assert.ok(taskReported && 'text' in taskReported && taskReported.text?.includes('后台清理好了'))
 })

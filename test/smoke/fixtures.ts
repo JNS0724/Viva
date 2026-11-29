@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test as base, expect, type TestInfo } from '@playwright/test'
-import { startFakeLlm } from '../fixtures/fake-llm.ts'
-import { showcaseDecide } from '../fixtures/showcase-llm.js'
+import { routeFixtureTools, startFakeLlm } from '../fixtures/fake-llm.ts'
+import { showcaseDecide } from '../fixtures/showcase-llm.ts'
 import { createOwnedProfile, disposeOwnedProfile, type OwnedProfile } from './owned-profile.ts'
 import { configureFakeProvider, launchSmokeApplication, type SmokeApplication } from './application.ts'
 import { failureDiagnostics, recordMemoryEvents } from './diagnostics.ts'
@@ -36,7 +36,7 @@ export class Scenario {
 
   async prepare(): Promise<void> {
     if (!['setup', 'language'].includes(this.options.phase) && !this.options.apiKey) {
-      const decideFirst = this.options.phase === 'showcase' ? showcaseDecide
+      const decideFirst = this.options.phase === 'showcase' ? routeFixtureTools(showcaseDecide)
         : this.options.phase === 'memory' ? fileMemorySmokeAnswer : undefined
       this.model = await startFakeLlm({ decideFirst })
       const initial = await this.start('bootstrap')

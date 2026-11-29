@@ -36,7 +36,8 @@ export async function deskWaiting(outDir: string, desk: SmokeDesk) {
   await desk.force(true)
   try {
     const page = { webContents: (await desk.webContents()) }
-    await run(page, `document.querySelector('.isl-anchor').click()`)
+    await until(page, `Boolean(document.querySelector('.isl-anchor')) && document.querySelector('.isl')?.dataset.form === 'waiting'`, 'the desktop island waiting state')
+    await run(page, `document.querySelector('.isl')?.dataset.open === 'true' || document.querySelector('.isl-anchor')?.click()`)
     await until(page, `document.querySelector('.isl')?.dataset.form === 'waiting' && Boolean(document.querySelector('.isl .isl-btn-primary'))`, 'the desktop island asking to allow')
     await wait(UI_WAIT_MS)
     await captureIsland(page, outDir, 'desk-waiting')
