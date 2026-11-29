@@ -7,7 +7,7 @@ import { composeDesk, deskInput, deskWaiting } from './smoke-showcase-desk.ts'
 
 /**
  * The README's pictures and demo (npm run showcase, scripts/showcase.ts), made by the app itself on the real dsh
- * with the fake model's showcase answers (test/fixtures/showcase-llm.js), so they can be made again whenever the
+ * with the fake model's showcase answers (test/fixtures/showcase-llm.ts), so they can be made again whenever the
  * look changes. Not a check: it stages each scene and captures it. The demo is a run of frames, taken while the
  * follow-up's whole way plays out: asked, proposed, followed up, prepared in the background, taken up.
  */
@@ -103,7 +103,9 @@ async function demo(win: SmokeWindow, outDir: string, hooks: SmokeHooks) {
   await until(win, `[...document.querySelectorAll('#schedules-page .fu-row[data-status="active"] .tp-name')].some((el) => el.textContent === '周报')`, 'the schedule on 定时任务, coming up')
   await run(win, `[...document.querySelectorAll('#schedules-page .fu-row[data-status="active"]')].find((el) => el.textContent.includes('周报')).click()`)
   await until(win, q('#schedules-page .tp-main[data-schedule]'), 'the schedule detail on 定时任务')
-  await wait(PAUSE_MS * 2)
+  await wait(PAUSE_MS)
+  await capture(win, outDir, 'schedules-page')
+  await wait(PAUSE_MS)
   await rec.stop()
 }
 
@@ -118,6 +120,17 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
   await run(win, `[...document.querySelectorAll('#thread .msg-user-row')].at(-1).scrollIntoView({ block: 'start' })`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'chat')
+
+  // Open 查看过程 on the finished turn and inspect its read-only model call prompt detail.
+  await run(win, `[...document.querySelectorAll('#thread button.receipt')].at(-1)?.click()`)
+  await until(win, `[...document.querySelectorAll('.drawer .trace-node')].some((el) => el.dataset.traceKey?.startsWith('model-'))`, 'the trace model node')
+  await run(win, `[...document.querySelectorAll('.drawer .trace-node')].filter((el) => el.dataset.traceKey?.startsWith('model-')).at(-1)?.click()`)
+  await until(win, q('.drawer .trace-model-overview'), 'the read-only model prompt detail')
+  await run(win, `[...document.querySelectorAll('#thread .msg-user-row')].at(-1).scrollIntoView({ block: 'start' })`)
+  await wait(UI_WAIT_MS)
+  await capture(win, outDir, 'agent-activity-detail')
+  await run(win, `document.getElementById('toggle-drawer').click()`)
+  await until(win, `document.getElementById('drawer').dataset.open !== 'true'`, 'the drawer closed')
 
   // 自动 lets ordinary steps through and asks before removing files, so the cleanup shows its permission card.
   await run(win, `${q('#perm-area .perm-chip')}.click()`)
@@ -141,6 +154,8 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
   await capture(win, outDir, 'approval')
   // The same step, asked on the desktop island.
   await deskWaiting(outDir, desk)
+  await run(win, `${q(`${card} .btn-primary`)}.click()`)
+  await until(win, `!${q(card)} && !document.querySelector('#thread .task-card[data-status="running"], #thread .task-card[data-status="waiting"]')`, 'the cleanup task finished')
   await finishTurn(win)
 }
 

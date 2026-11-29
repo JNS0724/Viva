@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "reviewedOn": "2026-11-28",
+  "reviewedOn": "2026-11-29",
   "pairs": [
     {
       "en": "README.md",
       "zh": "README.zh-CN.md",
-      "enHash": "8b298e9825b6144d059c4eaf78068e2bea2c28995b52176ae08c82fa48485df2",
-      "zhHash": "e5689d50bdc7aaf40eadf6eeffd7a05b1ab662321831e88cc5916e7a6983927f"
+      "enHash": "4ca499a04673551d7f368e262b218ec4a0c124efb88f748a554a04a58464c396",
+      "zhHash": "50191ef938224082af90feb8354c2c79de777fe3161f143c649ac86fa503f625"
     },
     {
       "en": "docs/development.md",
@@ -17,8 +17,8 @@
     {
       "en": "docs/features.md",
       "zh": "docs/features.zh-CN.md",
-      "enHash": "4f4debd26ffad8dff19ea2b9f38b7c724dc0314fd23fbde8bd5dfc091a54a7ff",
-      "zhHash": "6c63ea8d09a30ff82bf2b9674e2ceaf3e3eea2f69bd85da222d51051ccc62a1d"
+      "enHash": "c9dca1a4b97548f3800045a1f90c5d11cc2936f4545f17abf5f6dc4bcef2f98a",
+      "zhHash": "c6d1affda1e7e8d995a2e917b1ef854aa703ca608b4fbdacdcb45896538faaea"
     },
     {
       "en": "docs/live-check.md",

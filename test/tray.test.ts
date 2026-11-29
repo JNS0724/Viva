@@ -43,10 +43,10 @@ test('the tray menu opens the window or quits; on Windows a click opens the wind
   assert.equal(made.destroyed, true)
 })
 
-test('macOS gets a template image for the menu bar, a click shows the menu, and refresh updates menu labels', () => {
+test('macOS uses the full-color tray icon, a click shows the menu, and refresh updates menu labels', () => {
   const { made, deps } = fakes()
   const tray = createTray({ ...deps, platform: 'darwin', onOpen() {}, onQuit() {} })
-  assert.deepEqual([made.image, made.template, made.handlers.click], [path.join('/icons', 'trayTemplate.png'), true, undefined])
+  assert.deepEqual([made.image, made.template, made.handlers.click], [path.join('/icons', 'tray.png'), false, undefined])
   setLocale('en')
   try {
     tray.refresh()
