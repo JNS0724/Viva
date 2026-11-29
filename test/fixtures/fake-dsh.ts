@@ -23,6 +23,7 @@ import { withoutHeaders } from '../../src/shared/request-routing/header.ts'
 const memoryOwner = await startFakeMemoryOwner()
 
 const STEP_MS = Number(process.env.FAKE_DSH_DELAY_MS ?? 450)
+const ROUTE_DELAY_MS = Number(process.env.FAKE_DSH_ROUTE_DELAY_MS ?? 0)
 const PIECE_CHARS = 3
 const PIECE_RATIO = 1 / 12
 const LONG_TASK = /长任务/
@@ -314,6 +315,18 @@ function answerStream() {
       const message = objectOf(raw)
       if (message?.version !== 1) return
       if (message.type === 'routing_bind') send({ type: 'routing_bound', version: 1, id: message.id })
+      if (message.type === 'routing_task_route') {
+        const reply = () => send({
+          type: 'routing_task_routed',
+          version: 1,
+          id: message.id,
+          ok: true,
+          provider: typeof message.preferredProvider === 'string' && message.preferredProvider ? message.preferredProvider : 'fake',
+          model: 'fake-pro',
+        })
+        if (ROUTE_DELAY_MS > 0) setTimeout(reply, ROUTE_DELAY_MS)
+        else reply()
+      }
       if (message.type === 'assistant_stream_bind' && typeof message.sessionId === 'string' && typeof message.operation === 'string') {
         bindings.set(message.sessionId, { operation: message.operation, messages: [], finalReply: false })
         send({ type: 'assistant_stream_bound', version: 1, operation: message.operation })

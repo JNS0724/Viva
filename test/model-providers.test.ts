@@ -5,7 +5,7 @@ import path from 'node:path'
 import { resolveConfig } from '../src/backend/config.ts'
 import { patchFor } from '../src/backend/dsh-profile.ts'
 import {
-  createModelStore, defaultModel, keyEnvName, modelValue, parseModelValue, parseProviderInput, piAiProviders, providerEnv, providerView,
+  createModelStore, defaultModel, keyEnvName, modelValue, parseModelValue, parseProviderInput, piAiProviders, providerEnv, providerView, selectImageModel,
 } from '../src/backend/model-providers.ts'
 import type { Encryption } from '../src/backend/settings-store.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
@@ -143,6 +143,45 @@ test('new conversations start on the last pick while it is offered, else DeepSee
   assert.deepEqual(defaultModel({ lastModel: { provider: 'deepseek-official', model: 'deepseek-v4-pro' }, providers, hasDeepSeek: false }), { provider: 'custom-a', model: 'm1' })
   assert.deepEqual(defaultModel({ lastModel: { provider: 'deepseek-official', model: 'deepseek-v4-pro' }, providers, hasDeepSeek: true }), { provider: 'deepseek-official', model: 'deepseek-v4-pro' })
   assert.equal(defaultModel({ lastModel: null, providers: [], hasDeepSeek: false }), null)
+})
+
+test('selectImageModel keeps a vision model, prefers the same provider, falls back across providers or DeepSeek, and returns null when none read images', () => {
+  const providers = [
+    { id: 'custom-a', models: [{ id: 'a-text' }, { id: 'a-vision', image: true }] },
+    { id: 'custom-b', models: [{ id: 'b-text' }, { id: 'b-vision', image: true }] },
+    { id: 'custom-text-only', models: [{ id: 't1' }, { id: 't2' }] },
+  ]
+  assert.deepEqual(
+    selectImageModel({ current: { provider: 'custom-b', model: 'b-vision' }, providers, hasDeepSeek: false }),
+    { provider: 'custom-b', model: 'b-vision' },
+  )
+  assert.deepEqual(
+    selectImageModel({ current: { provider: 'custom-b', model: 'b-text' }, providers, hasDeepSeek: true }),
+    { provider: 'custom-b', model: 'b-vision' },
+    'same-provider vision model wins before cross-provider or DeepSeek',
+  )
+  assert.deepEqual(
+    selectImageModel({ current: { provider: 'custom-text-only', model: 't1' }, providers, hasDeepSeek: false }),
+    { provider: 'custom-a', model: 'a-vision' },
+    'cross-provider fallback when current provider is text-only',
+  )
+  assert.deepEqual(
+    selectImageModel({
+      current: { provider: 'custom-text-only', model: 't1' },
+      providers: [{ id: 'custom-text-only', models: [{ id: 't1' }] }],
+      hasDeepSeek: true,
+    }),
+    { provider: 'deepseek-official', model: 'deepseek-flash' },
+    'DeepSeek vision fallback when custom providers have no image models',
+  )
+  assert.equal(
+    selectImageModel({
+      current: { provider: 'custom-text-only', model: 't1' },
+      providers: [{ id: 'custom-text-only', models: [{ id: 't1' }] }],
+      hasDeepSeek: false,
+    }),
+    null,
+  )
 })
 
 test('a picker value is a model choice only when it names a provider and a model', () => {

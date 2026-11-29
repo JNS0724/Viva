@@ -5,8 +5,8 @@
  * standard `data` array, or the `models` map some gateways expose. Nothing is stored; the user picks what to add.
  */
 
-/** A model the endpoint lists, with what it says of its size when it says it. */
-export interface DiscoveredModel { id: string, name: string, contextWindow?: number, maxTokens?: number }
+/** A model the endpoint lists, with what it says of its size and explicit image-input capability when disclosed. */
+export interface DiscoveredModel { id: string, name: string, contextWindow?: number, maxTokens?: number, image?: boolean }
 /** Where to ask: the form as it is, with the key typed or the provider's own ('' for none). */
 export interface DiscoveryRequest { api: string, baseURL: string, key: string }
 
@@ -59,6 +59,22 @@ const capacity = (...candidates: unknown[]): number | undefined =>
 const label = (...candidates: unknown[]): string | undefined =>
   candidates.find((value): value is string => typeof value === 'string' && value.length > 0)
 
+function detectsImageInput(entry: unknown): boolean {
+  if (!isObject(entry)) return false
+  if (entry.vision === true || entry.supports_vision === true || at(entry.capabilities, 'vision') === true) return true
+  const arch = entry.architecture
+  const modalityText = typeof at(arch, 'modality') === 'string' ? (at(arch, 'modality') as string).toLowerCase() : ''
+  if (modalityText) {
+    const inputSide = modalityText.split('->')[0] ?? ''
+    if (inputSide.includes('image')) return true
+  }
+  const arrays = [at(arch, 'input_modalities'), entry.input_modalities, entry.inputModalities, entry.modalities]
+  for (const list of arrays) {
+    if (Array.isArray(list) && list.some(item => typeof item === 'string' && item.toLowerCase() === 'image')) return true
+  }
+  return false
+}
+
 function entryModel(key: string | undefined, entry: unknown): DiscoveredModel | null {
   const id = label(key, at(entry, 'id'))
   if (!id) return null
@@ -66,9 +82,11 @@ function entryModel(key: string | undefined, entry: unknown): DiscoveredModel | 
     at(entry, 'max_input_tokens'), at(at(entry, 'limit'), 'context'))
   const maxTokens = capacity(at(entry, 'maxOutputTokens'), at(entry, 'max_output_tokens'), at(entry, 'maxTokens'), at(entry, 'max_tokens'),
     at(at(entry, 'limit'), 'output'), at(at(entry, 'top_provider'), 'max_completion_tokens'))
+  const image = detectsImageInput(entry)
   return {
     id, name: label(at(entry, 'name'), at(entry, 'display_name'), at(entry, 'displayName')) ?? id,
     ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(image ? { image: true } : {}),
   }
 }
 

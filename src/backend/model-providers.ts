@@ -205,6 +205,46 @@ export function parseModelValue(value: string): ModelChoice | null {
 
 export const modelValue = (choice: ModelChoice): string => JSON.stringify([choice.provider, choice.model])
 
+/** Whether `choice` is configured with inline image input support (DeepSeek's vision model or a custom row with `image`). */
+export function modelSupportsImage(
+  choice: ModelChoice | null | undefined,
+  providers: ReadonlyArray<{ id: string, models: ReadonlyArray<{ id: string, image?: boolean }> }>,
+): boolean {
+  if (!choice) return false
+  if (choice.provider === DEEPSEEK_PROVIDER) return choice.model === DEEPSEEK_DEFAULT.model
+  const provider = providers.find(item => item.id === choice.provider)
+  return provider?.models.find(model => model.id === choice.model)?.image === true
+}
+
+/**
+ * Picks a vision-capable model when the user sends pasted images while on a text-only model:
+ * keeps `current` when it already supports images, else prefers an image model in `current.provider`,
+ * and falls back across other configured providers or DeepSeek's vision model.
+ */
+export function selectImageModel({
+  current,
+  providers,
+  hasDeepSeek,
+}: {
+  current: ModelChoice | null | undefined
+  providers: ReadonlyArray<{ id: string, models: ReadonlyArray<{ id: string, image?: boolean }> }>
+  hasDeepSeek: boolean
+}): ModelChoice | null {
+  if (current && modelSupportsImage(current, providers)) return current
+  if (current?.provider) {
+    if (current.provider === DEEPSEEK_PROVIDER && hasDeepSeek) return DEEPSEEK_DEFAULT
+    const sameProvider = providers.find(item => item.id === current.provider)
+    const sameMatch = sameProvider?.models.find(model => model.image === true)
+    if (sameProvider && sameMatch) return { provider: sameProvider.id, model: sameMatch.id }
+  }
+  for (const provider of providers) {
+    const match = provider.models.find(model => model.image === true)
+    if (match) return { provider: provider.id, model: match.id }
+  }
+  if (hasDeepSeek) return DEEPSEEK_DEFAULT
+  return null
+}
+
 /** A provider as kept on disk: its key encrypted (base64), or null; models as entries, or ids (FILE_VERSION 1). */
 interface StoredProvider { id: string, name: string, api: string, baseURL: string, models?: Array<string | ModelEntry>, key: string | null }
 

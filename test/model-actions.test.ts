@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createModelActions, type ProviderForm } from '../src/renderer/model-actions.ts'
 import { adoptPicked, openDraft, shownDiscovered, type ModelDraft } from '../src/renderer/model-state.ts'
+import { readListing } from '../src/backend/model-discovery.ts'
+import { modelSupportsImage } from '../src/backend/model-providers.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 
 /** The 模型 form (my-agent-workspace#9): a row per model, 获取可用模型 to pick from, and editing a provider. */
@@ -126,4 +128,34 @@ test('adopting with nothing picked keeps the rows as typed; closing the picker k
   await actions.discoverModels(ENDPOINT)
   actions.closeDiscovered()
   assert.deepEqual([current().discovery.found, current().rows.length], [null, 2])
+})
+
+test('discovery detects explicit image-input capability, adopts it into model rows, and distinguishes vision from text-to-image', () => {
+  const discovered = readListing({
+    data: [
+      { id: 'vision-v1', architecture: { modality: 'text+image->text' }, context_length: 128000 },
+      { id: 'painter-v1', architecture: { modality: 'text->image' } },
+      { id: 'omni-v1', input_modalities: ['text', 'image'] },
+      { id: 'coder-v1', input_modalities: ['text'] },
+    ],
+  })
+  assert.deepEqual(
+    discovered.map(item => [item.id, Boolean(item.image)]),
+    [['vision-v1', true], ['painter-v1', false], ['omni-v1', true], ['coder-v1', false]],
+  )
+
+  const draft: ModelDraft = {
+    ...openDraft(1, null),
+    discovery: { busy: false, error: null, found: discovered, query: '', picked: ['vision-v1', 'coder-v1'] },
+  }
+  const adopted = adoptPicked(draft, [{ key: 0, id: '' }])
+  assert.deepEqual(adopted.rows, [
+    { key: 1, id: 'vision-v1', contextWindow: 128000, image: true },
+    { key: 2, id: 'coder-v1' },
+  ])
+
+  assert.equal(modelSupportsImage({ provider: 'deepseek-official', model: 'deepseek-flash' }, [PROVIDER]), true)
+  assert.equal(modelSupportsImage({ provider: 'deepseek-official', model: 'deepseek-v4-pro' }, [PROVIDER]), false)
+  assert.equal(modelSupportsImage({ provider: 'custom-a', model: 'glm-5.2' }, [PROVIDER]), true)
+  assert.equal(modelSupportsImage({ provider: 'custom-a', model: 'kimi-k2.6' }, [PROVIDER]), false)
 })

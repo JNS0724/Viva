@@ -38,7 +38,7 @@ import { attachHostMemoryRelay } from './host-relay.ts'
 import { openPluginOwner } from './standalone-owner.ts'
 import { createRemoteMemoryOwner } from './remote-owner.ts'
 import { createSessionIngestion, extractRecallQueries, readPersistedSessionRange } from './ingestion.ts'
-import { completeMemoryModel, memoryProviderFailure } from './model.ts'
+import { completeMemoryModel, memoryProviderFailure, type MemoryAlternateOutcome, type MemoryModelRoute } from './model.ts'
 import { registerMemoryTools } from './tools.ts'
 import { registerMemoryFileCommands } from './file-commands.ts'
 import { observeDshDiagnostics } from './diagnostics.ts'
@@ -92,6 +92,12 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     })()
   })
 
+  type AmbientPool = {
+    pickMemoryRouteSync?: (options: { preferredProvider?: string | null }) => MemoryModelRoute | null
+    pickMemoryRoute?: (options: { preferredProvider?: string | null, exclude?: readonly MemoryModelRoute[], requireHealthy?: boolean }) => Promise<MemoryAlternateOutcome>
+  }
+  const ambientPool = (): AmbientPool | undefined => (ctx as unknown as { get?: (key: string) => AmbientPool | undefined }).get?.('vivaModelPool')
+
   let sessionPersistence: Context['sessionPersistence'] | undefined
   const connection = openPluginOwner({ root, hostNamespace: config.host ? 'viva' : undefined, embedding, dailyNotes: config.dailyNotes ?? true,
     callbacks: {
@@ -106,10 +112,13 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
         }
         const deadline = AbortSignal.timeout(isDailyMemoryStage(job.stage) ? DAILY_MEMORY_DEFAULTS.backgroundTimeoutMs : 115_000)
         const combined = AbortSignal.any([lifetime.signal, deadline, signal])
+        const initialRoute = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: job.provider }) ?? { provider: job.provider, model: job.model }
+        const pickAlternate = (_failed: MemoryModelRoute, tried: readonly MemoryModelRoute[]) =>
+          ambientPool()?.pickMemoryRoute?.({ preferredProvider: job.provider, exclude: tried, requireHealthy: true }) ?? null
         try {
-          return await completeMemoryModel(ctx, job, combined, tools
+          return await completeMemoryModel(ctx, { ...job, ...initialRoute }, combined, tools
             ? { tools, executeTool: input => owner.call('computeTool', [job.id, input], { signal: combined }) }
-            : undefined)
+            : undefined, pickAlternate)
         } catch (error) {
           if (error instanceof MemoryComputeError) throw error
           if (combined.aborted) throw new MemoryComputeError(combined.reason?.name === 'TimeoutError' ? 'timeout' : 'aborted')
@@ -164,7 +173,9 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
 
   function publishRoute() {
     if (!available()) return
-    const selected = route ?? ctx.agents.list().map(agent => agent.model.current()).find(value => value !== undefined)
+    const selected = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: route?.provider })
+      ?? route
+      ?? ctx.agents.list().map(agent => agent.model.current()).find(value => value !== undefined)
     if (!selected) return
     const next = { epoch: owner.epoch, provider: selected.provider, model: selected.model }
     if (published && published.epoch === next.epoch && published.provider === next.provider && published.model === next.model) return

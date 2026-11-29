@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createModelPool, isRateLimitFailureCode, type PoolCandidate } from '../src/shared/model-pool.ts'
+
+const CANDIDATES: readonly PoolCandidate[] = [
+  { provider: 'custom-a', model: 'm-main', supportsImage: false, contextWindow: 131072 },
+  { provider: 'custom-a', model: 'm-text', supportsImage: false, contextWindow: 131072 },
+  { provider: 'custom-a', model: 'm-vision', supportsImage: true, contextWindow: 262144 },
+  { provider: 'custom-b', model: 'b-text', supportsImage: false, contextWindow: 131072 },
+  { provider: 'custom-b', model: 'b-vision', supportsImage: true, contextWindow: 262144 },
+]
+
+test('normal traffic avoids the foreground model and spreads evenly across all peer models in the preferred provider', () => {
+  let now = 1_000
+  const pool = createModelPool({ now: () => now })
+  const foregroundRoute = { provider: 'custom-a', model: 'm-main' }
+
+  // Task 1 and Task 2 pick before opening streams: pre-stream reservations keep them on distinct non-foreground models.
+  const first = pool.pick({
+    candidates: CANDIDATES,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'task-1',
+  })
+  const second = pool.pick({
+    candidates: CANDIDATES,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'task-2',
+  })
+
+  assert.deepEqual(first, { provider: 'custom-a', model: 'm-text' })
+  assert.deepEqual(second, { provider: 'custom-a', model: 'm-vision' })
+
+  // Sticky route retains the model for the same caller across tool steps, without crossing into custom-b.
+  const stepTwo = pool.pick({
+    candidates: CANDIDATES,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'task-1',
+    activeSessions: [
+      { id: 'task-1', route: first! },
+      { id: 'task-2', route: second! },
+    ],
+    stickyRoute: first,
+  })
+  assert.deepEqual(stepTwo, first)
+})
+
+test('require-image strictly selects image-capable models, falls back cross-provider for vision, and never returns text-only models', () => {
+  let now = 5_000
+  const pool = createModelPool({ now: () => now })
+
+  // Picks custom-a's vision model first.
+  const sameProviderVision = pool.decide({
+    candidates: CANDIDATES,
+    preferredProvider: 'custom-a',
+    foregroundRoute: { provider: 'custom-a', model: 'm-main' },
+    modality: 'require-image',
+  })
+  assert.deepEqual(sameProviderVision, { ok: true, route: { provider: 'custom-a', model: 'm-vision' } })
+
+  // When custom-a's vision model hits 429, require-image falls back to custom-b's healthy vision model rather than m-text.
+  pool.markRateLimited({ provider: 'custom-a', model: 'm-vision' }, { kind: 'rate_limit' })
+  const crossProviderVision = pool.decide({
+    candidates: CANDIDATES,
+    preferredProvider: 'custom-a',
+    modality: 'require-image',
+    requireHealthy: true,
+  })
+  assert.deepEqual(crossProviderVision, { ok: true, route: { provider: 'custom-b', model: 'b-vision' } })
+
+  // Text-only candidate pool never falsely satisfies require-image.
+  const textOnlyPool = CANDIDATES.filter(item => !item.supportsImage)
+  const none = pool.decide({
+    candidates: textOnlyPool,
+    preferredProvider: 'custom-a',
+    modality: 'require-image',
+  })
+  assert.deepEqual(none, { ok: false, reason: 'no-image-candidates' })
+  assert.equal(pool.pick({ candidates: textOnlyPool, modality: 'require-image' }), null)
+})
+
+test('rate-limit exponential backoff reaches 300s, honors Retry-After, ignores stale pre-429 completions, and gates post-cooldown probes', () => {
+  let now = 10_000
+  const pool = createModelPool({ now: () => now })
+  const route = { provider: 'custom-a', model: 'm-text' }
+
+  // Stream A starts BEFORE rate limit on Stream B.
+  const leaseA = pool.acquire(route)
+  now += 100
+  const leaseB = pool.acquire(route)
+  now += 50
+
+  // Hit 1: 30s cooldown.
+  const firstUntil = pool.markRateLimited(route, { kind: 'rate_limit' })
+  leaseB()
+  assert.equal(firstUntil, now + 30_000)
+  assert.equal(pool.isCoolingDown(route), true)
+
+  // Stream A finishes normally AFTER Stream B hit 429: stale startedAt must NOT clear the cooldown!
+  now += 50
+  pool.markHealthy(route, leaseA.startedAt)
+  leaseA()
+  assert.equal(pool.isCoolingDown(route), true)
+
+  // Hits 2..5 escalate 60s -> 120s -> 240s -> 300s cap.
+  const expected = [60_000, 120_000, 240_000, 300_000]
+  for (const duration of expected) {
+    now += 10
+    assert.equal(pool.markRateLimited(route, { kind: 'rate_limit' }), now + duration)
+  }
+
+  // Larger upstream Retry-After overrides computed backoff.
+  now += 10
+  assert.equal(pool.markRateLimited(route, { kind: 'rate_limit', retryAfterMs: 420_000 }), now + 420_000)
+
+  // Advance past cooldown expiry: first probe is admitted; while it is in flight, concurrent callers avoid stampeding it.
+  now += 420_001
+  const probeChoices: PoolCandidate[] = [route, { provider: 'custom-b', model: 'b-text' }]
+  assert.deepEqual(pool.pick({ candidates: probeChoices, preferredProvider: 'custom-a', requireHealthy: true }), route)
+  const probeLease = pool.acquire(route)
+  assert.deepEqual(
+    pool.pick({ candidates: probeChoices, preferredProvider: 'custom-a', requireHealthy: true }),
+    { provider: 'custom-b', model: 'b-text' },
+    'while the post-cooldown probe is in flight, a second caller uses a healthy fallback instead of stampeding',
+  )
+
+  // Once the probe succeeds (startedAt >= lastRateLimitedAt), cooldown and consecutive count reset cleanly.
+  now += 100
+  pool.markHealthy(route, probeLease.startedAt)
+  probeLease()
+  assert.equal(pool.statusOf(route).consecutiveLimits, 0)
+  assert.equal(pool.isCoolingDown(route), false)
+})
+
+test('cross-provider fallback activates when preferred provider is cooling down or hits ACCOUNT_QUOTA, and reports earliest retryAt when all cool down', () => {
+  let now = 1_000
+  const pool = createModelPool({ now: () => now })
+
+  assert.equal(isRateLimitFailureCode('RATE_LIMIT'), 'rate_limit')
+  assert.equal(isRateLimitFailureCode('QUOTA'), 'quota')
+  assert.equal(isRateLimitFailureCode('ACCOUNT_QUOTA'), 'account_quota')
+  assert.equal(isRateLimitFailureCode('AUTH'), null)
+
+  // Account-level quota cools down every model under custom-a at once, immediately routing to custom-b.
+  pool.markRateLimited({ provider: 'custom-a', model: 'm-main' }, { kind: 'account_quota' })
+  assert.equal(pool.isCoolingDown({ provider: 'custom-a', model: 'm-text' }), true)
+  assert.deepEqual(
+    pool.pick({ candidates: CANDIDATES, preferredProvider: 'custom-a', requireHealthy: true }),
+    { provider: 'custom-b', model: 'b-text' },
+  )
+
+  // Cool down custom-b with a shorter Retry-After / rate-limit (30s vs 300s on custom-a).
+  now += 1_000
+  const bTextUntil = pool.markRateLimited({ provider: 'custom-b', model: 'b-text' }, { kind: 'rate_limit' })
+  pool.markRateLimited({ provider: 'custom-b', model: 'b-vision' }, { kind: 'rate_limit', retryAfterMs: 90_000 })
+
+  const allCooling = pool.decide({ candidates: CANDIDATES, preferredProvider: 'custom-a', requireHealthy: true })
+  assert.deepEqual(allCooling, { ok: false, reason: 'all-cooling-down', retryAt: bTextUntil })
+})
+
+test('same-millisecond pre-429 stream completion never clears cooldown, and post-cooldown probe claim prevents pre-acquire stampede', () => {
+  let now = 5_000
+  const pool = createModelPool({ now: () => now })
+  const primary: PoolCandidate = { provider: 'custom-a', model: 'm-text' }
+  const backup: PoolCandidate = { provider: 'custom-b', model: 'b-text' }
+  const choices = [primary, backup]
+
+  // Stream A starts, Stream B starts and hits 429 in the exact same millisecond, then Stream A finishes OK.
+  const leaseA = pool.acquire(primary)
+  const leaseB = pool.acquire(primary)
+  pool.markRateLimited(primary, { kind: 'rate_limit' })
+  leaseB()
+  pool.markHealthy(primary, leaseA)
+  leaseA()
+  assert.equal(pool.isCoolingDown(primary), true, 'same-millisecond earlier stream must not clear newer cooldown')
+
+  // Advance past cooldown: two callers call decide() before the first stream acquires.
+  now += 31_000
+  const firstPick = pool.pick({ candidates: choices, preferredProvider: 'custom-a', callerId: 'task-1', requireHealthy: true })
+  const secondPick = pool.pick({ candidates: choices, preferredProvider: 'custom-a', callerId: 'task-2', requireHealthy: true })
+  assert.deepEqual(firstPick, primary)
+  assert.deepEqual(secondPick, backup, 'second concurrent caller before acquire() uses healthy peer instead of double-probing')
+})

@@ -6,7 +6,7 @@ import { icon } from './icons.ts'
 import { reconcileChildren } from './reconcile.ts'
 
 /** A choice dsh offers (a model, a reasoning effort): what it is called, and the value to set. */
-type Choice = { value: string, name: string, group?: string }
+type Choice = { value: string, name: string, group?: string, image?: boolean }
 
 const effortName = (info: AgentInfo) => info.efforts?.find((e: Choice) => e.value === info.effort)?.name ?? ''
 const buttons = new WeakMap<HTMLButtonElement, { name: HTMLSpanElement, effort: HTMLSpanElement, chevron: SVGSVGElement }>()
@@ -21,6 +21,7 @@ function modelOption(model: Choice, info: AgentInfo, handlers: Handlers) {
     onClick: () => handlers.setConfig('model', model.value),
   },
   h('span', { class: 'model-option-name', text: model.name }),
+  model.image ? h('span', { class: 'model-option-tag', text: t('models.reads.images') }) : null,
   model.group ? h('span', { class: 'model-option-group', text: model.group }) : null,
   selected ? h('span', { class: 'model-check', 'aria-hidden': 'true' }) : null)
 }

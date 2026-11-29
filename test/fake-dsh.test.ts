@@ -209,3 +209,98 @@ test('the fake stream publishes its committed reply through the production histo
   assert.ok(history.includes(question), 'the user prompt is persisted directly by the backend writer')
 
 })
+
+test('agent:prompt with pasted images fences concurrent prompts and honours cancellation while awaiting vision model selection', { timeout: 30_000 }, async t => {
+  const ONE_PIXEL_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const { dir, defer } = scratch(t, 'viva-fake-image-cancel-')
+  const workspace = path.join(dir, 'workspace')
+  mkdirSync(workspace)
+  const original = {
+    AGENT_CWD: process.env.AGENT_CWD,
+    DSH_BIN: process.env.DSH_BIN,
+    DSH_NODE: process.env.DSH_NODE,
+    FAKE_DSH_DELAY_MS: process.env.FAKE_DSH_DELAY_MS,
+    FAKE_DSH_ROUTE_DELAY_MS: process.env.FAKE_DSH_ROUTE_DELAY_MS,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+  }
+  Object.assign(process.env, {
+    AGENT_CWD: workspace,
+    DSH_BIN: FAKE_DSH,
+    FAKE_DSH_DELAY_MS: '0',
+    FAKE_DSH_ROUTE_DELAY_MS: '250',
+    DEEPSEEK_API_KEY: '',
+  })
+  if (process.versions.electron) delete process.env.DSH_NODE
+  else process.env.DSH_NODE = process.execPath
+
+  const events: CapturedEvent[] = []
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+  const register: IpcRegistry['handle'] = (channel, listener) =>
+    handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown)
+  function call<T>(channel: string, ...args: unknown[]): T {
+    const handler = handlers.get(channel)
+    assert.ok(handler, channel)
+    return handler({}, ...args) as T
+  }
+  const noop = () => {}
+  const host: HostCapabilities = {
+    paths: { userData: dir, documents: dir, home: dir },
+    packaged: false,
+    automation: true,
+    locale: () => 'zh-CN',
+    secrets: { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: value => value.toString() },
+    dialogs: { chooseFolder: async () => null, chooseFiles: async () => null, saveFile: async () => null },
+    shell: { openExternal: async () => {}, openPath: async () => '', showItemInFolder: noop, trash: async () => {} },
+    notify: noop,
+    power: { idleSeconds: () => 0 },
+    window: { send: event => events.push(event), broadcastLanguage: noop, inFront: () => true, refreshNative: noop },
+    loginItem: { set: noop },
+    shellSettings: () => ({ shortcut: null, openAtLogin: { available: false } }),
+  }
+  const backend = createBackend({ host, ipc: { handle: register, on: register }, dailyNotes: false })
+  defer(async () => {
+    backend.markQuitting()
+    try { await backend.stop() } finally {
+      backend.close()
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+  backend.open()
+  await call('models:add', {
+    name: 'Mixed Fake',
+    api: 'anthropic-messages',
+    baseURL: 'http://127.0.0.1:1',
+    models: [{ id: 'fake-text' }, { id: 'fake-pro', image: true }],
+    key: 'test-scripted-key',
+  })
+  assert.ok(await eventually(() => call<AgentInfo>('agent:info').sessionId))
+  const info = call<AgentInfo>('agent:info')
+
+  const kept = await call<Promise<{ id: string }>>('images:keep', new Uint8Array(ONE_PIXEL_PNG))
+  const opCancel = randomUUID(), cancelTurnId = randomUUID()
+  const inFlight = call<Promise<unknown>>('agent:prompt', '看这张图', [{ id: kept.id }], opCancel, cancelTurnId)
+
+  // While pickImageModel is still awaiting (250ms), foregroundRequests is already busy so a second non-queued prompt is rejected upfront.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  await assert.rejects(
+    async () => call<Promise<unknown>>('agent:prompt', '并发闯入的消息', [], randomUUID(), randomUUID()),
+    /这一轮|wait/i,
+  )
+
+  // Cancelling during pickImageModel retires the image prompt before setConfig or ACP prompt submission.
+  assert.equal(await call('agent:cancel', { conversationId: info.conversationId!, sessionId: info.sessionId, turnId: cancelTurnId }), true)
+  const settled = await inFlight as { accepted?: boolean, sourceIds?: readonly string[] } | undefined
+  assert.equal(settled?.accepted, false)
+  assert.deepEqual(settled?.sourceIds, [opCancel])
+  assert.equal(
+    events.some(event => JSON.stringify(event).includes('看到了 1 张图片')),
+    false,
+    'cancelled image prompt must never reach fake dsh prompt()',
+  )
+})

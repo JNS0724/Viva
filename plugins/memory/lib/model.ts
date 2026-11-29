@@ -12,6 +12,50 @@ import { objectOf } from '../../../src/memory/contracts/unknown-value.ts'
 
 export const MAX_RETRY_AFTER_MS = 3_600_000
 
+export interface MemoryModelRoute {
+  readonly provider: string
+  readonly model: string
+}
+
+export type MemoryAlternateOutcome = MemoryModelRoute | { readonly retryAt?: number } | null
+export type MemoryAlternateRoutePicker = (
+  failed: MemoryModelRoute,
+  tried: readonly MemoryModelRoute[],
+) => Promise<MemoryAlternateOutcome> | MemoryAlternateOutcome
+
+const MAX_RATE_LIMIT_SWITCHES = 2
+const MAX_COOLDOWN_WAIT_MS = 45_000
+
+function isMemoryRateLimitInput(input: unknown): boolean {
+  if (input === 'RATE_LIMIT' || input === 'QUOTA' || input === 'ACCOUNT_QUOTA') return true
+  const obj = objectOf(input)
+  if (!obj) return false
+  const nested = objectOf(obj.failure)
+  const source = nested ?? obj
+  const code = source.code ?? obj.code
+  const status = typeof source.status === 'number' ? source.status : typeof obj.status === 'number' ? obj.status : undefined
+  return code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'ACCOUNT_QUOTA' || status === 429
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 function parseRetryAfterMs(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined
   return Math.min(MAX_RETRY_AFTER_MS, Math.ceil(raw))
@@ -45,8 +89,13 @@ export function memoryProviderFailure(input: unknown): MemoryComputeError | unde
 }
 
 /** Each job owns native message/reasoning replay; no state is shared across dream units. */
-export async function completeMemoryModel(ctx: Pick<Context, 'llm'>, job: MemoryCompute, signal: AbortSignal,
-  capability?: MemoryComputeTools): Promise<string> {
+export async function completeMemoryModel(
+  ctx: Pick<Context, 'llm'>,
+  job: MemoryCompute,
+  signal: AbortSignal,
+  capability?: MemoryComputeTools,
+  alternateRoute?: MemoryAlternateRoutePicker,
+): Promise<string> {
   const messages: Message[] = [createUserMessage({ content: [{ type: 'text', text: job.input }], source: memorySource })]
   const tools: ToolSchema[] = (capability?.tools ?? []).map(tool => ({ name: tool.name, description: tool.description,
     parameters: z.record(z.string(), z.unknown()).parse(tool.schema) }))
@@ -54,17 +103,54 @@ export async function completeMemoryModel(ctx: Pick<Context, 'llm'>, job: Memory
   const names = new Set(tools.map(tool => tool.name))
   const seenCalls = new Set<string>()
   const maxToolRounds = 12
-  for (let round = 0; ; round++) {
+  let activeRoute: MemoryModelRoute = { provider: job.provider, model: job.model }
+  let switches = 0
+  let toolRounds = 0
+  const tried: MemoryModelRoute[] = []
+
+  async function tryFailover(failed: MemoryModelRoute): Promise<boolean> {
+    if (!alternateRoute || switches >= MAX_RATE_LIMIT_SWITCHES || signal.aborted) return false
+    tried.push(failed)
+    const next = await alternateRoute(failed, tried)
+    signal.throwIfAborted()
+    if (!next) return false
+    if ('provider' in next && typeof next.provider === 'string' && typeof next.model === 'string') {
+      switches += 1
+      activeRoute = { provider: next.provider, model: next.model }
+      return true
+    }
+    if ('retryAt' in next && typeof next.retryAt === 'number') {
+      const waitMs = next.retryAt - Date.now()
+      if (waitMs > 0 && waitMs <= MAX_COOLDOWN_WAIT_MS) {
+        await abortableDelay(waitMs, signal)
+        const woken = await alternateRoute(failed, [])
+        signal.throwIfAborted()
+        if (woken && 'provider' in woken && typeof woken.provider === 'string' && typeof woken.model === 'string') {
+          switches += 1
+          activeRoute = { provider: woken.provider, model: woken.model }
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  while (true) {
     signal.throwIfAborted()
     const assembler = new BlockAssembler()
     let terminal = false
-    for await (const chunk of ctx.llm.stream({ provider: job.provider, model: job.model, system: job.system,
-      messages, ...(tools.length ? { tools } : {}),
-      ...(job.stage === 'note' || job.stage === 'dream' ? {} : { maxTokens: 2000 }), signal })) {
-      signal.throwIfAborted()
-      if (terminal) throw new MemoryComputeError('call-failed')
-      assembler.push(chunk)
-      terminal = chunk.type === 'finish'
+    try {
+      for await (const chunk of ctx.llm.stream({ provider: activeRoute.provider, model: activeRoute.model, system: job.system,
+        messages, ...(tools.length ? { tools } : {}),
+        ...(job.stage === 'note' || job.stage === 'dream' ? {} : { maxTokens: 2000 }), signal })) {
+        signal.throwIfAborted()
+        if (terminal) throw new MemoryComputeError('call-failed')
+        assembler.push(chunk)
+        terminal = chunk.type === 'finish'
+      }
+    } catch (error) {
+      if (!signal.aborted && isMemoryRateLimitInput(error) && await tryFailover(activeRoute)) continue
+      throw error
     }
     signal.throwIfAborted()
     // BlockAssembler defaults to stop even if the network ended before its terminal event.
@@ -78,17 +164,19 @@ export async function completeMemoryModel(ctx: Pick<Context, 'llm'>, job: Memory
     }
     if (assembler.finish?.kind !== 'tool-calls' || !capability || !calls.length) {
       if (assembler.finish?.kind === 'error') {
+        if (isMemoryRateLimitInput(assembler.finish.failure) && await tryFailover(activeRoute)) continue
         const error = memoryProviderFailure(assembler.finish.failure)
         if (error) throw error
       }
       const parsed = memoryComputeFailure.safeParse(assembler.finish?.kind)
       throw new MemoryComputeError(parsed.success ? parsed.data : 'call-failed')
     }
-    if (new Set(calls.map(call => call.id)).size !== calls.length || calls.some(call => seenCalls.has(call.id)) || round >= maxToolRounds) {
+    if (new Set(calls.map(call => call.id)).size !== calls.length || calls.some(call => seenCalls.has(call.id)) || toolRounds >= maxToolRounds) {
       throw new MemoryComputeError('call-failed')
     }
+    toolRounds += 1
     for (const call of calls) seenCalls.add(call.id)
-    messages.push(assembler.message({ provider: job.provider, model: job.model,
+    messages.push(assembler.message({ provider: activeRoute.provider, model: activeRoute.model,
       ...(assembler.replayState === undefined ? {} : { replayState: assembler.replayState }) }))
     for (const call of calls) {
       signal.throwIfAborted()

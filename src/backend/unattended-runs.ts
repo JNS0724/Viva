@@ -44,9 +44,11 @@ export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later 
   cancel?: (timer: never) => void
 }) {
   let runs = new Map<string, Running>()
+  let starting = 0
 
   /** Whether `taskId` is a run of these: its events are for `receive`, not for 后台. */
   const owns = (taskId: string): boolean => runs.has(taskId)
+  const busy = (): boolean => starting > 0 || runs.size > 0
   const workspaceOf = (taskId: string): string | undefined => runs.get(taskId)?.cwd
 
   function receive(event: TaskEvent): void {
@@ -63,7 +65,13 @@ export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later 
   async function run(prompt: string, cwd: string): Promise<RunResult> {
     const now = agent()
     if (!now) return UNAVAILABLE
-    const started = await now.startUnattendedTask({ cwd })
+    starting += 1
+    let started: Awaited<ReturnType<UnattendedAgent['startUnattendedTask']>>
+    try {
+      started = await now.startUnattendedTask({ cwd })
+    } finally {
+      starting -= 1
+    }
     if (!started.ok || !started.taskId) return UNAVAILABLE
     const taskId = started.taskId
     const result = await new Promise<RunResult>((resolve) => {
@@ -86,7 +94,7 @@ export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later 
     for (const running of [...runs.values()]) running.finish(UNAVAILABLE)
   }
 
-  return { owns, workspaceOf, receive, run, gone }
+  return { owns, busy, workspaceOf, receive, run, gone }
 }
 
 export type UnattendedRuns = ReturnType<typeof createUnattendedRuns>

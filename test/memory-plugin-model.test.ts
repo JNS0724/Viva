@@ -153,3 +153,90 @@ test('a repeated provider call ID never executes a second mutation in the same d
     assert.equal(executed, 1)
   } finally { dispose() }
 })
+
+test('dream computation fails over on RATE_LIMIT to an idle healthy model without re-executing completed tools', async () => {
+  const { ToolCallId } = await import('@deepseek-ai/dsh-llm')
+  const ctx = new Context(), llm = new LlmRuntime(ctx)
+  const seenModels: string[] = []
+  let toolExecutions = 0
+  class MultiModelAdapter extends LlmAdapter {
+    async *stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions): AsyncIterable<StreamChunk> {
+      seenModels.push(`${options.provider}/${options.model}`)
+      if (options.messages.length === 1) {
+        yield { type: 'tool-call-delta', index: 0, id: ToolCallId('stage-1'), name: 'write', argumentsDelta: '{"path":"note.md"}' }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      if (options.model === 'm1') {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429 Too Many Requests' } } }
+        return
+      }
+      assert.equal(options.messages.length, 3)
+      assert.equal(options.messages[1]?.role, 'assistant')
+      if (options.messages[1]?.role === 'assistant') {
+        assert.equal(options.messages[1].source.model, 'm1', 'preserves the exact model that authored earlier tool calls')
+      }
+      yield { type: 'text-delta', index: 0, text: 'integrated on m2' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const dispose = llm.registerAdapter(['custom-a'], new MultiModelAdapter())
+  try {
+    const output = await completeMemoryModel(
+      ctx,
+      { ...job, stage: 'dream', provider: 'custom-a', model: 'm1' },
+      new AbortController().signal,
+      {
+        tools: [{ name: 'write', description: 'Stage note', schema: { type: 'object' } }],
+        executeTool: async input => {
+          toolExecutions += 1
+          return { callId: input.callId, state: 'completed', content: 'staged once', sources: [] }
+        },
+      },
+      (failed, tried) => {
+        assert.deepEqual(failed, { provider: 'custom-a', model: 'm1' })
+        assert.equal(tried.length, 1)
+        return { provider: 'custom-a', model: 'm2' }
+      },
+    )
+    assert.equal(output, 'integrated on m2')
+    assert.equal(toolExecutions, 1, 'already executed tool must not run twice after 429 model switch')
+    assert.deepEqual(seenModels, ['custom-a/m1', 'custom-a/m1', 'custom-a/m2'])
+  } finally {
+    dispose()
+  }
+})
+
+test('dream computation waiting on retryAt re-selects the newly uncooled route upon waking instead of retrying the failed route', async () => {
+  const ctx = new Context(), llm = new LlmRuntime(ctx)
+  const seenModels: string[] = []
+  class CooldownWakeAdapter extends LlmAdapter {
+    async *stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions): AsyncIterable<StreamChunk> {
+      seenModels.push(`${options.provider}/${options.model}`)
+      if (options.model === 'm1') {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: 'woke-on-m2' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const dispose = llm.registerAdapter(['custom-a'], new CooldownWakeAdapter())
+  try {
+    let calls = 0
+    const output = await completeMemoryModel(
+      ctx,
+      { ...job, stage: 'dream', provider: 'custom-a', model: 'm1' },
+      new AbortController().signal,
+      undefined,
+      () => {
+        calls += 1
+        return calls === 1 ? { retryAt: Date.now() + 15 } : { provider: 'custom-a', model: 'm2' }
+      },
+    )
+    assert.equal(output, 'woke-on-m2')
+    assert.deepEqual(seenModels, ['custom-a/m1', 'custom-a/m2'])
+  } finally {
+    dispose()
+  }
+})

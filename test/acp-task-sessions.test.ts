@@ -250,3 +250,56 @@ test('task prompts forward pasted image blocks ahead of text and preserve image 
   })
   assert.deepEqual(restoredState.tasks.list[0]!.view.messages.map(m => m.images), [[{ id: secondImageId }]])
 })
+
+test('task prompts with pasted images select an image-capable route, prepend ACP image blocks, and refuse when connection cannot see images', async () => {
+  const sent: unknown[] = []
+  const routeCalls: Array<{ sessionId: string, hasImages?: boolean, resumed: boolean }> = []
+  const events: Array<{ type: string, [key: string]: unknown }> = []
+  const h = harness({
+    selectTaskModel: async req => { routeCalls.push(req) },
+    preparePrompt: async (_id, text) => `aliased:${text}`,
+    operations: { run: async request => { sent.push(request.prompt) }, cancelInTime: async () => true, count: () => 0 },
+    emit: event => { events.push(event) },
+  })
+  await h.sessions.startTask()
+  await h.sessions.promptTask('task', 'check button style', undefined, [{ data: 'YWJj', mimeType: 'image/png' }])
+  assert.deepEqual(routeCalls, [{ sessionId: 'task', prompt: 'check button style', resumed: false, hasImages: true }])
+  assert.deepEqual(sent, [[
+    { type: 'image', data: 'YWJj', mimeType: 'image/png' },
+    { type: 'text', text: 'aliased:check button style' },
+  ]])
+
+  const blindEvents: Array<{ type: string, [key: string]: unknown }> = []
+  const blind = harness({
+    canSeeImages: () => false,
+    noImagesMessage: () => 'no-vision-here',
+    emit: event => { blindEvents.push(event) },
+  })
+  await blind.sessions.startTask()
+  await blind.sessions.promptTask('task', 'check screenshot', undefined, [{ data: 'YWJj', mimeType: 'image/png' }])
+  assert.deepEqual(blindEvents, [{ type: 'task_end', taskId: 'task', stopReason: 'error', message: 'no-vision-here' }])
+})
+
+test('cancelling a task while selectTaskModel is awaiting stops immediately, emits cancelled once, and never dispatches the prompt', async () => {
+  const routeGate = deferred<void>()
+  const sent: unknown[] = []
+  const events: Array<{ type: string, [key: string]: unknown }> = []
+  const h = harness({
+    selectTaskModel: () => routeGate.promise,
+    operations: { run: async request => { sent.push(request.prompt) }, cancelInTime: async () => true, count: () => 0 },
+    emit: event => { events.push(event) },
+  })
+  await h.sessions.startTask()
+  const running = h.sessions.promptTask('task', 'inspect pasted image', undefined, [{ data: 'YWJj', mimeType: 'image/png' }])
+  assert.equal(h.sessions.workingCount(), 1, 'task counts as working while awaiting model selection')
+  assert.equal(h.sessions.busyCount(), 1)
+
+  await h.sessions.cancelTask('task')
+  assert.equal(h.sessions.workingCount(), 0, 'cancelling during model selection immediately clears working state')
+  assert.deepEqual(events, [{ type: 'task_end', taskId: 'task', stopReason: 'cancelled', message: 'stopped' }])
+
+  routeGate.resolve()
+  await running
+  assert.deepEqual(sent, [], 'cancelled task must never submit [image, text] to ACP after route selection settles')
+  assert.equal(events.length, 1, 'cancelled terminal event is emitted only once')
+})

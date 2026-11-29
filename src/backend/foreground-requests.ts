@@ -24,6 +24,7 @@ export function createForegroundRequests() {
   return {
     lease() { const generation = epoch; return () => !generation.signal.aborted },
     busy: () => active !== null || waiting.size > 0,
+    hasWaiting: () => waiting.size > 0,
     deferred: () => active !== null && 'ready' in active || waiting.size > 0,
     reportWritten(reportId: string) { if (active && 'written' in active) return active.written(reportId) },
     openingReports() { return active && 'written' in active ? active.reportIds : [] },

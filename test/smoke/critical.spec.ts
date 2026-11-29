@@ -267,7 +267,7 @@ test('fresh app opens usable settings without a model', async ({ scenario }, inf
   const session = await run.start('startup')
   const { page } = session
   await expect(page.locator('#composer-input')).toBeDisabled()
-  await page.getByRole('button', { name: '回顾、后台、关于你、能力和设置', exact: true }).click()
+  await page.getByRole('button', { name: '回顾、后台、定时任务、关于你、能力和设置', exact: true }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await expect(page.locator('#settings-root')).toBeVisible()
   await checkIslandLayouts(page, info)
