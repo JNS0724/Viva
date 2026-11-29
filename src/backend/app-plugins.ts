@@ -82,7 +82,7 @@ const PARTS = Object.freeze({
     '收到「【调度已处理】」说明的请求已经交给后台，不要再提交；在回答结尾用一句话告诉用户。',
   ],
   routeApp: [
-    '应用自己的设置（定时任务、长期记忆、接入 MCP、skill）要改，或用户明确口头回答了某个等待回答（waitingFor="answer"）的后台任务时，先提交 app_operation（app_action 写明工具名），再在下一步调用同名工具。',
+    '应用自己的设置（定时任务、长期记忆、接入 MCP、skill、清理空闲后台工作树 cleanup_worktrees）要改，或用户明确口头回答了某个等待回答（waitingFor="answer"）的后台任务时，先提交 app_operation（app_action 写明工具名），再在下一步调用同名工具。',
     '用 answer_background_task 代交回答前，必须先用 get_background_task 查看 pendingQuestion 并只提交用户明确给出的选择或内容；绝不能替用户猜测回答，也绝不能代批权限（waitingFor="permission" 必须由用户在界面亲自确认）。',
   ],
   reports: [
@@ -101,7 +101,7 @@ export const PERSONA = personaOf(['identity', 'recall', 'ask', 'remember', 'conf
 export const ROUTING_PERSONA = personaOf(['route', 'routeAnswer', 'identity', 'recall', 'history', 'routeTasks', 'routeApp', 'remember', 'config', 'schedule', 'ownership', 'reports', 'taskQuery', 'taskTruth'])
 
 /** The contract versions this app reads and writes. A plugin must provide exactly these. */
-export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ memory: MEMORY_CONTRACT, trace: 2, questions: 1, config: 1, steer: 1, fork: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1 })
+export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ memory: MEMORY_CONTRACT, trace: 2, questions: 1, config: 1, steer: 1, fork: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1, worktree: 1 })
 /** The permission level new installs start with: dsh's own default, work freely inside the working directory. */
 export const DEFAULT_PERMISSION = 'workspace-write'
 /** The levels offered (dsh's preset names, viva-permission's LEVELS): 完全, 自动, 工作区修改, 仅可查看. */
@@ -148,6 +148,7 @@ export const APP_PLUGINS: readonly AppPlugin[] = Object.freeze(([
     // 自动 is dsh's experimental Auto review; it reviews only sessions set to it.
     stock: [{ id: 'auto-review', name: '@deepseek-ai/dsh-experimental-auto-review' }],
   },
+  { name: 'viva-worktree', dir: 'plugins/worktree', contract: 'worktree', config: () => ({}) },
 ] satisfies AppPlugin[]))
 
 /** The dsh version installed with the app; plugins pin their dsh peers to it. */

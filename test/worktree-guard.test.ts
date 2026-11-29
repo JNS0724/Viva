@@ -1,0 +1,183 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { allocateWorktreeNames, sanitizeSlug } from '../plugins/worktree/lib/name.ts'
+import {
+  checkWriteTarget,
+  extractMutationPaths,
+  findNearestGitRoot,
+  isGitMetadataPath,
+  isPathWithin,
+  parseManagedWorktreeRoot,
+} from '../plugins/worktree/lib/paths.ts'
+import { vivaWorktreeProjection } from '../plugins/worktree/lib/projection.ts'
+import { CREATED_RECORD, type WorktreeRecord } from '../plugins/worktree/lib/types.ts'
+import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
+import { parsePlan } from '../src/shared/request-routing/protocol.ts'
+
+test('allocateWorktreeNames generates flat collision-resistant directory names and viva/* branches', () => {
+  assert.equal(sanitizeSlug('  Fix Login/Retry!! '), 'fix-login-retry')
+  assert.equal(sanitizeSlug('viva/already-prefixed'), 'already-prefixed')
+  assert.equal(sanitizeSlug('   '), 'task')
+
+  const first = allocateWorktreeNames('6b1f02c4-1111-4222-8333-444455556666', 'Fix Auth')
+  const second = allocateWorktreeNames('6b1f02c4-1111-4222-8333-444455556666', 'Fix Auth')
+  assert.match(first.directoryName, /^fix-auth-6b1f02-[0-9a-f]{4}$/)
+  assert.equal(first.directoryName.includes('/'), false, 'directory stays flat under .agents/worktrees')
+  assert.equal(first.branch, `viva/${first.directoryName}`)
+  assert.notEqual(first.directoryName, second.directoryName)
+})
+
+test('extractMutationPaths covers write, edit, apply_patch (including moves), and str_replace_editor', () => {
+  assert.deepEqual(extractMutationPaths('write', { file_path: 'repo-a/src/a.ts', content: 'x' }), ['repo-a/src/a.ts'])
+  assert.deepEqual(extractMutationPaths('edit', { file_path: 'repo-a/src/a.ts', old_string: 'a', new_string: 'b' }), ['repo-a/src/a.ts'])
+  assert.deepEqual(extractMutationPaths('str_replace_editor', { command: 'view', path: '/ws/repo-a/a.ts' }), [])
+  assert.deepEqual(extractMutationPaths('str_replace_editor', { command: 'str_replace', path: '/ws/repo-a/a.ts' }), ['/ws/repo-a/a.ts'])
+
+  const patch = [
+    '*** Begin Patch',
+    '*** Add File: repo-a/new.ts',
+    '+export const x = 1',
+    '*** Update File: repo-b/old.ts',
+    '*** Move to: repo-b/renamed.ts',
+    '@@',
+    '-old',
+    '+new',
+    '*** Delete File: repo-c/obsolete.ts',
+    '*** End Patch',
+  ].join('\n')
+  assert.deepEqual(extractMutationPaths('apply_patch', { input: patch }), [
+    'repo-a/new.ts',
+    'repo-b/old.ts',
+    'repo-b/renamed.ts',
+    'repo-c/obsolete.ts',
+  ])
+  assert.deepEqual(extractMutationPaths('apply_patch', { input: 'not a valid patch' }), [])
+})
+
+test('path containment and .git metadata detection handle POSIX, macOS case-folding, and Windows paths', () => {
+  assert.equal(isPathWithin('/ws/repo-a', '/ws/repo-a/src/index.ts', 'linux'), true)
+  assert.equal(isPathWithin('/ws/repo-a', '/ws/repo-ab/src/index.ts', 'linux'), false)
+  assert.equal(isPathWithin('/Users/dev/Workspace', '/users/dev/workspace/repo/a.ts', 'darwin'), true)
+  assert.equal(isPathWithin('C:\\Work\\RepoA', 'c:\\work\\repoa\\src\\a.ts', 'win32'), true)
+  assert.equal(isPathWithin('C:\\Work\\RepoA', 'C:\\Work\\RepoA2\\a.ts', 'win32'), false)
+
+  assert.equal(isGitMetadataPath('/ws/repo-a/.git/hooks/pre-commit', 'linux'), true)
+  assert.equal(isGitMetadataPath('/ws/repo-a/.GIT/config', 'darwin'), true)
+  assert.equal(isGitMetadataPath('C:\\Work\\RepoA\\.Git\\HEAD', 'win32'), true)
+  assert.equal(isGitMetadataPath('/ws/repo-a/.github/workflows/ci.yml', 'linux'), false)
+  assert.equal(isGitMetadataPath('/ws/repo-a/.gitignore', 'linux'), false)
+
+  assert.deepEqual(parseManagedWorktreeRoot('/ws/repo-a/.agents/worktrees/fix-1234', 'linux'), {
+    sourceRepo: '/ws/repo-a',
+    entryName: 'fix-1234',
+  })
+  assert.equal(parseManagedWorktreeRoot('/ws/repo-a/workspace/feature-x', 'linux'), null)
+})
+
+test('checkWriteTarget allows plain files and session-owned worktrees while blocking primary checkouts, sibling worktrees, and nested repos', () => {
+  const gitDirs = new Set([
+    '/ws/repo-a',
+    '/ws/repo-a/.agents/worktrees/task-1',
+    '/ws/repo-a/.agents/worktrees/task-2',
+    '/ws/repo-a/.agents/worktrees/task-1/vendor/subrepo',
+    '/ws/repo-b',
+  ])
+  const hasGitMarker = (dir: string) => gitDirs.has(dir)
+  const owned: WorktreeRecord[] = [{
+    repositoryRoot: '/ws/repo-a',
+    commonDir: '/ws/repo-a/.git',
+    worktreePath: '/ws/repo-a/.agents/worktrees/task-1',
+    branch: 'viva/task-1',
+    baseCommit: '0'.repeat(40),
+  }]
+
+  // 1. Non-git document inside workspace -> allowed
+  assert.deepEqual(
+    checkWriteTarget({ targetPath: '/ws/notes/summary.md', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker }),
+    { allowed: true },
+  )
+
+  // 2. Session's own worktree -> allowed
+  assert.deepEqual(
+    checkWriteTarget({ targetPath: '/ws/repo-a/.agents/worktrees/task-1/src/app.ts', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker }),
+    { allowed: true },
+  )
+
+  // 3. Direct .git metadata inside owned worktree -> denied
+  const dotGit = checkWriteTarget({ targetPath: '/ws/repo-a/.agents/worktrees/task-1/.git', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
+  assert.equal(dotGit.allowed, false)
+
+  // 4. Primary checkout of repo-a (session already owns task-1) -> denied with exact mapped path + read-first reminder
+  const primaryA = checkWriteTarget({ targetPath: '/ws/repo-a/src/app.ts', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
+  assert.equal(primaryA.allowed, false)
+  if (!primaryA.allowed) {
+    assert.match(primaryA.reason, /\/ws\/repo-a\/\.agents\/worktrees\/task-1\/src\/app\.ts/)
+    assert.match(primaryA.reason, /read/)
+  }
+
+  // 5. Another session's worktree in repo-a -> denied and mapped back to this session's task-1 worktree
+  const siblingWt = checkWriteTarget({ targetPath: '/ws/repo-a/.agents/worktrees/task-2/src/app.ts', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
+  assert.equal(siblingWt.allowed, false)
+  if (!siblingWt.allowed) {
+    assert.match(siblingWt.reason, /\/ws\/repo-a\/\.agents\/worktrees\/task-1\/src\/app\.ts/)
+  }
+
+  // 6. Unacquired repo-b -> denied with prepare_worktree({ repo: "repo-b" }) guidance
+  const primaryB = checkWriteTarget({ targetPath: '/ws/repo-b/README.md', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
+  assert.equal(primaryB.allowed, false)
+  if (!primaryB.allowed) {
+    assert.match(primaryB.reason, /prepare_worktree\(\{"repo":"repo-b"\}\)/)
+  }
+
+  // 7. Unregistered nested git repository inside owned worktree -> denied
+  const nested = checkWriteTarget({ targetPath: '/ws/repo-a/.agents/worktrees/task-1/vendor/subrepo/lib.ts', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
+  assert.equal(nested.allowed, false)
+
+  // 8. Outer .git above workspaceRoot does not deadlock non-repo subfolder workspace
+  assert.equal(findNearestGitRoot('/outer/sub-ws/docs', '/outer/sub-ws', { platform: 'linux', hasGitMarker: dir => dir === '/outer' }), null)
+})
+
+test('vivaWorktreeProjection ignores fork-inherited records and keeps own session creations', () => {
+  const initial = vivaWorktreeProjection.init({ id: 's-child' } as never, SessionLogOffset(2))
+  const makeEvent = (seq: number, repositoryRoot: string, worktreePath: string): SessionEvent => ({
+    seq: SessionSeq(seq),
+    time: 1000 + seq,
+    type: CREATED_RECORD,
+    ignorable: true,
+    data: {
+      repositoryRoot,
+      commonDir: `${repositoryRoot}/.git`,
+      worktreePath,
+      branch: 'viva/demo-123456-abcd',
+      baseCommit: 'a'.repeat(40),
+    },
+  } as unknown as SessionEvent)
+
+  const afterInherited = vivaWorktreeProjection.apply(initial, makeEvent(1, '/ws/repo-a', '/ws/repo-a/.agents/worktrees/parent-wt'))
+  assert.deepEqual(afterInherited.created, [], 'fork-inherited record below inheritedEventCount must not grant write ownership')
+
+  const afterOwn = vivaWorktreeProjection.apply(afterInherited, makeEvent(2, '/ws/repo-a', '/ws/repo-a/.agents/worktrees/child-wt'))
+  assert.equal(afterOwn.created.length, 1)
+  assert.equal(afterOwn.created[0]!.worktreePath, '/ws/repo-a/.agents/worktrees/child-wt')
+})
+
+test('cleanup_worktrees is routable as a main-conversation app_action while prepare_worktree stays execution-only', () => {
+  assert.equal(layerOf('cleanup_worktrees'), 'app-change')
+  assert.equal(MAIN_SCOPE.includes('cleanup_worktrees'), true)
+  assert.equal(layerOf('prepare_worktree'), 'execution')
+  assert.equal(MAIN_SCOPE.includes('prepare_worktree'), false)
+
+  const plan = {
+    goals: [{ goal: '清理工作树', disposition: 'app_operation' as const }],
+    actions: [{ kind: 'app_action' as const, operation: 'cleanup_worktrees' as const }],
+  }
+  const parsed = parsePlan(plan)
+  assert.deepEqual(parsed, { plan })
+
+  assert.equal(admit(INITIAL_TURN_GRANTS, 'cleanup_worktrees').allowed, false)
+  const granted = grantPlan(INITIAL_TURN_GRANTS, plan)
+  const used = admit(granted, 'cleanup_worktrees')
+  assert.equal(used.allowed, true)
+  assert.equal(admit(used.state, 'cleanup_worktrees').allowed, false, 'single grant consumed once')
+})

@@ -43,6 +43,7 @@ test('the plugins shipped with the app all pass, each with its data file under u
     ['viva-plugins', {}],
     ['viva-mcp', {}],
     ['viva-permission', { preset: 'workspace-write' }],
+    ['viva-worktree', {}],
   ])
   assert.deepEqual(plugins.find((plugin) => plugin.name === 'viva-questions')!.stock!.map((entry) => entry.name), ['@deepseek-ai/dsh-tool-ask-user'])
   // The level the user picked goes to viva-permission, with dsh's Auto review loaded for 自动.

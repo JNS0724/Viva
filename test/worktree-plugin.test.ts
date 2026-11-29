@@ -1,0 +1,324 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { DSH_TIMEOUT_MS, replies, startHarness } from './fixtures/dsh-harness.ts'
+import { routeFixtureTools } from './fixtures/fake-llm.ts'
+
+/** End-to-end verification of viva-worktree inside the real dsh with real Git repositories. */
+
+type ContentPart = { type?: string; name?: string; text?: string; input?: Record<string, unknown>; content?: unknown; is_error?: boolean }
+type RawRequest = { system?: unknown; tools?: Array<{ name: string }>; messages: Array<{ role: string; content: ContentPart[] | string }> }
+
+function partsOf(content: ContentPart[] | string | undefined): ContentPart[] {
+  if (!content) return []
+  return Array.isArray(content) ? content : [{ type: 'text', text: content }]
+}
+
+function userTexts(req: RawRequest): string {
+  return req.messages
+    .filter(m => m.role === 'user')
+    .flatMap(m => partsOf(m.content))
+    .filter(p => p.type === 'text')
+    .map(p => p.text ?? '')
+    .join('\n')
+}
+
+function toolUses(req: RawRequest): Array<{ name: string; input: Record<string, unknown> }> {
+  return req.messages
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => partsOf(m.content))
+    .filter(p => p.type === 'tool_use' && typeof p.name === 'string')
+    .map(p => ({ name: p.name!, input: (p.input ?? {}) as Record<string, unknown> }))
+}
+
+function toolResults(req: RawRequest): Array<{ text: string; isError: boolean }> {
+  return req.messages
+    .filter(m => m.role === 'user')
+    .flatMap(m => partsOf(m.content))
+    .filter(p => p.type === 'tool_result')
+    .map(p => {
+      const text = typeof p.content === 'string'
+        ? p.content
+        : Array.isArray(p.content)
+          ? (p.content as ContentPart[]).map(c => c.text ?? '').join('')
+          : ''
+      return { text, isError: Boolean(p.is_error) }
+    })
+}
+
+function initGitRepo(repoDir: string, files: Record<string, string>): string {
+  fs.mkdirSync(repoDir, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: repoDir,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+    encoding: 'utf8',
+  }).trim()
+  git('init', '-b', 'main')
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(repoDir, rel)
+    fs.mkdirSync(path.dirname(full), { recursive: true })
+    fs.writeFileSync(full, content, 'utf8')
+  }
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  return git('rev-parse', 'HEAD')
+}
+
+test(
+  'concurrent tasks isolate multi-repo edits in .agents/worktrees, retain gitignored files on cleanup, and recover incomplete/cleaned checkouts on resume',
+  { timeout: DSH_TIMEOUT_MS * 2 },
+  async (t) => {
+    let task1WtA = ''
+    let task1BranchA = ''
+    let task1WtB = ''
+    let task2WtA = ''
+    let decideError: unknown = null
+    let resolveTask1Ready!: () => void
+    const task1Ready = new Promise<void>(resolve => { resolveTask1Ready = resolve })
+
+    const { workspace, events, llm, bridge } = await startHarness(t, {
+      decideFirst: routeFixtureTools((raw: RawRequest) => {
+        try {
+        const texts = userTexts(raw)
+        const uses = toolUses(raw)
+        const results = toolResults(raw)
+
+        // ── Scenario A: Task 1 (plain file allowed, primary edit/patch/cd denied, multi-repo worktrees isolated)
+        if (texts.includes('TASK_ONE_WORK') && !texts.includes('TASK_ONE_RESUME')) {
+          const step = uses.length
+          if (step === 0) {
+            return { tool: { name: 'write', input: { file_path: 'notes/plain.md', content: 'plain note\n' } } }
+          }
+          if (step === 1) {
+            return { tool: { name: 'read', input: { file_path: 'repo-a/src/app.ts' } } }
+          }
+          if (step === 2) {
+            return { tool: { name: 'edit', input: { file_path: 'repo-a/src/app.ts', old_string: 'v0', new_string: 'hijack' } } }
+          }
+          if (step === 3) {
+            assert.equal(results.at(-1)?.isError, true, 'direct edit on primary checkout must be denied')
+            assert.match(results.at(-1)?.text ?? '', /prepare_worktree/)
+            // Attempt write creating nested missing-parent file on primary checkout -> must also be denied
+            return { tool: { name: 'write', input: { file_path: 'repo-a/src/nested/deep/new-mod.ts', content: 'export const nested = 1\n' } } }
+          }
+          if (step === 4) {
+            assert.equal(results.at(-1)?.isError, true, 'write on primary checkout missing nested dir must be denied')
+            assert.match(results.at(-1)?.text ?? '', /prepare_worktree/)
+            return { tool: { name: 'working_directory', input: { cd: 'repo-a' } } }
+          }
+          if (step === 5) {
+            assert.equal(results.at(-1)?.isError, true, 'working_directory cd must be denied')
+            return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'feat-alpha' } } }
+          }
+          if (step === 6) {
+            const created = JSON.parse(results.at(-1)!.text) as { worktreePath: string; branch: string; reused: boolean }
+            assert.equal(created.reused, false)
+            task1WtA = created.worktreePath
+            task1BranchA = created.branch
+            resolveTask1Ready()
+            // Second call on same repo in same session -> idempotent reuse
+            return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'feat-alpha' } } }
+          }
+          if (step === 7) {
+            const reused = JSON.parse(results.at(-1)!.text) as { worktreePath: string; reused: boolean }
+            assert.equal(reused.reused, true)
+            assert.equal(reused.worktreePath, task1WtA)
+            return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/app.ts') } } }
+          }
+          if (step === 8) {
+            return {
+              tool: {
+                name: 'edit',
+                input: { file_path: path.join(task1WtA, 'src/app.ts'), old_string: 'v0', new_string: 'from-task-1' },
+              },
+            }
+          }
+          if (step === 9) {
+            assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+            // write adding nested missing-parent file inside owned worktree -> allowed
+            return {
+              tool: {
+                name: 'write',
+                input: { file_path: path.join(task1WtA, 'src/nested/deep/new-mod.ts'), content: 'export const nested = "ok"\n' },
+              },
+            }
+          }
+          if (step === 10) {
+            assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+            // Acquire second repository repo-b in the same session
+            return { tool: { name: 'prepare_worktree', input: { repo: 'repo-b', name: 'feat-beta' } } }
+          }
+          if (step === 11) {
+            const createdB = JSON.parse(results.at(-1)!.text) as { worktreePath: string }
+            task1WtB = createdB.worktreePath
+            // Write ONLY a gitignored file (`nested/secret.local` matched by `*.local` in repo-b/.gitignore)
+            return { tool: { name: 'write', input: { file_path: path.join(task1WtB, 'nested/secret.local'), content: 'keep-me\n' } } }
+          }
+          assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+          return { text: `task1 done: ${task1BranchA}` }
+        }
+
+        // ── Scenario B: Task 2 runs CONCURRENTLY with Task 1, calls same-name prepare_worktree, blocked from touching task1's worktree
+        if (texts.includes('TASK_TWO_WORK')) {
+          const step = uses.length
+          if (step === 0) {
+            return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'feat-alpha' } } }
+          }
+          if (step === 1) {
+            const created = JSON.parse(results.at(-1)!.text) as { worktreePath: string; reused: boolean }
+            assert.equal(created.reused, false)
+            task2WtA = created.worktreePath
+            return {
+              waitFor: task1Ready,
+              tool: { name: 'write', input: { file_path: path.join(task1WtA || path.join(workspace, 'repo-a/intrude.txt'), 'intrude.txt'), content: 'bad' } },
+            }
+          }
+          // Wait: `answer.tool.input` is evaluated before `waitFor`, so if task1WtA wasn't set at step===1 entry, test intrude after wait!
+          if (step === 2) {
+            assert.equal(results.at(-1)?.isError, true, 'writing into primary or sibling checkout must be denied')
+            return { tool: { name: 'write', input: { file_path: path.join(task1WtA, 'intrude-sibling.txt'), content: 'bad' } } }
+          }
+          if (step === 3) {
+            assert.equal(results.at(-1)?.isError, true, 'writing into sibling task worktree must be denied')
+            assert.ok((results.at(-1)?.text ?? '').includes(task2WtA), 'denial maps back to caller own worktree')
+            return { tool: { name: 'read', input: { file_path: path.join(task2WtA, 'src/app.ts') } } }
+          }
+          if (step === 4) {
+            return {
+              tool: {
+                name: 'edit',
+                input: { file_path: path.join(task2WtA, 'src/app.ts'), old_string: 'v0', new_string: 'from-task-2-dirty' },
+              },
+            }
+          }
+          return { text: 'task2 done dirty' }
+        }
+
+        // ── Scenario C: Main conversation invokes cleanup_worktrees via routed app_action
+        if (texts.includes('请清理空闲工作树') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
+          const cleaned = uses.some(u => u.name === 'cleanup_worktrees')
+          if (!cleaned) {
+            return { tool: { name: 'cleanup_worktrees', input: {} } }
+          }
+          return { text: `清理结果：${results.at(-1)?.text ?? ''}` }
+        }
+
+        // ── Scenario D: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step even after half-dir interruption)
+        if (texts.includes('TASK_ONE_RESUME')) {
+          const readCount = uses.filter(u => u.name === 'read').length
+          if (readCount < 3) {
+            return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/nested/deep/new-mod.ts') } } }
+          }
+          return { text: `恢复读取成功：${results.at(-1)?.text ?? ''}` }
+        }
+
+        return null
+        } catch (err) {
+          decideError ??= err
+          throw err
+        }
+      }),
+    })
+
+    const repoA = path.join(workspace, 'repo-a')
+    const repoB = path.join(workspace, 'repo-b')
+    initGitRepo(repoA, { 'src/app.ts': 'export const version = "v0"\n' })
+    initGitRepo(repoB, { '.gitignore': '*.local\n', 'README.md': '# Repo B\n' })
+    fs.mkdirSync(path.join(workspace, 'notes'), { recursive: true })
+
+    const agent = bridge()
+    const started = await agent.start()
+    assert.equal(started.mode, 'live', JSON.stringify(started))
+    await agent.prompt('你好')
+
+    // Verify main session prompt & tool boundaries
+    const mainReq = (llm.requests as RawRequest[]).find(r => (r.tools ?? []).some(tool => tool.name === 'commit_route'))!
+    const mainTools = (mainReq.tools ?? []).map(tool => tool.name)
+    assert.equal(mainTools.includes('cleanup_worktrees'), true, 'main session can call cleanup_worktrees')
+    assert.equal(mainTools.includes('prepare_worktree'), false, 'main session never sees prepare_worktree')
+    assert.doesNotMatch(JSON.stringify(mainReq.system), /工作区代码仓写隔离规则/, 'worktree task prompt omitted on main session')
+
+    // Run Task 1 and Task 2 TRULY CONCURRENTLY
+    const t1 = await agent.startTask()
+    const t2 = await agent.startTask()
+    assert.ok(t1.ok && t1.taskId && t2.ok && t2.taskId)
+
+    await Promise.all([
+      agent.promptTask(t1.taskId, 'TASK_ONE_WORK'),
+      agent.promptTask(t2.taskId, 'TASK_TWO_WORK'),
+    ])
+    if (decideError) throw decideError
+    assert.notEqual(task1WtB, '', 'Task 1 acquired second repo worktree')
+
+    // Verify task session received the worktree prompt section
+    const taskReq = (llm.requests as RawRequest[]).find(r => userTexts(r).includes('TASK_ONE_WORK'))!
+    assert.match(JSON.stringify(taskReq.system), /工作区代码仓写隔离规则/)
+
+    // Verify plain non-git file succeeded and primary checkouts were never modified
+    assert.equal(fs.readFileSync(path.join(workspace, 'notes/plain.md'), 'utf8'), 'plain note\n')
+    assert.equal(fs.readFileSync(path.join(repoA, 'src/app.ts'), 'utf8'), 'export const version = "v0"\n')
+    assert.equal(fs.existsSync(path.join(repoA, 'src/nested/deep/new-mod.ts')), false)
+    assert.notEqual(task1WtA, task2WtA, 'concurrent tasks receive distinct worktrees')
+    assert.equal(fs.readFileSync(path.join(repoA, '.agents/worktrees/.gitignore'), 'utf8'), '*\n')
+    assert.equal(
+      execFileSync('git', ['status', '--porcelain'], { cwd: repoA, encoding: 'utf8' }).trim(),
+      '',
+      'primary checkout git status stays completely clean',
+    )
+
+    // Commit Task 1's changes on repo-a, leaving Task 2's repo-a worktree dirty (unstaged edit)
+    // and Task 1's repo-b worktree containing ONLY a gitignored file (`nested/secret.local`).
+    const gitCommitAll = (cwd: string, msg: string) => {
+      const env = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Task1',
+        GIT_AUTHOR_EMAIL: 'task1@example.com',
+        GIT_COMMITTER_NAME: 'Task1',
+        GIT_COMMITTER_EMAIL: 'task1@example.com',
+      }
+      execFileSync('git', ['add', '-A'], { cwd, env })
+      execFileSync('git', ['commit', '-m', msg], { cwd, env })
+    }
+    gitCommitAll(task1WtA, 'feat: task 1 isolated change')
+
+    // Close Task 1 before cleanup so task1WtB is a cold session's worktree with ONLY a gitignored file
+    await agent.closeTask(t1.taskId)
+
+    // Trigger cleanup_worktrees from the MAIN conversation!
+    const beforeCleanupEvents = events.length
+    await agent.prompt('请清理空闲工作树')
+    const cleanupReply = replies(events.slice(beforeCleanupEvents)).join('')
+    assert.match(cleanupReply, /清理结果：/)
+
+    // Clean worktree (task1WtA) was removed from disk, while its Git branch & commit survive!
+    assert.equal(fs.existsSync(task1WtA), false, `clean idle worktree directory removed: ${cleanupReply}`)
+    const branchLog = execFileSync('git', ['log', '-1', '--format=%s', task1BranchA], { cwd: repoA, encoding: 'utf8' }).trim()
+    assert.equal(branchLog, 'feat: task 1 isolated change', 'committed task branch is preserved')
+
+    // Dirty modified worktree (task2WtA) AND cold gitignored-only worktree (task1WtB) were BOTH safely retained!
+    assert.equal(fs.existsSync(task2WtA), true, 'dirty modified worktree retained')
+    assert.match(fs.readFileSync(path.join(task2WtA, 'src/app.ts'), 'utf8'), /from-task-2-dirty/)
+    assert.equal(fs.existsSync(task1WtB), true, `cold worktree containing gitignored file is retained: ${cleanupReply}`)
+    assert.equal(fs.readFileSync(path.join(task1WtB, 'nested/secret.local'), 'utf8'), 'keep-me\n')
+
+    // Simulate a crashed/interrupted previous restore by leaving an empty directory at task1WtA (without .git / viva-ready)
+    fs.mkdirSync(task1WtA, { recursive: true })
+
+    // Resume Task 1 ("接着问"): agent/pre-step detects the incomplete directory and restores task1WtA from task1BranchA!
+    const resumed = await agent.resumeTask({ taskId: t1.taskId, cwd: workspace })
+    assert.equal(resumed.ok, true)
+    await agent.promptTask(t1.taskId, 'TASK_ONE_RESUME')
+
+    assert.equal(fs.existsSync(task1WtA), true, 'incomplete/cleaned worktree automatically restored on resume pre-step')
+    assert.match(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), /from-task-1/)
+    assert.match(fs.readFileSync(path.join(task1WtA, 'src/nested/deep/new-mod.ts'), 'utf8'), /nested = "ok"/)
+  },
+)
