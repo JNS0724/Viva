@@ -48,7 +48,7 @@ function toolResults(req: RawRequest): Array<{ text: string; isError: boolean }>
     })
 }
 
-function initGitRepo(repoDir: string, files: Record<string, string>): string {
+function initGitRepo(repoDir: string, files: Record<string, string>, initArgs: string[] = []): string {
   fs.mkdirSync(repoDir, { recursive: true })
   const git = (...args: string[]) => execFileSync('git', args, {
     cwd: repoDir,
@@ -61,7 +61,7 @@ function initGitRepo(repoDir: string, files: Record<string, string>): string {
     },
     encoding: 'utf8',
   }).trim()
-  git('init', '-b', 'main')
+  git('init', ...initArgs, '-b', 'main')
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(repoDir, rel)
     fs.mkdirSync(path.dirname(full), { recursive: true })
@@ -72,6 +72,17 @@ function initGitRepo(repoDir: string, files: Record<string, string>): string {
   return git('rev-parse', 'HEAD')
 }
 
+function supportsReftable(probeDir: string): boolean {
+  try {
+    execFileSync('git', ['init', '--ref-format=reftable', '-b', 'main', probeDir], { stdio: 'pipe' })
+    return true
+  } catch {
+    return false
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true })
+  }
+}
+
 test(
   'concurrent tasks isolate multi-repo edits in .agents/worktrees, retain gitignored files on cleanup, and recover incomplete/cleaned checkouts on resume',
   { timeout: DSH_TIMEOUT_MS * 2 },
@@ -80,6 +91,7 @@ test(
     let task1BranchA = ''
     let task1WtB = ''
     let task2WtA = ''
+    let userRecheckoutObserved = false
     let decideError: unknown = null
     let resolveTask1Ready!: () => void
     const task1Ready = new Promise<void>(resolve => { resolveTask1Ready = resolve })
@@ -92,7 +104,13 @@ test(
         const results = toolResults(raw)
 
         // ── Scenario A: Task 1 (plain file allowed, primary edit/patch/cd denied, multi-repo worktrees isolated)
-        if (texts.includes('TASK_ONE_WORK') && !texts.includes('TASK_ONE_RESUME')) {
+        if (
+          texts.includes('TASK_ONE_WORK')
+          && !texts.includes('TASK_ONE_USER_RECHECKOUT')
+          && !texts.includes('TASK_ONE_RESUME')
+          && !texts.includes('TASK_ONE_REBASE_CONFLICT')
+          && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')
+        ) {
           const step = uses.length
           if (step === 0) {
             return { tool: { name: 'write', input: { file_path: 'notes/plain.md', content: 'plain note\n' } } }
@@ -217,6 +235,9 @@ test(
           if (!readDraft) {
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'user-draft.txt') } } }
           }
+          assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+          assert.match(results.at(-1)?.text ?? '', /precious-user-work/)
+          userRecheckoutObserved = true
           return { text: `用户重检出保留：${results.at(-1)?.text ?? ''}` }
         }
 
@@ -365,6 +386,7 @@ test(
     assert.equal(resumedUser.ok, true)
     await agent.promptTask(t1.taskId, 'TASK_ONE_USER_RECHECKOUT')
     if (decideError) throw decideError
+    assert.equal(userRecheckoutObserved, true, 'Scenario D1 actually executed TASK_ONE_USER_RECHECKOUT branch')
     assert.equal(fs.readFileSync(path.join(task1WtA, 'user-draft.txt'), 'utf8'), 'precious-user-work\n')
     assert.equal(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), 'export const version = "user-manual-edit"\n')
 
@@ -409,12 +431,15 @@ test(
 )
 
 test(
-  'cleanup_worktrees retains submodule checkouts (uninitialized local files & initialized submodule filters) without invoking submodule filters',
+  'cleanup_worktrees retains submodule checkouts, in-progress merge/cherry-pick state, and supports Git reftable repositories',
   { timeout: DSH_TIMEOUT_MS * 2 },
   async (t) => {
     let wtUninit = ''
     let wtInit = ''
     let wtAutostash = ''
+    let wtReftableClean = ''
+    let wtReftableCp = ''
+    let hasReftable = false
     let decideError: unknown = null
 
     const { workspace, events, bridge } = await startHarness(t, {
@@ -424,7 +449,7 @@ test(
           const uses = toolUses(raw)
           const results = toolResults(raw)
 
-          if (texts.includes('PREPARE_SUBMOD_WT')) {
+          if (texts.includes('PREPARE_SUBMOD_WT') && !texts.includes('FOLLOWUP_REFTABLE_WT')) {
             if (uses.length === 0) {
               // Attempt creating a brand-new file inside a --separate-git-dir metadata directory (not blocked by read-before-write)
               return { tool: { name: 'write', input: { file_path: 'sep-git-meta/hooks/injected-hook', content: '#!/bin/sh\n' } } }
@@ -448,8 +473,33 @@ test(
               wtInit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               return { tool: { name: 'prepare_worktree', input: { repo: 'merge-autostash-repo', name: 'merge-as' } } }
             }
-            wtAutostash = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
-            return { text: 'prepared all three' }
+            if (uses.length === 5) {
+              wtAutostash = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+              if (!hasReftable) return { text: 'prepared without reftable' }
+              return { tool: { name: 'prepare_worktree', input: { repo: 'reftable-clean', name: 'rt-clean' } } }
+            }
+            if (uses.length === 6) {
+              wtReftableClean = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+              return { tool: { name: 'prepare_worktree', input: { repo: 'reftable-cp', name: 'rt-cp' } } }
+            }
+            wtReftableCp = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+            return { text: 'prepared all including reftable' }
+          }
+
+          if (texts.includes('FOLLOWUP_REFTABLE_WT')) {
+            assert.doesNotMatch(texts, /【工作树恢复提示】/, 'reftable HEAD stub must not trigger false foreign-worktree warning')
+            const reusedCalls = uses.filter(u => u.name === 'prepare_worktree' && u.input.name === 'rt-cp-reuse').length
+            if (reusedCalls === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'reftable-cp', name: 'rt-cp-reuse' } } }
+            }
+            if (uses.at(-1)?.name === 'prepare_worktree') {
+              const reused = JSON.parse(results.at(-1)!.text) as { worktreePath: string; reused: boolean }
+              assert.equal(reused.reused, true, 'reftable worktree must be reused across turns')
+              assert.equal(reused.worktreePath, wtReftableCp)
+              return { tool: { name: 'write', input: { file_path: path.join(wtReftableCp, 'followup.txt'), content: 'reftable-write-ok\n' } } }
+            }
+            assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+            return { text: 'reftable followup ok' }
           }
 
           if (texts.includes('CLEAN_SUBMOD_WT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
@@ -475,6 +525,8 @@ test(
       GIT_COMMITTER_EMAIL: 'test@example.com',
       GIT_ALLOW_PROTOCOL: 'file',
     }
+    hasReftable = supportsReftable(path.join(workspace, '.reftable-probe'))
+
     const childRepo = path.join(workspace, 'child-lib')
     initGitRepo(childRepo, { 'lib.ts': 'export const lib = 1\n' })
 
@@ -491,6 +543,13 @@ test(
     const mergeRepo = path.join(workspace, 'merge-autostash-repo')
     initGitRepo(mergeRepo, { 'conflict.ts': 'export const c = "base"\n', 'note.txt': 'orig\n' })
 
+    const reftableCleanRepo = path.join(workspace, 'reftable-clean')
+    const reftableCpRepo = path.join(workspace, 'reftable-cp')
+    if (hasReftable) {
+      initGitRepo(reftableCleanRepo, { 'readme.txt': 'reftable clean\n' }, ['--ref-format=reftable'])
+      initGitRepo(reftableCpRepo, { 'conflict.ts': 'export const rt = "base"\n' }, ['--ref-format=reftable'])
+    }
+
     // Create a repository using --separate-git-dir inside the workspace, plus a symlinked objects/refs Git admin dir
     execFileSync('git', ['init', `--separate-git-dir=${path.join(workspace, 'sep-git-meta')}`, path.join(workspace, 'sep-repo')], { env: gitEnv })
     const symMeta = path.join(workspace, 'sym-git-meta')
@@ -505,6 +564,11 @@ test(
     assert.ok(task.ok && task.taskId)
     await agent.promptTask(task.taskId, 'PREPARE_SUBMOD_WT')
     if (decideError) throw decideError
+    if (hasReftable) {
+      await agent.promptTask(task.taskId, 'FOLLOWUP_REFTABLE_WT')
+      if (decideError) throw decideError
+      assert.equal(fs.readFileSync(path.join(wtReftableCp, 'followup.txt'), 'utf8'), 'reftable-write-ok\n')
+    }
     await agent.closeTask(task.taskId)
 
     // 1. Uninitialized submodule directory inside wtUninit contains an unversioned user file (git status on superproject ignores inside 160000 dir)
@@ -537,6 +601,21 @@ test(
     execFileSync('git', ['add', 'conflict.ts'], { cwd: wtAutostash, env: gitEnv })
     assert.equal(execFileSync('git', ['status', '--porcelain=v1'], { cwd: wtAutostash, encoding: 'utf8' }).trim(), '')
 
+    // 4. In `reftable-cp`, commit `followup.txt` + conflict on `wtReftableCp` and start a conflicting `git cherry-pick main`
+    // resolved to HEAD (`git status --porcelain` is empty, while `CHERRY_PICK_HEAD` & `AUTO_MERGE` live inside reftable).
+    if (hasReftable) {
+      fs.writeFileSync(path.join(reftableCpRepo, 'conflict.ts'), 'export const rt = "main-cp"\n', 'utf8')
+      execFileSync('git', ['add', 'conflict.ts'], { cwd: reftableCpRepo, env: gitEnv })
+      execFileSync('git', ['commit', '-m', 'main cp'], { cwd: reftableCpRepo, env: gitEnv })
+      fs.writeFileSync(path.join(wtReftableCp, 'conflict.ts'), 'export const rt = "wt-cp"\n', 'utf8')
+      execFileSync('git', ['add', '-A'], { cwd: wtReftableCp, env: gitEnv })
+      execFileSync('git', ['commit', '-m', 'wt cp'], { cwd: wtReftableCp, env: gitEnv })
+      assert.throws(() => execFileSync('git', ['cherry-pick', 'main'], { cwd: wtReftableCp, env: gitEnv, stdio: 'pipe' }))
+      execFileSync('git', ['checkout', '--ours', 'conflict.ts'], { cwd: wtReftableCp, env: gitEnv })
+      execFileSync('git', ['add', 'conflict.ts'], { cwd: wtReftableCp, env: gitEnv })
+      assert.equal(execFileSync('git', ['status', '--porcelain=v1'], { cwd: wtReftableCp, encoding: 'utf8' }).trim(), '')
+    }
+
     const before = events.length
     await agent.prompt('CLEAN_SUBMOD_WT')
     if (decideError) throw decideError
@@ -544,15 +623,22 @@ test(
     assert.match(reply, /子模块清理结果：/)
     const payloadJson = reply.slice(reply.indexOf('{'))
     const parsedCleanup = JSON.parse(payloadJson) as {
-      removed: unknown[]
+      removed: Array<{ repo: string }>
       skipped: Array<{ repo: string; reason: string }>
     }
-    assert.deepEqual(parsedCleanup.removed, [])
+    if (hasReftable) {
+      assert.equal(parsedCleanup.removed.some(item => item.repo === 'reftable-clean'), true, reply)
+      assert.equal(fs.existsSync(wtReftableClean), false, 'clean reftable worktree removed')
+      assert.equal(parsedCleanup.skipped.some(item => item.repo === 'reftable-cp' && item.reason === 'dirty'), true, reply)
+      assert.equal(fs.existsSync(wtReftableCp), true, `in-progress reftable cherry-pick worktree retained: ${reply}`)
+    } else {
+      assert.deepEqual(parsedCleanup.removed, [])
+    }
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-uninit' && item.reason === 'dirty'), true, reply)
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-init' && item.reason === 'dirty'), true, reply)
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'merge-autostash-repo' && item.reason === 'dirty'), true, reply)
 
-    // All three worktrees were skipped (`dirty`), local file in uninitialized submodule survived, submodule filter NEVER ran,
+    // All dirty worktrees were skipped (`dirty`), local file in uninitialized submodule survived, submodule filter NEVER ran,
     // and `git merge --abort` in wtAutostash restores the autostashed local edit!
     assert.equal(fs.existsSync(wtUninit), true, `uninitialized submodule worktree retained: ${reply}`)
     assert.equal(fs.readFileSync(path.join(wtUninit, 'vendor/child/untracked-inside-gitlink.txt'), 'utf8'), 'do-not-delete\n')

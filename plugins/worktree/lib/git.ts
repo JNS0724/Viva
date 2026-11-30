@@ -126,7 +126,7 @@ export class WorktreeManager {
       signal.throwIfAborted()
       try {
         await this.exclusiveRepo(record.commonDir, async () => {
-          const state = await this.inspectCheckoutState(record, signal)
+          const state = await this.inspectCheckoutState(policy, record, signal)
           if (state === 'healthy') return
           if (state === 'foreign') {
             this.markRetired(agent.session, record.worktreePath)
@@ -187,7 +187,7 @@ export class WorktreeManager {
     return await this.exclusiveRepo(commonDir, async () => {
       const existing = this.ownedOf(agent.session).find(item => samePath(item.repositoryRoot, repositoryRoot))
       if (existing) {
-        const state = await this.inspectCheckoutState(existing, signal)
+        const state = await this.inspectCheckoutState(policy, existing, signal)
         if (state === 'healthy') {
           const entries = await this.listWorktrees(policy, repositoryRoot, signal)
           const matched = await this.findMatchingEntry(repositoryRoot, existing.worktreePath, entries, signal)
@@ -477,6 +477,7 @@ export class WorktreeManager {
         [
           '--no-optional-locks',
           'rev-parse',
+          '--git-path', 'HEAD',
           '--git-path', 'modules',
           '--git-path', 'MERGE_HEAD',
           '--git-path', 'MERGE_AUTOSTASH',
@@ -491,10 +492,37 @@ export class WorktreeManager {
         [0],
         overrides,
       )
-      for (const rawGitPath of statePathsOut.stdout.split(/\r?\n/)) {
-        const trimmed = rawGitPath.trim()
-        if (!trimmed) continue
-        const resolvedTarget = await this.ctx.fs.resolve(trimmed, { cwd: worktreePath, signal })
+      const stateLines = statePathsOut.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const headGitPath = stateLines[0]
+      if (headGitPath) {
+        const headTarget = await this.ctx.fs.resolve(headGitPath, { cwd: worktreePath, signal })
+        const headDisk = await fs.readFile(this.ctx.fs.processPath(headTarget), 'utf8')
+        if (headDisk.trim() === 'ref: refs/heads/.invalid') {
+          // Git `reftable` backend stores pseudo-refs (`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, etc.) in the reftable.
+          const rootRefs = await this.git(
+            policy,
+            worktreePath,
+            [
+              '--no-optional-locks',
+              'for-each-ref',
+              '--include-root-refs',
+              '--format=%(refname)',
+              'MERGE_HEAD',
+              'MERGE_AUTOSTASH',
+              'CHERRY_PICK_HEAD',
+              'REVERT_HEAD',
+              'BISECT_HEAD',
+              'AUTO_MERGE',
+            ],
+            signal,
+            [0],
+            overrides,
+          )
+          if (rootRefs.stdout.trim().length > 0) return { state: 'dirty' }
+        }
+      }
+      for (const rawGitPath of stateLines.slice(1)) {
+        const resolvedTarget = await this.ctx.fs.resolve(rawGitPath, { cwd: worktreePath, signal })
         if ((await this.ctx.fs.lstat(this.ctx.fs.processPath(resolvedTarget), undefined, signal)) !== undefined) {
           return { state: 'dirty' }
         }
@@ -558,12 +586,17 @@ export class WorktreeManager {
       if (hiddenModified) return { state: 'dirty' }
 
       return { state: 'clean', overrides }
-    } catch {
+    } catch (err) {
+      if (signal.aborted) throw err
       return { state: 'error' }
     }
   }
 
-  private async inspectCheckoutState(record: WorktreeRecord, signal: AbortSignal): Promise<CheckoutDiskState> {
+  private async inspectCheckoutState(
+    policy: SandboxExecutionPolicy,
+    record: WorktreeRecord,
+    signal: AbortSignal,
+  ): Promise<CheckoutDiskState> {
     const dirStat = await this.ctx.fs.lstat(record.worktreePath, undefined, signal)
     if (dirStat === undefined) return 'missing'
     if (dirStat.type !== 'directory') return 'foreign'
@@ -595,17 +628,32 @@ export class WorktreeManager {
       const realBack = await fs.realpath(path.resolve(gitDir, backRaw.trim()))
       if (!samePath(realBack, realDotGit)) return 'foreign'
 
-      const headRaw = await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')
+      const headRaw = (await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim()
       const expectedRef = `refs/heads/${record.branch}`
-      if (headRaw.trim() !== `ref: ${expectedRef}`) {
+      if (headRaw !== `ref: ${expectedRef}`) {
+        if (headRaw === 'ref: refs/heads/.invalid') {
+          const sym = await this.git(
+            policy,
+            record.worktreePath,
+            ['--no-optional-locks', 'symbolic-ref', '-q', 'HEAD'],
+            signal,
+            [0, 1],
+          )
+          if (sym.exitCode === 0 && sym.stdout.trim() === expectedRef) {
+            signal.throwIfAborted()
+            return 'healthy'
+          }
+        }
         const rebaseHead = await fs.readFile(path.join(gitDir, 'rebase-merge', 'head-name'), 'utf8')
           .catch(() => fs.readFile(path.join(gitDir, 'rebase-apply', 'head-name'), 'utf8'))
           .catch(() => '')
         if (rebaseHead.trim() !== expectedRef) return 'foreign'
       }
 
+      signal.throwIfAborted()
       return 'healthy'
-    } catch {
+    } catch (err) {
+      if (signal.aborted) throw err
       return 'foreign'
     }
   }
