@@ -55,11 +55,12 @@ test('extractMutationPaths covers write, edit, apply_patch (including moves), an
   assert.deepEqual(extractMutationPaths('apply_patch', { input: 'not a valid patch' }), [])
 })
 
-test('path containment and .git metadata detection handle POSIX, macOS case-folding, and Windows paths', () => {
+test('path containment and .git metadata detection preserve case-sensitive dirs while normalizing Windows drives and .git markers', () => {
   assert.equal(isPathWithin('/ws/repo-a', '/ws/repo-a/src/index.ts', 'linux'), true)
   assert.equal(isPathWithin('/ws/repo-a', '/ws/repo-ab/src/index.ts', 'linux'), false)
-  assert.equal(isPathWithin('/Users/dev/Workspace', '/users/dev/workspace/repo/a.ts', 'darwin'), true)
-  assert.equal(isPathWithin('C:\\Work\\RepoA', 'c:\\work\\repoa\\src\\a.ts', 'win32'), true)
+  assert.equal(isPathWithin('/Volumes/CaseSensitive/Repo', '/Volumes/CaseSensitive/repo/a.ts', 'darwin'), false, 'distinct casing on case-sensitive volumes is not conflated')
+  assert.equal(isPathWithin('C:\\Work\\RepoA', 'c:\\Work\\RepoA\\src\\a.ts', 'win32'), true, 'Windows drive letter normalized')
+  assert.equal(isPathWithin('C:\\Work\\RepoA', 'C:\\Work\\repoa\\src\\a.ts', 'win32'), false, 'distinct segment casing preserved after realpath')
   assert.equal(isPathWithin('C:\\Work\\RepoA', 'C:\\Work\\RepoA2\\a.ts', 'win32'), false)
 
   assert.equal(isGitMetadataPath('/ws/repo-a/.git/hooks/pre-commit', 'linux'), true)
@@ -134,8 +135,19 @@ test('checkWriteTarget allows plain files and session-owned worktrees while bloc
   const nested = checkWriteTarget({ targetPath: '/ws/repo-a/.agents/worktrees/task-1/vendor/subrepo/lib.ts', workspaceRoot: '/ws', ownedWorktrees: owned, platform: 'linux', hasGitMarker })
   assert.equal(nested.allowed, false)
 
-  // 8. Outer .git above workspaceRoot does not deadlock non-repo subfolder workspace
+  // 8. Outer .git above workspaceRoot denies structured writes and advises opening the outer repository root
   assert.equal(findNearestGitRoot('/outer/sub-ws/docs', '/outer/sub-ws', { platform: 'linux', hasGitMarker: dir => dir === '/outer' }), null)
+  const outerSubdirWrite = checkWriteTarget({
+    targetPath: '/outer/sub-ws/docs/readme.md',
+    workspaceRoot: '/outer/sub-ws',
+    ownedWorktrees: [],
+    platform: 'linux',
+    hasGitMarker: dir => dir === '/outer',
+  })
+  assert.equal(outerSubdirWrite.allowed, false)
+  if (!outerSubdirWrite.allowed) {
+    assert.match(outerSubdirWrite.reason, /\/outer/)
+  }
 })
 
 test('vivaWorktreeProjection ignores fork-inherited records and keeps own session creations', () => {

@@ -104,11 +104,11 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.tools.register(defineTool({
     name: 'cleanup_worktrees',
     timeoutMs: LONG_TOOL_TIMEOUT_MS,
-    description: '按需清理当前工作区（或指定仓库）下 .agents/worktrees/ 中已空闲且完全干净的 viva/* 工作树目录，释放磁盘空间。省略 repo 时扫描工作区前 3 层目录及已知会话关联仓库；所有 Git 分支、运行中会话或后台任务占用的工作树，以及含未提交、未跟踪或被 Git 忽略本地文件的目录均会安全保留。',
+    description: '按需清理当前工作区（或指定仓库）下 .agents/worktrees/ 中已空闲且完全干净的 viva/* 工作树目录，释放磁盘空间。省略 repo 时扫描工作区前 3 层目录及当前已加载会话记录中的仓库；所有 Git 分支、运行中会话或后台任务占用的工作树、含子模块的检出，以及含未提交、未跟踪或被 Git 忽略本地文件的目录均会安全保留。',
     parameters: {
       repo: {
         type: 'string',
-        description: '可选：仅清理指定仓库（相对当前工作区路径，不限目录深度）；省略时自动扫描工作区前 3 层目录及已知会话记录中的仓库。',
+        description: '可选：仅清理指定仓库（相对当前工作区路径，不限目录深度；已关闭会话的超过 3 层深层仓库可通过此参数指定）；省略时自动扫描工作区前 3 层目录及当前已加载会话关联仓库。',
       },
       dryRun: {
         type: 'boolean',

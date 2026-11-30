@@ -11,14 +11,23 @@ export const MUTATION_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 const pathFor = (platform: string) => (platform === 'win32' ? path.win32 : path.posix)
-const foldsCase = (platform: string) => platform === 'win32' || platform === 'darwin'
+const foldsReservedNames = (platform: string) => platform === 'win32' || platform === 'darwin'
 
+/**
+ * Normalize canonical (`realpath`-resolved) paths for identity & containment checks.
+ * Preserves segment case so case-sensitive volumes on macOS/Windows keep distinct directories separate
+ * (on case-insensitive volumes `ctx.fs.resolve` / `realpath` already canonicalizes existing segments' on-disk case),
+ * while normalizing separators and Windows drive-letter case (`c:\...` -> `C:\...`).
+ */
 export function normalizePathKey(target: string, platform: string = process.platform): string {
   const p = pathFor(platform)
   const normal = p.normalize(target)
   const root = p.parse(normal).root
   const trimmed = normal.length > root.length ? normal.replace(/[\\/]+$/, '') : normal
-  return foldsCase(platform) ? trimmed.toLowerCase() : trimmed
+  if (platform === 'win32' && /^[a-z]:/i.test(trimmed)) {
+    return `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}`
+  }
+  return trimmed
 }
 
 export function samePath(a: string, b: string, platform: string = process.platform): boolean {
@@ -34,12 +43,12 @@ export function isPathWithin(parent: string, child: string, platform: string = p
   return sub.startsWith(prefix)
 }
 
-/** Reject direct file-tool mutations targeting `.git` files, hooks, config, or administrative directories. */
+/** Reject direct file-tool mutations targeting `.git` files, hooks, config, or administrative directories (case-folded on macOS/Windows). */
 export function isGitMetadataPath(targetPath: string, platform: string = process.platform): boolean {
   const p = pathFor(platform)
   const normal = p.normalize(targetPath)
   const segments = normal.split(/[\\/]+/)
-  return segments.some(segment => (foldsCase(platform) ? segment.toLowerCase() === '.git' : segment === '.git'))
+  return segments.some(segment => (foldsReservedNames(platform) ? segment.toLowerCase() === '.git' : segment === '.git'))
 }
 
 /** Extract raw file paths a mutating tool call intends to touch. */
@@ -79,12 +88,12 @@ function defaultHasGitMarker(dir: string): boolean {
 }
 
 /**
- * Walk upward from `startDir` (inclusive) to `stopAtDir` (inclusive) to find the nearest `.git` marker.
- * Never walks above `stopAtDir` so repositories outside the session workspace do not deadlock mutations.
+ * Walk upward from `startDir` (inclusive) to `stopAtDir` (inclusive, or filesystem root when omitted)
+ * to find the nearest `.git` marker.
  */
 export function findNearestGitRoot(
   startDir: string,
-  stopAtDir: string,
+  stopAtDir?: string,
   {
     platform = process.platform,
     hasGitMarker = defaultHasGitMarker,
@@ -93,14 +102,15 @@ export function findNearestGitRoot(
     hasGitMarker?: (dir: string) => boolean
   } = {},
 ): string | null {
-  if (!isPathWithin(stopAtDir, startDir, platform)) return null
+  if (stopAtDir !== undefined && !isPathWithin(stopAtDir, startDir, platform)) return null
   const p = pathFor(platform)
   let current = p.normalize(startDir)
   while (true) {
     if (hasGitMarker(current)) return current
-    if (samePath(current, stopAtDir, platform)) return null
+    if (stopAtDir !== undefined && samePath(current, stopAtDir, platform)) return null
     const parent = p.dirname(current)
-    if (parent === current || !isPathWithin(stopAtDir, parent, platform)) return null
+    if (parent === current) return null
+    if (stopAtDir !== undefined && !isPathWithin(stopAtDir, parent, platform)) return null
     current = parent
   }
 }
@@ -116,7 +126,7 @@ export function parseManagedWorktreeRoot(
   const worktreesDir = p.dirname(normal)
   const agentsDir = p.dirname(worktreesDir)
   const sourceRepo = p.dirname(agentsDir)
-  const poolMatch = foldsCase(platform)
+  const poolMatch = foldsReservedNames(platform)
     ? p.basename(agentsDir).toLowerCase() === '.agents' && p.basename(worktreesDir).toLowerCase() === 'worktrees'
     : p.basename(agentsDir) === '.agents' && p.basename(worktreesDir) === 'worktrees'
   if (!poolMatch || !entryName || sourceRepo === agentsDir) return null
@@ -132,6 +142,7 @@ export type WriteGuardDecision =
  * - Outside `workspaceRoot`: defer to the platform/fs sandbox policy.
  * - Direct `.git` path: always deny.
  * - Inside an owned worktree of this session (with no unregistered nested `.git` below it): allow.
+ * - Inside an outer Git repository whose `.git` root sits above `workspaceRoot`: deny and instruct opening the repo root.
  * - Inside a non-Git folder under `workspaceRoot`: allow.
  * - Inside any other Git checkout (primary checkout, user worktree, or another session's worktree): deny with guidance.
  */
@@ -180,19 +191,25 @@ export function checkWriteTarget({
     if (nestedGit === null || samePath(nestedGit, matchingOwned.worktreePath, platform)) {
       return { allowed: true }
     }
-    const relNested = p.relative(workspaceRoot, nestedGit) || '.'
+    const relNested = p.relative(workspaceRoot, nestedGit).split(p.sep).join('/') || '.'
     return {
       allowed: false,
       reason: `目标路径位于未单独隔离的嵌套 Git 仓库（${nestedGit}）内。请先调用 prepare_worktree(${JSON.stringify({ repo: relNested })}) 为该子仓库创建隔离工作树。`,
     }
   }
 
-  const gitRoot = findNearestGitRoot(
-    isPathWithin(workspaceRoot, parentDir, platform) ? parentDir : workspaceRoot,
-    workspaceRoot,
-    { platform, hasGitMarker: cachedHasGit },
-  )
+  // Probe upward including ancestors above `workspaceRoot` (read-only) so opening a subdirectory of a Git repo
+  // never lets background tasks silently overwrite the outer repository's primary checkout.
+  const probeStart = isPathWithin(workspaceRoot, parentDir, platform) ? parentDir : workspaceRoot
+  const gitRoot = findNearestGitRoot(probeStart, undefined, { platform, hasGitMarker: cachedHasGit })
   if (gitRoot === null) return { allowed: true }
+
+  if (!isPathWithin(workspaceRoot, gitRoot, platform)) {
+    return {
+      allowed: false,
+      reason: `当前工作区（${workspaceRoot}）是外层 Git 仓库（${gitRoot}）的子目录，沙盒无法在外层仓库创建隔离工作树；为防止后台任务直接修改原检出文件，请将工作区切换到仓库根目录（${gitRoot}）。`,
+    }
+  }
 
   // If the target fell inside another session's `.agents/worktrees/<entry>`, map back to its source repository.
   const managed = parseManagedWorktreeRoot(gitRoot, platform)

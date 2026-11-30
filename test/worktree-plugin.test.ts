@@ -211,10 +211,19 @@ test(
           return { text: `清理结果：${results.at(-1)?.text ?? ''}` }
         }
 
-        // ── Scenario D: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step even after half-dir interruption)
+        // ── Scenario D1: Resumed Task 1 after user manually re-checked-out task1BranchA (no viva-ready marker, has user edits)
+        if (texts.includes('TASK_ONE_USER_RECHECKOUT') && !texts.includes('TASK_ONE_RESUME')) {
+          const readDraft = uses.some(u => u.name === 'read' && String(u.input.file_path ?? '').endsWith('user-draft.txt'))
+          if (!readDraft) {
+            return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'user-draft.txt') } } }
+          }
+          return { text: `用户重检出保留：${results.at(-1)?.text ?? ''}` }
+        }
+
+        // ── Scenario D2: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step after empty-dir shell)
         if (texts.includes('TASK_ONE_RESUME')) {
-          const readCount = uses.filter(u => u.name === 'read').length
-          if (readCount < 3) {
+          const readMod = uses.some(u => u.name === 'read' && String(u.input.file_path ?? '').endsWith('new-mod.ts'))
+          if (!readMod) {
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/nested/deep/new-mod.ts') } } }
           }
           return { text: `恢复读取成功：${results.at(-1)?.text ?? ''}` }
@@ -309,16 +318,136 @@ test(
     assert.equal(fs.existsSync(task1WtB), true, `cold worktree containing gitignored file is retained: ${cleanupReply}`)
     assert.equal(fs.readFileSync(path.join(task1WtB, 'nested/secret.local'), 'utf8'), 'keep-me\n')
 
-    // Simulate a crashed/interrupted previous restore by leaving an empty directory at task1WtA (without .git / viva-ready)
+    // Case 1 (P1-1 regression): User manually re-checks-out task1BranchA at task1WtA (no viva-ready) and makes local edits.
+    // Resuming Task 1 MUST preserve user's uncommitted & untracked files untouched!
+    execFileSync('git', ['worktree', 'add', '--', task1WtA, task1BranchA], { cwd: repoA })
+    fs.writeFileSync(path.join(task1WtA, 'user-draft.txt'), 'precious-user-work\n', 'utf8')
+    fs.writeFileSync(path.join(task1WtA, 'src/app.ts'), 'export const version = "user-manual-edit"\n', 'utf8')
+
+    const resumedUser = await agent.resumeTask({ taskId: t1.taskId, cwd: workspace })
+    assert.equal(resumedUser.ok, true)
+    await agent.promptTask(t1.taskId, 'TASK_ONE_USER_RECHECKOUT')
+    if (decideError) throw decideError
+    assert.equal(fs.readFileSync(path.join(task1WtA, 'user-draft.txt'), 'utf8'), 'precious-user-work\n')
+    assert.equal(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), 'export const version = "user-manual-edit"\n')
+
+    // Now remove user's manual checkout cleanly and leave an empty directory shell (simulating crashed mkdir before worktree add)
+    await agent.closeTask(t1.taskId)
+    fs.unlinkSync(path.join(task1WtA, 'user-draft.txt'))
+    execFileSync('git', ['checkout', '--', 'src/app.ts'], { cwd: task1WtA })
+    execFileSync('git', ['worktree', 'remove', '--', task1WtA], { cwd: repoA })
     fs.mkdirSync(task1WtA, { recursive: true })
 
-    // Resume Task 1 ("接着问"): agent/pre-step detects the incomplete directory and restores task1WtA from task1BranchA!
+    // Case 2: Resume Task 1 ("接着问"): agent/pre-step removes only the empty shell and restores task1WtA from task1BranchA!
     const resumed = await agent.resumeTask({ taskId: t1.taskId, cwd: workspace })
     assert.equal(resumed.ok, true)
     await agent.promptTask(t1.taskId, 'TASK_ONE_RESUME')
+    if (decideError) throw decideError
 
-    assert.equal(fs.existsSync(task1WtA), true, 'incomplete/cleaned worktree automatically restored on resume pre-step')
+    assert.equal(fs.existsSync(task1WtA), true, 'empty-shell/cleaned worktree automatically restored on resume pre-step')
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), /from-task-1/)
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/nested/deep/new-mod.ts'), 'utf8'), /nested = "ok"/)
+  },
+)
+
+test(
+  'cleanup_worktrees retains submodule checkouts (uninitialized local files & initialized submodule filters) without invoking submodule filters',
+  { timeout: DSH_TIMEOUT_MS * 2 },
+  async (t) => {
+    let wtUninit = ''
+    let wtInit = ''
+    let decideError: unknown = null
+
+    const { workspace, events, bridge } = await startHarness(t, {
+      decideFirst: routeFixtureTools((raw: RawRequest) => {
+        try {
+          const texts = userTexts(raw)
+          const uses = toolUses(raw)
+          const results = toolResults(raw)
+
+          if (texts.includes('PREPARE_SUBMOD_WT')) {
+            if (uses.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'super-uninit', name: 'sub-uninit' } } }
+            }
+            if (uses.length === 1) {
+              wtUninit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+              return { tool: { name: 'prepare_worktree', input: { repo: 'super-init', name: 'sub-init' } } }
+            }
+            wtInit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+            return { text: 'prepared both' }
+          }
+
+          if (texts.includes('CLEAN_SUBMOD_WT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
+            const count = uses.filter(u => u.name === 'cleanup_worktrees').length
+            if (count === 0) {
+              return { tool: { name: 'cleanup_worktrees', input: {} } }
+            }
+            return { text: `子模块清理结果：${results.at(-1)?.text ?? ''}` }
+          }
+          return null
+        } catch (err) {
+          decideError ??= err
+          throw err
+        }
+      }),
+    })
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_ALLOW_PROTOCOL: 'file',
+    }
+    const childRepo = path.join(workspace, 'child-lib')
+    initGitRepo(childRepo, { 'lib.ts': 'export const lib = 1\n' })
+
+    const superUninit = path.join(workspace, 'super-uninit')
+    initGitRepo(superUninit, { 'index.ts': 'export const root = 1\n' })
+    execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', childRepo, 'vendor/child'], { cwd: superUninit, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: superUninit, env: gitEnv })
+
+    const superInit = path.join(workspace, 'super-init')
+    initGitRepo(superInit, { 'index.ts': 'export const root = 2\n' })
+    execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', childRepo, 'vendor/child'], { cwd: superInit, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: superInit, env: gitEnv })
+
+    const agent = bridge()
+    await agent.start()
+    const task = await agent.startTask()
+    assert.ok(task.ok && task.taskId)
+    await agent.promptTask(task.taskId, 'PREPARE_SUBMOD_WT')
+    if (decideError) throw decideError
+    await agent.closeTask(task.taskId)
+
+    // 1. Uninitialized submodule directory inside wtUninit contains an unversioned user file (git status on superproject ignores inside 160000 dir)
+    fs.writeFileSync(path.join(wtUninit, 'vendor/child/untracked-inside-gitlink.txt'), 'do-not-delete\n', 'utf8')
+
+    // 2. Initialized submodule inside wtInit configured with a filter that writes a sentinel file if `git status` recurses into it
+    execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init'], { cwd: wtInit, env: gitEnv })
+    const filterSentinel = path.join(workspace, 'submod-filter-ran.flag')
+    const subCheckout = path.join(wtInit, 'vendor/child')
+    fs.writeFileSync(path.join(subCheckout, '.gitattributes'), '*.ts filter=trap\n', 'utf8')
+    execFileSync('git', ['add', '.gitattributes'], { cwd: subCheckout, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'attr'], { cwd: subCheckout, env: gitEnv })
+    execFileSync('git', ['add', 'vendor/child'], { cwd: wtInit, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'bump submod'], { cwd: wtInit, env: gitEnv })
+    execFileSync('git', ['config', 'filter.trap.clean', `sh -c 'echo hit > "${filterSentinel}"; cat'`], { cwd: subCheckout, env: gitEnv })
+    // Touch lib.ts mtime so an unguarded recursive `git status` would re-run `filter.trap.clean`
+    const future = new Date(Date.now() + 5000)
+    fs.utimesSync(path.join(subCheckout, 'lib.ts'), future, future)
+
+    const before = events.length
+    await agent.prompt('CLEAN_SUBMOD_WT')
+    if (decideError) throw decideError
+    const reply = replies(events.slice(before)).join('')
+    assert.match(reply, /子模块清理结果：/)
+
+    // Both worktrees were skipped (`dirty`), local file in uninitialized submodule survived, and submodule filter NEVER ran!
+    assert.equal(fs.existsSync(wtUninit), true, `uninitialized submodule worktree retained: ${reply}`)
+    assert.equal(fs.readFileSync(path.join(wtUninit, 'vendor/child/untracked-inside-gitlink.txt'), 'utf8'), 'do-not-delete\n')
+    assert.equal(fs.existsSync(wtInit), true, `initialized submodule worktree retained: ${reply}`)
+    assert.equal(fs.existsSync(filterSentinel), false, 'submodule clean filter must never execute during cleanup_worktrees')
   },
 )
