@@ -11,8 +11,8 @@
 
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-fs'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { FsTarget } from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-jobs'
 import { createUserMessage, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-sandbox'
@@ -198,6 +198,56 @@ export async function apply(ctx: Context): Promise<void> {
     return await next()
   })
 
+  const mutationActors = new WeakMap<object, { agent: Agent; signal: AbortSignal }>()
+
+  const actorContextOf = (actor: object | undefined): { agent: Agent; signal: AbortSignal } | undefined => {
+    if (!actor) return undefined
+    const bound = mutationActors.get(actor)
+    if (bound) return bound
+    const candidate = actor as { agent?: Agent; signal?: AbortSignal }
+    if (candidate.agent && candidate.signal) return { agent: candidate.agent, signal: candidate.signal }
+    return undefined
+  }
+
+  const verifyTargets = async (agent: Agent, targetPaths: readonly string[], signal: AbortSignal) => {
+    const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
+    const workspaceRoot = ctx.fs.processPath(await ctx.fs.resolve(policy.workspaceRoot, { signal }))
+    const ownedWorktrees = await manager.writableOwnedOf(agent, policy, signal)
+    for (const targetPath of targetPaths) {
+      const decision = checkWriteTarget({
+        targetPath,
+        workspaceRoot,
+        ownedWorktrees,
+      })
+      if (!decision.allowed) return decision
+    }
+    return { allowed: true as const }
+  }
+
+  // Re-verify resolved target & worktree branch identity right after any per-call approval (`sandbox.resolvePolicy`)
+  // settles and right before `ctx.fs` mutates disk, closing the user-approval pause window.
+  const enforcePostApprovalIntent = async (target: FsTarget, actor: object | undefined): Promise<void> => {
+    const bound = actorContextOf(actor)
+    if (!bound) return
+    const decision = await verifyTargets(bound.agent, [ctx.fs.processPath(target)], bound.signal)
+    if (!decision.allowed) throw new Error(decision.reason)
+  }
+
+  ctx.on('fs/write-intent', async (target, actor, next) => {
+    await enforcePostApprovalIntent(target, actor)
+    return next()
+  }, { prepend: true })
+
+  ctx.on('fs/edit-intent', async (target, actor, next) => {
+    await enforcePostApprovalIntent(target, actor)
+    return next()
+  }, { prepend: true })
+
+  ctx.on('fs/delete-intent', async (target, actor, next) => {
+    await enforcePostApprovalIntent(target, actor)
+    return next()
+  }, { prepend: true })
+
   // Registered without `prepend: true` so viva-routing's main-session policy guard runs first.
   ctx.on('tools/pre-execute', async (exec, next) => {
     const agent = exec.agent
@@ -216,25 +266,20 @@ export async function apply(ctx: Context): Promise<void> {
 
     if (!MUTATION_TOOLS.has(exec.name)) return next()
 
+    mutationActors.set(exec, { agent, signal: exec.signal })
+
     const rawPaths = extractMutationPaths(exec.name, exec.arguments)
     if (rawPaths.length === 0) return next()
 
     const cwd = await ctx.workingDirectory.ensure(agent, exec.signal)
-    const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
-    const workspaceRoot = ctx.fs.processPath(await ctx.fs.resolve(policy.workspaceRoot, { signal: exec.signal }))
-    const ownedWorktrees = await manager.writableOwnedOf(agent, policy, exec.signal)
-
+    const targetPaths: string[] = []
     for (const rawPath of rawPaths) {
       const resolved = await ctx.fs.resolve(rawPath, { cwd, signal: exec.signal })
-      const targetPath = ctx.fs.processPath(resolved)
-      const decision = checkWriteTarget({
-        targetPath,
-        workspaceRoot,
-        ownedWorktrees,
-      })
-      if (!decision.allowed) {
-        return { kind: 'deny', reason: decision.reason }
-      }
+      targetPaths.push(ctx.fs.processPath(resolved))
+    }
+    const decision = await verifyTargets(agent, targetPaths, exec.signal)
+    if (!decision.allowed) {
+      return { kind: 'deny', reason: decision.reason }
     }
     return next()
   })

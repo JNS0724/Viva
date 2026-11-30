@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { installedDshVersion, PERSONA, resolvePlugins } from '../src/backend/app-plugins.ts'
 import { DSH_PROFILE } from '../src/backend/config.ts'
 import { ensureDshProfile } from '../src/backend/dsh-profile.ts'
-import { DSH_TIMEOUT_MS, replies, ROOT, startHarness } from './fixtures/dsh-harness.ts'
+import { DSH_TIMEOUT_MS, eventually, replies, ROOT, startHarness } from './fixtures/dsh-harness.ts'
 import { routeFixtureTools } from './fixtures/fake-llm.ts'
 
 /** End-to-end verification of viva-worktree inside the real dsh with real Git repositories. */
@@ -100,7 +100,6 @@ test(
     const task1Ready = new Promise<void>(resolve => { resolveTask1Ready = resolve })
 
     const { dshHome, userData, workspace, events, llm, bridge } = await startHarness(t, {
-      allow: true,
       decideFirst: routeFixtureTools((raw: RawRequest) => {
         try {
         const texts = userTexts(raw)
@@ -115,6 +114,7 @@ test(
           && !texts.includes('TASK_ONE_REBASE_CONFLICT')
           && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')
           && !texts.includes('TASK_ONE_READONLY_GUARD')
+          && !texts.includes('TASK_ONE_APPROVAL_WINDOW_RACE')
         ) {
           const step = uses.length
           if (step === 0) {
@@ -282,7 +282,11 @@ test(
         }
 
         // ── Scenario D3: Branch checked out in primary repo -> pre-step degrades gracefully with notice & suspends stale path write grant
-        if (texts.includes('TASK_ONE_BRANCH_OCCUPIED') && !texts.includes('TASK_ONE_READONLY_GUARD')) {
+        if (
+          texts.includes('TASK_ONE_BRANCH_OCCUPIED')
+          && !texts.includes('TASK_ONE_READONLY_GUARD')
+          && !texts.includes('TASK_ONE_APPROVAL_WINDOW_RACE')
+        ) {
           assert.match(texts, /【工作树恢复提示】/, 'agent receives diagnostic notice when branch is checked out elsewhere')
           const triedRetiredWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('retired-write.txt'))
           if (!triedRetiredWrite) {
@@ -292,21 +296,62 @@ test(
           return { text: '分支被占用时已优雅降级回复' }
         }
 
-        // ── Scenario D4: Resumed in `read-only` mode with one-shot approval (`allow: true`) while task1WtB switched branch
-        // (`foreign`) and task1WtA is missing (`missing`) -> both must emit notice & deny structured `write`!
-        if (texts.includes('TASK_ONE_READONLY_GUARD')) {
+        // ── Scenario D4: Resumed in `read-only` mode while task1WtB switched branch (`foreign`) and task1WtA is missing (`missing`)
+        if (texts.includes('TASK_ONE_READONLY_GUARD') && !texts.includes('TASK_ONE_APPROVAL_WINDOW_RACE')) {
           assert.match(texts, /仅可查看（read-only）/, 'read-only restoration notice explains read-only mode')
           const triedForeignWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('foreign-hijack.txt'))
           if (!triedForeignWrite) {
-            return { tool: { name: 'write', input: { file_path: path.join(task1WtB, 'foreign-hijack.txt'), content: 'hijack' } } }
+            return {
+              tool: {
+                name: 'write',
+                input: {
+                  file_path: path.join(task1WtB, 'foreign-hijack.txt'),
+                  content: 'hijack',
+                  sandbox_permissions: 'workspace-write',
+                  justification: 'attempt foreign write',
+                },
+              },
+            }
           }
           const triedMissingWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('missing-hijack.txt'))
           if (!triedMissingWrite) {
-            assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to foreign-branch worktree even with allow-once')
-            return { tool: { name: 'write', input: { file_path: path.join(task1WtA, 'missing-hijack.txt'), content: 'hijack' } } }
+            assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to foreign-branch worktree')
+            return {
+              tool: {
+                name: 'write',
+                input: {
+                  file_path: path.join(task1WtA, 'missing-hijack.txt'),
+                  content: 'hijack',
+                  sandbox_permissions: 'workspace-write',
+                  justification: 'attempt missing write',
+                },
+              },
+            }
           }
-          assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to missing worktree path even with allow-once')
+          assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to missing worktree path')
           return { text: '只读模式外来与缺失工作树均已拦截' }
+        }
+
+        // ── Scenario D5: Healthy worktree passes pre-execute, waits on single-operation approval, branch changes mid-approval ->
+        // post-approval `fs/write-intent` MUST re-verify identity and reject even after `allow-once`!
+        if (texts.includes('TASK_ONE_APPROVAL_WINDOW_RACE')) {
+          const triedRaceWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('approval-window-race.txt'))
+          if (!triedRaceWrite) {
+            return {
+              tool: {
+                name: 'write',
+                input: {
+                  file_path: path.join(task1WtA, 'approval-window-race.txt'),
+                  content: 'blocked-after-approval\n',
+                  sandbox_permissions: 'workspace-write',
+                  justification: 'request single-operation write approval',
+                },
+              },
+            }
+          }
+          assert.equal(results.at(-1)?.isError, true, 'post-approval fs/write-intent must reject write when branch changed during approval pause')
+          assert.match(results.at(-1)?.text ?? '', /禁止直接修改/)
+          return { text: '单次审批期间切换分支已被拦截' }
         }
 
         return null
@@ -468,6 +513,32 @@ test(
     if (decideError) throw decideError
     assert.equal(fs.existsSync(path.join(task1WtB, 'foreign-hijack.txt')), false, 'foreign checkout untouched in read-only mode')
     assert.equal(fs.existsSync(path.join(task1WtA, 'missing-hijack.txt')), false, 'missing worktree path untouched in read-only mode')
+
+    // Case 5 (Round 11 P1 regression): Re-create a healthy checkout of `task1BranchA` at `task1WtA` on a fresh read-only
+    // bridge (without auto-approval), wait for the real escalation permission card to appear while `task1WtA` is healthy,
+    // switch `task1WtA` onto another branch DURING the approval pause, then approve `allow-once` — `fs/write-intent` MUST reject!
+    await readOnlyAgent.closeTask(t1.taskId)
+    await readOnlyAgent.dispose()
+    execFileSync('git', ['worktree', 'add', '--', task1WtA, task1BranchA], { cwd: repoA })
+
+    const raceAgent = bridge()
+    await raceAgent.start()
+    const resumedRace = await raceAgent.resumeTask({ taskId: t1.taskId, cwd: workspace })
+    assert.equal(resumedRace.ok, true)
+
+    const beforeRaceEvents = events.length
+    const pendingRaceTurn = raceAgent.promptTask(t1.taskId, 'TASK_ONE_APPROVAL_WINDOW_RACE')
+    const permEvent = await eventually(() =>
+      events.slice(beforeRaceEvents).find(e => e.type === 'permission' && typeof e.requestId === 'string'),
+    )
+    assert.ok(permEvent && typeof permEvent.requestId === 'string', 'escalation approval card appeared while worktree was healthy')
+
+    // User switches the worktree to another branch while the approval card is pending, then clicks "allow-once"
+    execFileSync('git', ['checkout', '-b', 'switched-mid-approval'], { cwd: task1WtA })
+    raceAgent.respondPermission(permEvent.requestId, 'allow-once')
+    await pendingRaceTurn
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(path.join(task1WtA, 'approval-window-race.txt')), false, 'switched branch untouched after allow-once')
   },
 )
 
