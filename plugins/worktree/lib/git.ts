@@ -191,7 +191,7 @@ export class WorktreeManager {
         if (state === 'healthy') {
           const entries = await this.listWorktrees(policy, repositoryRoot, signal)
           const matched = await this.findMatchingEntry(repositoryRoot, existing.worktreePath, entries, signal)
-          if (matched && matched.fields.includes(`branch refs/heads/${existing.branch}`)) {
+          if (matched !== undefined) {
             return {
               worktreePath: existing.worktreePath,
               branch: existing.branch,

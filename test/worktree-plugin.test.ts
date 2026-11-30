@@ -220,13 +220,39 @@ test(
           return { text: `用户重检出保留：${results.at(-1)?.text ?? ''}` }
         }
 
-        // ── Scenario D2: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step after empty-dir shell)
-        if (texts.includes('TASK_ONE_RESUME') && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
+        // ── Scenario D2: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step)
+        if (texts.includes('TASK_ONE_RESUME') && !texts.includes('TASK_ONE_REBASE_CONFLICT') && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
           const readMod = uses.some(u => u.name === 'read' && String(u.input.file_path ?? '').endsWith('new-mod.ts'))
           if (!readMod) {
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/nested/deep/new-mod.ts') } } }
           }
           return { text: `恢复读取成功：${results.at(-1)?.text ?? ''}` }
+        }
+
+        // ── Scenario D2b: Mid-rebase detached HEAD conflict -> calling prepare_worktree reuses same worktree & allows resolving conflict
+        if (texts.includes('TASK_ONE_REBASE_CONFLICT') && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
+          const rebasePreps = uses.filter(u => u.name === 'prepare_worktree' && u.input.name === 'rebase-check').length
+          if (rebasePreps === 0) {
+            return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'rebase-check' } } }
+          }
+          if (uses.at(-1)?.name === 'prepare_worktree') {
+            const reused = JSON.parse(results.at(-1)!.text) as { worktreePath: string; branch: string; reused: boolean }
+            assert.equal(reused.reused, true, 'prepare_worktree must reuse owned worktree even while detached mid-rebase')
+            assert.equal(reused.worktreePath, task1WtA)
+            assert.equal(reused.branch, task1BranchA)
+            return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/app.ts') } } }
+          }
+          const resolvedConflict = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').endsWith('src/app.ts'))
+          if (!resolvedConflict) {
+            return {
+              tool: {
+                name: 'write',
+                input: { file_path: path.join(task1WtA, 'src/app.ts'), content: 'export const version = "resolved-rebase"\n' },
+              },
+            }
+          }
+          assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
+          return { text: 'rebase 冲突期间复用并修改成功' }
         }
 
         // ── Scenario D3: Branch checked out in primary repo -> pre-step degrades gracefully with notice & suspends stale path write grant
@@ -357,6 +383,16 @@ test(
     assert.equal(fs.existsSync(task1WtA), true, 'cleaned worktree automatically restored on resume pre-step')
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), /from-task-1/)
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/nested/deep/new-mod.ts'), 'utf8'), /nested = "ok"/)
+
+    // Case 2b: Start a conflicting `git rebase main` inside task1WtA (detached HEAD with rebase-merge/head-name);
+    // calling `prepare_worktree` again must reuse task1WtA (`reused: true`) and allow resolving the conflict!
+    fs.writeFileSync(path.join(repoA, 'src/app.ts'), 'export const version = "main-conflict"\n', 'utf8')
+    gitCommitAll(repoA, 'feat: conflicting main commit')
+    assert.throws(() => execFileSync('git', ['rebase', 'main'], { cwd: task1WtA, stdio: 'pipe' }), 'rebase stops on conflict')
+    await agent.promptTask(t1.taskId, 'TASK_ONE_REBASE_CONFLICT')
+    if (decideError) throw decideError
+    assert.equal(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), 'export const version = "resolved-rebase"\n')
+    execFileSync('git', ['rebase', '--abort'], { cwd: task1WtA })
 
     // Case 3 (Round 3 P1-4 regression): Remove task1WtA and check out task1BranchA in primary repoA;
     // resuming Task 1 must NOT brick the task — it delivers a notice, suspends write grant on task1WtA, and completes the turn.
