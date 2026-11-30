@@ -1,5 +1,6 @@
 # 开发约定
 
+- **边界收敛与最小闭环**：需求实现与问题修复先锁定本次目标与模块边界，坚持桌面端性能优先与最小闭环——优先复用宿主现有原语和按需手动入口解决核心路径，不为低频残留、罕见实验特性或假想扩展预先引入后台常驻轮询、独立持久化库、启动扫盘或跨层新机制；修复缺陷时不顺带扩写无关新特性。超出当前改动范围的平台或底层限制显式记录为已知边界，不在上层叠曲折绕行。
 - 新增测试使用 TypeScript（`*.test.ts`）；新增源码和内部脚本优先使用 TypeScript。
 - 逐步将仓库迁移到 TypeScript：修改现有 JavaScript 模块时，优先迁移本次涉及的模块、测试和内部 fixture，并保持每批改动可独立验证。不要为了改扩展名一次性重写整个仓库。
 - 迁移必须补充有效类型并进入类型检查，不用 `@ts-nocheck`、新增宽泛 `any` 或关闭 strict 掩盖问题。保留现有行为与测试覆盖。
@@ -26,6 +27,7 @@
 
 - **阻塞分级**：优先解决真实桌面使用路径上会导致数据丢失、重复执行或重复投递、权限与信任边界失守、崩溃恢复失真、死锁或界面卡死的问题；低风险边缘细节与脱离宿主威胁模型的假想场景（如外部进程在毫秒窗口内精准抢占随机托管路径、本机用户对抗性篡改自身工作区）不升级为阻塞项。
 - **修复边界与反补丁堆叠**：修复问题直击根因并保持主路径简短，不为极低概率的外部文件系统 TOCTOU 叠加多层临时目录搬移、二次全量扫描或“补丁生补丁”的补偿状态机；防御性逻辑一旦引入成倍子进程开销、跨平台句柄争用（如 Windows 目录重命名锁冲突）或显著拉高复杂度，优先收敛回简单无损的失败降级，而非继续叠补丁。
+- **边界收敛与止损**：严守既定架构与本次改动边界，多轮评审必须单调收敛而非逐轮扩圈——首轮划定阻塞项后，后续复审聚焦验证既有阻塞项是否闭环及本次改动是否引入回归，不将低频手动混用组合、罕见非默认配置或超出当前模块职责的延伸需求逐轮抬升为新的 P0/P1 阻塞项；一旦某项建议需要跨模块扩写新能力、破坏既定精简边界或显著拉高复杂度，应及时止损并归入已知边界或后续独立议题（P2/P3），避免陷入无休止的边缘修补循环。
 - **数据归属与防旁路**：每类持久化状态和副作用队列保持单一写入入口与事务边界（经各自 store、`Effects`、`apply` 写入），跨模块不直接裸写他方 SQLite 表，不绕过 IPC 契约，也不跨云端就绪边界泄露本机路径等宿主私有状态。
 - **架构整洁与防腐化**：跨进程或跨插件共享的协议格式、标识命名空间与解析逻辑收口到 `src/shared` 单一真源；下线旧能力时同步清理死代码、废弃契约、样式与文案，并通过幂等原子迁移处理历史表与未决队列，不留半拆状态。
 - **生命周期、恢复与竞态**：跨异步或跨进程边界（IPC、dsh 会话切换、原生写入与回执）要审视中断重启后的幂等恢复、已删除或已替代实体的防复活（代数校验或墓碑），以及慢响应晚到不覆盖新状态（单调序号或 generation）。
@@ -43,6 +45,7 @@
 
 The Chinese and English sections describe the same rules.
 
+- **Scope convergence and minimal closure**: lock the target goal and module boundary before implementing features or fixes, keeping desktop performance first and closing the loop with the smallest direct design — reuse existing host primitives and on-demand manual entry points for the core path rather than introducing background polling, extra databases, startup scans, or cross-layer subsystems for low-frequency leftovers, niche experimental features, or hypothetical extensions; do not bundle unrelated feature expansion into a bug fix. Document out-of-scope platform or upstream limits explicitly as known boundaries instead of layering brittle workarounds above them.
 - Write new tests in TypeScript (`*.test.ts`); prefer TypeScript for new source and internal scripts.
 - Migrate touched JavaScript modules, tests, and internal fixtures incrementally, keeping each batch independently verifiable. Do not rewrite the repository merely to change extensions.
 - Add meaningful types and include migrated files in typechecking. Do not hide errors with `@ts-nocheck`, broad new `any`, or disabled strict checks. Preserve behavior and coverage.
@@ -69,6 +72,7 @@ Self-audits and code reviews evaluate changes across the dimensions below, conve
 
 - **Blocking triage**: prioritize issues on real desktop usage paths that can cause data loss, duplicate execution or delivery, broken permission or trust boundaries, corrupted crash recovery, deadlocks, or stuck UI states; don't escalate low-impact edge cases or scenarios outside the host threat model (such as external processes racing random managed paths within millisecond windows, or local users adversarially racing their own workspace) into blockers.
 - **Fix boundaries and no patch stacking**: fix root causes while keeping the main path short and direct. Don't stack staging/quarantine directory moves, duplicate full scans, or compensating state machines ("patches on patches") to chase theoretical external filesystem TOCTOU windows; whenever defensive ceremony multiplies subprocess calls, invites cross-platform handle contention (such as Windows directory-rename locks), or bloats complexity, prefer simple, non-destructive failure degradation over further patching.
+- **Scope convergence and stop-loss**: hold strictly to agreed architectural and change boundaries so multi-round reviews converge monotonically instead of expanding scope each round — once initial blockers are established, follow-up rounds focus on verifying those fixes and checking regressions introduced by them, rather than promoting rare manual command combinations, niche non-default configurations, or cross-module feature extensions into fresh P0/P1 blockers round after round; whenever addressing a finding would require cross-module capability expansion, breach agreed simplicity boundaries, or disproportionately inflate complexity, stop and record it as a known boundary or separate follow-up (P2/P3) instead of entering an endless edge-case patching loop.
 - **Data ownership and no bypasses**: keep a single owning store and transactional write path for each persisted table and effect queue (through its store, `Effects`, and `apply`). Don't write raw SQL into another module's tables, bypass IPC contracts, or leak host-local paths across cloud-ready boundaries.
 - **Architectural hygiene and anti-decay**: consolidate wire formats, identifier namespaces, and parsers shared across processes or plugins into a single `src/shared` source of truth. When retiring a capability, remove dead code, contracts, styles, and copy together, and migrate or drop legacy tables and queued effects atomically and idempotently rather than leaving half-removed remnants.
 - **Lifecycle, recovery, and concurrency**: across async and cross-process boundaries (IPC, dsh session switches, native writes and receipts), check idempotent restart recovery, prevent deleted or superseded entities from being resurrected (via generations or tombstones), and guard against stale async replies overwriting newer state (monotonic sequence numbers or generations).
