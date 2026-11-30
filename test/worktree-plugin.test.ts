@@ -414,6 +414,7 @@ test(
   async (t) => {
     let wtUninit = ''
     let wtInit = ''
+    let wtAutostash = ''
     let decideError: unknown = null
 
     const { workspace, events, bridge } = await startHarness(t, {
@@ -443,8 +444,12 @@ test(
               wtUninit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               return { tool: { name: 'prepare_worktree', input: { repo: 'super-init', name: 'sub-init' } } }
             }
-            wtInit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
-            return { text: 'prepared both' }
+            if (uses.length === 4) {
+              wtInit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+              return { tool: { name: 'prepare_worktree', input: { repo: 'merge-autostash-repo', name: 'merge-as' } } }
+            }
+            wtAutostash = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+            return { text: 'prepared all three' }
           }
 
           if (texts.includes('CLEAN_SUBMOD_WT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
@@ -483,6 +488,9 @@ test(
     execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', childRepo, 'vendor/child'], { cwd: superInit, env: gitEnv })
     execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: superInit, env: gitEnv })
 
+    const mergeRepo = path.join(workspace, 'merge-autostash-repo')
+    initGitRepo(mergeRepo, { 'conflict.ts': 'export const c = "base"\n', 'note.txt': 'orig\n' })
+
     // Create a repository using --separate-git-dir inside the workspace, plus a symlinked objects/refs Git admin dir
     execFileSync('git', ['init', `--separate-git-dir=${path.join(workspace, 'sep-git-meta')}`, path.join(workspace, 'sep-repo')], { env: gitEnv })
     const symMeta = path.join(workspace, 'sym-git-meta')
@@ -516,6 +524,19 @@ test(
     const future = new Date(Date.now() + 5000)
     fs.utimesSync(path.join(subCheckout, 'lib.ts'), future, future)
 
+    // 3. In-progress `git merge --autostash` resolved to HEAD (`git status --porcelain` is empty, while MERGE_HEAD & MERGE_AUTOSTASH exist)
+    fs.writeFileSync(path.join(mergeRepo, 'conflict.ts'), 'export const c = "main-side"\n', 'utf8')
+    execFileSync('git', ['add', 'conflict.ts'], { cwd: mergeRepo, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'main conflict'], { cwd: mergeRepo, env: gitEnv })
+    fs.writeFileSync(path.join(wtAutostash, 'conflict.ts'), 'export const c = "wt-side"\n', 'utf8')
+    execFileSync('git', ['add', 'conflict.ts'], { cwd: wtAutostash, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'wt conflict'], { cwd: wtAutostash, env: gitEnv })
+    fs.writeFileSync(path.join(wtAutostash, 'note.txt'), 'autostashed-local-edit\n', 'utf8')
+    assert.throws(() => execFileSync('git', ['merge', '--autostash', 'main'], { cwd: wtAutostash, env: gitEnv, stdio: 'pipe' }))
+    execFileSync('git', ['checkout', '--ours', 'conflict.ts'], { cwd: wtAutostash, env: gitEnv })
+    execFileSync('git', ['add', 'conflict.ts'], { cwd: wtAutostash, env: gitEnv })
+    assert.equal(execFileSync('git', ['status', '--porcelain=v1'], { cwd: wtAutostash, encoding: 'utf8' }).trim(), '')
+
     const before = events.length
     await agent.prompt('CLEAN_SUBMOD_WT')
     if (decideError) throw decideError
@@ -529,11 +550,16 @@ test(
     assert.deepEqual(parsedCleanup.removed, [])
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-uninit' && item.reason === 'dirty'), true, reply)
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-init' && item.reason === 'dirty'), true, reply)
+    assert.equal(parsedCleanup.skipped.some(item => item.repo === 'merge-autostash-repo' && item.reason === 'dirty'), true, reply)
 
-    // Both worktrees were skipped (`dirty`), local file in uninitialized submodule survived, and submodule filter NEVER ran!
+    // All three worktrees were skipped (`dirty`), local file in uninitialized submodule survived, submodule filter NEVER ran,
+    // and `git merge --abort` in wtAutostash restores the autostashed local edit!
     assert.equal(fs.existsSync(wtUninit), true, `uninitialized submodule worktree retained: ${reply}`)
     assert.equal(fs.readFileSync(path.join(wtUninit, 'vendor/child/untracked-inside-gitlink.txt'), 'utf8'), 'do-not-delete\n')
     assert.equal(fs.existsSync(wtInit), true, `initialized submodule worktree retained: ${reply}`)
     assert.equal(fs.existsSync(filterSentinel), false, 'submodule clean filter must never execute during cleanup_worktrees')
+    assert.equal(fs.existsSync(wtAutostash), true, `in-progress merge --autostash worktree retained: ${reply}`)
+    execFileSync('git', ['merge', '--abort'], { cwd: wtAutostash, env: gitEnv })
+    assert.equal(fs.readFileSync(path.join(wtAutostash, 'note.txt'), 'utf8'), 'autostashed-local-edit\n')
   },
 )

@@ -469,19 +469,35 @@ export class WorktreeManager {
       )
       if (head.exitCode !== 0 || head.stdout.trim() !== `refs/heads/${expectedBranch}`) return { state: 'dirty' }
 
-      // Check submodule administrative directory and `160000` index gitlinks BEFORE `git status`
-      // so uninitialized submodule local files are never deleted and initialized submodule filters are never invoked.
-      const modulesOut = await this.git(
+      // Check submodule administrative directory AND in-progress merge/autostash/sequencer state in one `rev-parse` call
+      // BEFORE `git status` so uninitialized submodule files, in-progress autostash refs, and submodule filters stay safe.
+      const statePathsOut = await this.git(
         policy,
         worktreePath,
-        ['--no-optional-locks', 'rev-parse', '--git-path', 'modules'],
+        [
+          '--no-optional-locks',
+          'rev-parse',
+          '--git-path', 'modules',
+          '--git-path', 'MERGE_HEAD',
+          '--git-path', 'MERGE_AUTOSTASH',
+          '--git-path', 'CHERRY_PICK_HEAD',
+          '--git-path', 'REVERT_HEAD',
+          '--git-path', 'BISECT_LOG',
+          '--git-path', 'rebase-merge',
+          '--git-path', 'rebase-apply',
+          '--git-path', 'sequencer',
+        ],
         signal,
         [0],
         overrides,
       )
-      const modulesTarget = await this.ctx.fs.resolve(modulesOut.stdout.replace(/\r?\n$/, ''), { cwd: worktreePath, signal })
-      if ((await this.ctx.fs.lstat(this.ctx.fs.processPath(modulesTarget), undefined, signal)) !== undefined) {
-        return { state: 'dirty' }
+      for (const rawGitPath of statePathsOut.stdout.split(/\r?\n/)) {
+        const trimmed = rawGitPath.trim()
+        if (!trimmed) continue
+        const resolvedTarget = await this.ctx.fs.resolve(trimmed, { cwd: worktreePath, signal })
+        if ((await this.ctx.fs.lstat(this.ctx.fs.processPath(resolvedTarget), undefined, signal)) !== undefined) {
+          return { state: 'dirty' }
+        }
       }
 
       const trackedParentDirs = new Set<string>()
