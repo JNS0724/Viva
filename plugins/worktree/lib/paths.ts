@@ -89,22 +89,22 @@ function defaultHasGitMarker(dir: string): boolean {
 
 /**
  * Detect standalone Git metadata directories (`git init --bare`, `git init --separate-git-dir=...`, or `.git/worktrees/<id>`)
- * that have no `.git` path segment of their own. Fast path: single `lstat(HEAD)` returns false on normal folders.
+ * that have no `.git` path segment of their own. Uses `statSync` on `objects` and `refs` (matching Git's `is_git_directory`
+ * in `setup.c`, which accepts symlinks pointing to directories) and covers linked worktree dirs with `HEAD` + `commondir`.
  */
 function defaultIsGitAdminDir(dir: string): boolean {
   try {
     const head = fs.lstatSync(path.join(dir, 'HEAD'))
     if (!head.isFile() && !head.isSymbolicLink()) return false
     try {
-      const objects = fs.lstatSync(path.join(dir, 'objects'))
-      const refs = fs.lstatSync(path.join(dir, 'refs'))
+      const objects = fs.statSync(path.join(dir, 'objects'))
+      const refs = fs.statSync(path.join(dir, 'refs'))
       if (objects.isDirectory() && refs.isDirectory()) return true
     } catch {
-      // Check linked worktree admin layout next.
+      // Check linked worktree / commondir layout next.
     }
-    const gitdir = fs.lstatSync(path.join(dir, 'gitdir'))
     const commondir = fs.lstatSync(path.join(dir, 'commondir'))
-    return gitdir.isFile() && commondir.isFile()
+    return commondir.isFile() || commondir.isSymbolicLink()
   } catch {
     return false
   }

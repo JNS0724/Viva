@@ -24,7 +24,8 @@
 
 改动自查与代码评审按以下维度逐项审视，优先收敛阻塞问题，不为低频边缘场景过度设计：
 
-- **阻塞分级**：优先解决会导致数据丢失、重复执行或重复投递、权限与信任边界失守、崩溃恢复失真、死锁或界面卡死的问题；低风险边缘细节不阻塞主线。
+- **阻塞分级**：优先解决真实桌面使用路径上会导致数据丢失、重复执行或重复投递、权限与信任边界失守、崩溃恢复失真、死锁或界面卡死的问题；低风险边缘细节与脱离宿主威胁模型的假想场景（如外部进程在毫秒窗口内精准抢占随机托管路径、本机用户对抗性篡改自身工作区）不升级为阻塞项。
+- **修复边界与反补丁堆叠**：修复问题直击根因并保持主路径简短，不为极低概率的外部文件系统 TOCTOU 叠加多层临时目录搬移、二次全量扫描或“补丁生补丁”的补偿状态机；防御性逻辑一旦引入成倍子进程开销、跨平台句柄争用（如 Windows 目录重命名锁冲突）或显著拉高复杂度，优先收敛回简单无损的失败降级，而非继续叠补丁。
 - **数据归属与防旁路**：每类持久化状态和副作用队列保持单一写入入口与事务边界（经各自 store、`Effects`、`apply` 写入），跨模块不直接裸写他方 SQLite 表，不绕过 IPC 契约，也不跨云端就绪边界泄露本机路径等宿主私有状态。
 - **架构整洁与防腐化**：跨进程或跨插件共享的协议格式、标识命名空间与解析逻辑收口到 `src/shared` 单一真源；下线旧能力时同步清理死代码、废弃契约、样式与文案，并通过幂等原子迁移处理历史表与未决队列，不留半拆状态。
 - **生命周期、恢复与竞态**：跨异步或跨进程边界（IPC、dsh 会话切换、原生写入与回执）要审视中断重启后的幂等恢复、已删除或已替代实体的防复活（代数校验或墓碑），以及慢响应晚到不覆盖新状态（单调序号或 generation）。
@@ -66,7 +67,8 @@ The Chinese and English sections describe the same rules.
 
 Self-audits and code reviews evaluate changes across the dimensions below, converging on blocking issues first without over-engineering rare edge cases:
 
-- **Blocking triage**: prioritize issues that can cause data loss, duplicate execution or delivery, broken permission or trust boundaries, corrupted crash recovery, deadlocks, or stuck UI states; don't block on low-impact edge cases.
+- **Blocking triage**: prioritize issues on real desktop usage paths that can cause data loss, duplicate execution or delivery, broken permission or trust boundaries, corrupted crash recovery, deadlocks, or stuck UI states; don't escalate low-impact edge cases or scenarios outside the host threat model (such as external processes racing random managed paths within millisecond windows, or local users adversarially racing their own workspace) into blockers.
+- **Fix boundaries and no patch stacking**: fix root causes while keeping the main path short and direct. Don't stack staging/quarantine directory moves, duplicate full scans, or compensating state machines ("patches on patches") to chase theoretical external filesystem TOCTOU windows; whenever defensive ceremony multiplies subprocess calls, invites cross-platform handle contention (such as Windows directory-rename locks), or bloats complexity, prefer simple, non-destructive failure degradation over further patching.
 - **Data ownership and no bypasses**: keep a single owning store and transactional write path for each persisted table and effect queue (through its store, `Effects`, and `apply`). Don't write raw SQL into another module's tables, bypass IPC contracts, or leak host-local paths across cloud-ready boundaries.
 - **Architectural hygiene and anti-decay**: consolidate wire formats, identifier namespaces, and parsers shared across processes or plugins into a single `src/shared` source of truth. When retiring a capability, remove dead code, contracts, styles, and copy together, and migrate or drop legacy tables and queued effects atomically and idempotently rather than leaving half-removed remnants.
 - **Lifecycle, recovery, and concurrency**: across async and cross-process boundaries (IPC, dsh session switches, native writes and receipts), check idempotent restart recovery, prevent deleted or superseded entities from being resurrected (via generations or tombstones), and guard against stale async replies overwriting newer state (monotonic sequence numbers or generations).

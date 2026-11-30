@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -175,6 +178,31 @@ test('checkWriteTarget allows plain files and session-owned worktrees while bloc
     isGitAdminDir: () => false,
   })
   assert.equal(ownedCommonDirWrite.allowed, false)
+
+  // 10. Real filesystem probe: standalone Git admin dir with symlinked `objects` & `refs` is denied by defaultIsGitAdminDir
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-guard-sym-'))
+  try {
+    const backing = path.join(tmpWs, 'backing-store')
+    fs.mkdirSync(path.join(backing, 'obj'), { recursive: true })
+    fs.mkdirSync(path.join(backing, 'ref'), { recursive: true })
+    const symGit = path.join(tmpWs, 'sym-git-admin')
+    fs.mkdirSync(symGit, { recursive: true })
+    fs.writeFileSync(path.join(symGit, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    fs.symlinkSync(path.join(backing, 'obj'), path.join(symGit, 'objects'), 'dir')
+    fs.symlinkSync(path.join(backing, 'ref'), path.join(symGit, 'refs'), 'dir')
+
+    const symDecision = checkWriteTarget({
+      targetPath: path.join(symGit, 'hooks/post-checkout'),
+      workspaceRoot: tmpWs,
+      ownedWorktrees: [],
+    })
+    assert.equal(symDecision.allowed, false)
+    if (!symDecision.allowed) {
+      assert.match(symDecision.reason, /独立 Git 元数据目录/)
+    }
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true })
+  }
 })
 
 test('vivaWorktreeProjection ignores fork-inherited records and keeps own session creations', () => {

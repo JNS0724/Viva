@@ -342,20 +342,19 @@ test(
     assert.equal(fs.readFileSync(path.join(task1WtA, 'user-draft.txt'), 'utf8'), 'precious-user-work\n')
     assert.equal(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), 'export const version = "user-manual-edit"\n')
 
-    // Now remove user's manual checkout cleanly and leave an empty directory shell (simulating crashed mkdir before worktree add)
+    // Now remove user's manual checkout cleanly so task1WtA is missing again (the normal post-cleanup state)
     await agent.closeTask(t1.taskId)
     fs.unlinkSync(path.join(task1WtA, 'user-draft.txt'))
     execFileSync('git', ['checkout', '--', 'src/app.ts'], { cwd: task1WtA })
     execFileSync('git', ['worktree', 'remove', '--', task1WtA], { cwd: repoA })
-    fs.mkdirSync(task1WtA, { recursive: true })
 
-    // Case 2: Resume Task 1 ("接着问"): agent/pre-step removes only the empty shell and restores task1WtA from task1BranchA!
+    // Case 2: Resume Task 1 ("接着问"): agent/pre-step automatically restores missing task1WtA from task1BranchA!
     const resumed = await agent.resumeTask({ taskId: t1.taskId, cwd: workspace })
     assert.equal(resumed.ok, true)
     await agent.promptTask(t1.taskId, 'TASK_ONE_RESUME')
     if (decideError) throw decideError
 
-    assert.equal(fs.existsSync(task1WtA), true, 'empty-shell/cleaned worktree automatically restored on resume pre-step')
+    assert.equal(fs.existsSync(task1WtA), true, 'cleaned worktree automatically restored on resume pre-step')
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), /from-task-1/)
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/nested/deep/new-mod.ts'), 'utf8'), /nested = "ok"/)
 
@@ -390,14 +389,21 @@ test(
 
           if (texts.includes('PREPARE_SUBMOD_WT')) {
             if (uses.length === 0) {
-              // Attempt writing into a --separate-git-dir metadata directory inside workspace -> must be denied
-              return { tool: { name: 'write', input: { file_path: 'sep-git-meta/config', content: '[core]\n' } } }
+              // Attempt creating a brand-new file inside a --separate-git-dir metadata directory (not blocked by read-before-write)
+              return { tool: { name: 'write', input: { file_path: 'sep-git-meta/hooks/injected-hook', content: '#!/bin/sh\n' } } }
             }
             if (uses.length === 1) {
-              assert.equal(results.at(-1)?.isError, true, 'separate-git-dir metadata write must be denied')
-              return { tool: { name: 'prepare_worktree', input: { repo: 'super-uninit', name: 'sub-uninit' } } }
+              assert.equal(results.at(-1)?.isError, true, 'separate-git-dir new file write must be denied')
+              assert.match(results.at(-1)?.text ?? '', /独立 Git 元数据目录/, 'rejected specifically by viva-worktree admin-dir guard')
+              // Also verify symlinked objects/refs separate Git admin directory
+              return { tool: { name: 'write', input: { file_path: 'sym-git-meta/hooks/injected-hook', content: '#!/bin/sh\n' } } }
             }
             if (uses.length === 2) {
+              assert.equal(results.at(-1)?.isError, true, 'symlinked objects/refs git admin dir write must be denied')
+              assert.match(results.at(-1)?.text ?? '', /独立 Git 元数据目录/)
+              return { tool: { name: 'prepare_worktree', input: { repo: 'super-uninit', name: 'sub-uninit' } } }
+            }
+            if (uses.length === 3) {
               wtUninit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               return { tool: { name: 'prepare_worktree', input: { repo: 'super-init', name: 'sub-init' } } }
             }
@@ -441,8 +447,13 @@ test(
     execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', childRepo, 'vendor/child'], { cwd: superInit, env: gitEnv })
     execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: superInit, env: gitEnv })
 
-    // Create a repository using --separate-git-dir inside the workspace
+    // Create a repository using --separate-git-dir inside the workspace, plus a symlinked objects/refs Git admin dir
     execFileSync('git', ['init', `--separate-git-dir=${path.join(workspace, 'sep-git-meta')}`, path.join(workspace, 'sep-repo')], { env: gitEnv })
+    const symMeta = path.join(workspace, 'sym-git-meta')
+    fs.mkdirSync(symMeta, { recursive: true })
+    fs.writeFileSync(path.join(symMeta, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    fs.symlinkSync(path.join(workspace, 'sep-git-meta/objects'), path.join(symMeta, 'objects'), 'dir')
+    fs.symlinkSync(path.join(workspace, 'sep-git-meta/refs'), path.join(symMeta, 'refs'), 'dir')
 
     const agent = bridge()
     await agent.start()

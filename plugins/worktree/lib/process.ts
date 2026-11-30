@@ -32,7 +32,7 @@ const CLEAN_GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries([
 
 /**
  * Confined Node child script that ensures `<poolPath>` exists with a non-overwritten `.gitignore` (`*\n`)
- * inside the calling session's OS sandbox without pre-creating `<destination>` (so `git worktree add` owns creation & rollback).
+ * inside the calling session's OS sandbox.
  */
 const ENSURE_WORKTREE_POOL = `
 import fs from 'node:fs/promises';
@@ -45,85 +45,6 @@ async function main() {
   } catch (err) {
     if (err?.code !== 'EEXIST') throw err;
   }
-}
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
-`
-
-/**
- * Confined Node child script that removes `targetDir` via `fs.rmdir` ONLY when completely empty (`[]`).
- * Never unlinks `.git` or any file; kernel `rmdir` fails with `ENOTEMPTY` if any entry exists.
- */
-const REMOVE_EMPTY_DIR = `
-import fs from 'node:fs/promises';
-async function main() {
-  const [targetDir] = process.argv.slice(1);
-  try {
-    const stat = await fs.lstat(targetDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
-    await fs.rmdir(targetDir);
-  } catch (err) {
-    if (err?.code === 'ENOENT' || err?.code === 'ENOTEMPTY' || err?.code === 'EEXIST') return;
-    throw err;
-  }
-}
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
-`
-
-/**
- * Confined Node child script that atomically finalizes removal of a worktree AFTER `git read-tree -u -m HEAD <emptyTree>`
- * has removed all clean tracked files:
- * - Verifies `<worktreePath>/.git` -> `<commonDir>/worktrees/<id>` and bidirectional `gitdir` pointer.
- * - If any untracked or gitignored file exists (or appeared concurrently), leaves `.git` in place (or renames it right back
- *   on `ENOTEMPTY`) and prints `NOT_EMPTY` so zero unversioned files can ever be deleted.
- * - Only when kernel `fs.rmdir(worktreePath)` succeeds does it unlink the detached `.git` pointer and print `REMOVED`.
- */
-const FINALIZE_DRAINED_WORKTREE_DIR = `
-import fs from 'node:fs/promises';
-import path from 'node:path';
-async function main() {
-  const [worktreePath, commonDir] = process.argv.slice(1);
-  const wtStat = await fs.lstat(worktreePath);
-  if (!wtStat.isDirectory() || wtStat.isSymbolicLink()) throw new Error('worktreePath is not a physical directory');
-  const entries = await fs.readdir(worktreePath);
-  if (entries.length !== 1 || entries[0] !== '.git') {
-    process.stdout.write('NOT_EMPTY');
-    return;
-  }
-  const dotGitPath = path.join(worktreePath, '.git');
-  const dotStat = await fs.lstat(dotGitPath);
-  if (!dotStat.isFile() || dotStat.isSymbolicLink()) throw new Error('.git is not a regular file');
-  const ptrRaw = await fs.readFile(dotGitPath, 'utf8');
-  const match = /^gitdir:\\s*(.+)\\r?$/m.exec(ptrRaw);
-  if (!match?.[1]) throw new Error('invalid .git pointer');
-  const gitDir = path.resolve(worktreePath, match[1].trim());
-  const worktreesDir = path.join(commonDir, 'worktrees');
-  const [poolStat, gitDirStat] = await Promise.all([fs.lstat(worktreesDir), fs.lstat(gitDir)]);
-  if (!poolStat.isDirectory() || poolStat.isSymbolicLink()) throw new Error('commonDir/worktrees is not a physical directory');
-  if (!gitDirStat.isDirectory() || gitDirStat.isSymbolicLink()) throw new Error('admin gitDir is not a physical directory');
-  const [realParent, realPool, realDotGit] = await Promise.all([
-    fs.realpath(path.dirname(gitDir)),
-    fs.realpath(worktreesDir),
-    fs.realpath(dotGitPath),
-  ]);
-  if (realParent !== realPool) throw new Error('admin gitDir is not a direct child of commonDir/worktrees');
-  const backRaw = await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8');
-  const realBack = await fs.realpath(path.resolve(gitDir, backRaw.trim()));
-  if (realBack !== realDotGit) throw new Error('admin gitdir back-pointer mismatch');
-
-  const detachedDotGit = path.join(gitDir, 'viva-detached-dotgit');
-  await fs.rename(dotGitPath, detachedDotGit);
-  try {
-    await fs.rmdir(worktreePath);
-  } catch (err) {
-    await fs.rename(detachedDotGit, dotGitPath);
-    if (err?.code === 'ENOTEMPTY' || err?.code === 'EEXIST') {
-      process.stdout.write('NOT_EMPTY');
-      return;
-    }
-    throw err;
-  }
-  await fs.unlink(detachedDotGit);
-  process.stdout.write('REMOVED');
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
 `
@@ -227,48 +148,6 @@ export async function ensureConfinedPoolDir(
     [0],
     { ELECTRON_RUN_AS_NODE: '1' },
   )
-}
-
-export async function removeConfinedEmptyDir(
-  ctx: Context,
-  limits: ProcessLimits,
-  policy: SandboxExecutionPolicy,
-  repositoryRoot: string,
-  targetDir: string,
-  signal: AbortSignal,
-): Promise<void> {
-  await runConfinedCommand(
-    ctx,
-    limits,
-    policy,
-    repositoryRoot,
-    [process.execPath, '--input-type=module', '-e', REMOVE_EMPTY_DIR, targetDir],
-    signal,
-    [0],
-    { ELECTRON_RUN_AS_NODE: '1' },
-  )
-}
-
-export async function finalizeDrainedWorktreeDir(
-  ctx: Context,
-  limits: ProcessLimits,
-  policy: SandboxExecutionPolicy,
-  repositoryRoot: string,
-  worktreePath: string,
-  commonDir: string,
-  signal: AbortSignal,
-): Promise<'REMOVED' | 'NOT_EMPTY'> {
-  const out = await runConfinedCommand(
-    ctx,
-    limits,
-    policy,
-    repositoryRoot,
-    [process.execPath, '--input-type=module', '-e', FINALIZE_DRAINED_WORKTREE_DIR, worktreePath, commonDir],
-    signal,
-    [0],
-    { ELECTRON_RUN_AS_NODE: '1' },
-  )
-  return out.stdout.trim() === 'REMOVED' ? 'REMOVED' : 'NOT_EMPTY'
 }
 
 async function spawnConfined(
