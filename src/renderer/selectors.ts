@@ -363,12 +363,42 @@ const TRACE_BUILDERS: { [K in TimelineEntry['kind']]: (state: TraceSource, entry
   }),
 }
 
+export function traceItemAt(state: TraceSource, index: number): (TraceRow & { key: string, time: string, entry: TimelineEntry }) | null {
+  const entry = state.timeline[index]
+  if (!entry) return null
+  const build = TRACE_BUILDERS[entry.kind] as (state: TraceSource, entry: TimelineEntry) => TraceRow | null | undefined
+  const item = build(state, entry)
+  return item ? { key: `${entry.kind}-${entry.ref}-${index}`, time: formatClock(entry.at), entry, ...item } : null
+}
+
+/** Resolves one trace item by its timeline key without formatting unrelated rows. */
+export function traceItemByKey(state: TraceSource, key: string): ReturnType<typeof traceItemAt> {
+  const dash = key.lastIndexOf('-')
+  if (dash > 0) {
+    const index = Number(key.slice(dash + 1))
+    if (Number.isInteger(index) && index >= 0 && index < state.timeline.length) {
+      const candidate = state.timeline[index]!
+      if (`${candidate.kind}-${candidate.ref}-${index}` === key) return traceItemAt(state, index)
+    }
+  }
+  const exact = state.timeline.findIndex((entry, index) => `${entry.kind}-${entry.ref}-${index}` === key)
+  if (exact >= 0) return traceItemAt(state, exact)
+  if (dash > 0) {
+    const prefix = key.slice(0, dash)
+    const shifted = state.timeline.findIndex(entry => `${entry.kind}-${entry.ref}` === prefix)
+    if (shifted >= 0) {
+      const found = traceItemAt(state, shifted)
+      return found && { ...found, key }
+    }
+  }
+  return null
+}
+
 /** Rows for the drawer's 过程 tab, oldest first. */
 export function traceItems(state: TraceSource): Array<TraceRow & { key: string, time: string, entry: TimelineEntry }> {
-  return state.timeline.flatMap((entry, index) => {
-    const build = TRACE_BUILDERS[entry.kind] as (state: TraceSource, entry: TimelineEntry) => TraceRow | null | undefined
-    const item = build(state, entry)
-    return item ? [{ key: `${entry.kind}-${entry.ref}-${index}`, time: formatClock(entry.at), entry, ...item }] : []
+  return state.timeline.flatMap((_entry, index) => {
+    const item = traceItemAt(state, index)
+    return item ? [item] : []
   })
 }
 
@@ -376,10 +406,8 @@ export function traceItems(state: TraceSource): Array<TraceRow & { key: string, 
 export function traceTail(state: TraceSource, count: number): ReturnType<typeof traceItems> {
   const rows: ReturnType<typeof traceItems> = []
   for (let index = state.timeline.length - 1; index >= 0 && rows.length < count; index -= 1) {
-    const entry = state.timeline[index]
-    const build = TRACE_BUILDERS[entry.kind] as (state: TraceSource, entry: TimelineEntry) => TraceRow | null | undefined
-    const item = build(state, entry)
-    if (item) rows.push({ key: `${entry.kind}-${entry.ref}-${index}`, time: formatClock(entry.at), entry, ...item })
+    const item = traceItemAt(state, index)
+    if (item) rows.push(item)
   }
   return rows.reverse()
 }

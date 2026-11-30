@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { openTraceDb, traceStepDigest } from '../plugins/trace/lib/store.ts'
 import { readSessionTrace } from '../src/backend/dsh-log.ts'
 import type { ModelCallSummary, ModelRequest } from '../src/shared/trace.ts'
@@ -41,6 +42,27 @@ test('model requests retain every role and full text while settlement replaces o
   assert.equal(detail?.request?.messages.length, 3)
   assert.equal((detail?.request?.messages[2] as { content: Array<{ text: string }> }).content[0].text.length, 100_000)
   assert.deepEqual(db.callsOf(SESSION).map(item => item.status), ['completed'])
+  assert.equal(db.callSummaryOf(SESSION, 1, 1)?.attempts, 2)
+  assert.equal(db.callSummaryOf(SESSION, 1, 99), null)
+})
+
+test('summary queries do not read or parse request_json payloads', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-summary-'))
+  const file = path.join(dir, 'trace.db')
+  const db = openTraceDb({ file })
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  db.recordCall(call, request)
+
+  const raw = new DatabaseSync(file)
+  try {
+    raw.prepare('UPDATE calls SET request_json = ? WHERE session_id = ?').run('{not-valid-json', SESSION)
+  } finally {
+    raw.close()
+  }
+
+  assert.equal(db.callSummaryOf(SESSION, 1, 1)?.model, 'deepseek-v4')
+  assert.equal(db.callsOf(SESSION)[0]?.status, 'running')
+  assert.equal(db.callOf(SESSION, 1, 1)?.request, null)
 })
 
 test('restored traces include model nodes in timestamp order and omit calls beyond the read boundary', async t => {

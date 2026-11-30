@@ -2,8 +2,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
-import { traceItems } from '../src/renderer/selectors.ts'
+import { traceItemByKey, traceItems } from '../src/renderer/selectors.ts'
 import { createTraceActions } from '../src/renderer/trace-actions.ts'
+import { renderDrawer } from '../src/renderer/view/drawer.ts'
+import { renderTasksPage } from '../src/renderer/view/tasks-page.ts'
+import {
+  contentText,
+  renderTraceDetail,
+  TRACE_MESSAGE_WINDOW,
+  TRACE_RAW_PREVIEW_CHARS,
+  TRACE_TEXT_PREVIEW_CHARS,
+} from '../src/renderer/view/trace-detail.ts'
 import { modelCallId, type ModelCallDetail, type ModelCallSummary } from '../src/shared/trace.ts'
 
 const call: ModelCallSummary = {
@@ -68,4 +77,539 @@ test('copy uses the complete detail text and reports success', async () => {
   await actions.copy('完整提示词')
   assert.equal(copied, '完整提示词')
   assert.equal(notice, '已复制完整内容')
+})
+
+class FakeNode {
+  parentElement: FakeElement | null = null
+  get nextSibling(): FakeNode | null {
+    if (!this.parentElement) return null
+    const idx = this.parentElement.children.indexOf(this)
+    return idx >= 0 ? this.parentElement.children[idx + 1] ?? null : null
+  }
+  remove() {
+    this.parentElement?.removeChild(this)
+  }
+}
+
+class FakeText extends FakeNode {
+  textContent: string
+  constructor(text: string) {
+    super()
+    this.textContent = text
+  }
+}
+
+class FakeElement extends FakeNode {
+  readonly tagName: string
+  className = ''
+  id = ''
+  name = ''
+  type = ''
+  value = ''
+  checked = false
+  disabled = false
+  hidden = false
+  title = ''
+  scrollTop = 0
+  scrollHeight = 400
+  clientHeight = 200
+  onclick: (() => void) | null = null
+  readonly dataset: Record<string, string | undefined> = {}
+  readonly attributes = new Map<string, string>()
+  readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>()
+  children: FakeNode[] = []
+  private readonly focusedRef: { current: FakeElement | null, count: number }
+
+  readonly classList = {
+    add: (...names: string[]) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean))
+      for (const item of names) set.add(item)
+      this.className = [...set].join(' ')
+    },
+    remove: (...names: string[]) => {
+      const drop = new Set(names)
+      this.className = this.className.split(/\s+/).filter(item => item && !drop.has(item)).join(' ')
+    },
+    contains: (token: string) => this.className.split(/\s+/).includes(token),
+  }
+
+  constructor(tag: string, focusedRef: { current: FakeElement | null, count: number }) {
+    super()
+    this.tagName = tag.toUpperCase()
+    this.focusedRef = focusedRef
+  }
+
+  get isConnected(): boolean {
+    return true
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.children[0] ?? null
+  }
+
+  get textContent(): string {
+    return this.children
+      .map(child => (child instanceof FakeText ? child.textContent : (child as FakeElement).textContent))
+      .join('')
+  }
+
+  set textContent(text: string) {
+    for (const child of this.children) child.parentElement = null
+    this.children = text ? [Object.assign(new FakeText(text), { parentElement: this })] : []
+  }
+
+  setAttribute(key: string, val: string) {
+    this.attributes.set(key, val)
+    if (key === 'class') this.className = val
+    if (key === 'id') this.id = val
+    if (key === 'name') this.name = val
+    if (key === 'type') this.type = val
+    if (key === 'hidden') this.hidden = true
+    if (key.startsWith('data-')) {
+      const camel = key.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())
+      this.dataset[camel] = val
+    }
+  }
+
+  getAttribute(key: string): string | null {
+    return this.attributes.get(key) ?? null
+  }
+
+  addEventListener(event: string, fn: (...args: unknown[]) => void) {
+    const list = this.listeners.get(event) ?? []
+    list.push(fn)
+    this.listeners.set(event, list)
+  }
+
+  click() {
+    this.onclick?.()
+    for (const fn of this.listeners.get('click') ?? []) fn({ currentTarget: this })
+  }
+
+  focus() {
+    this.focusedRef.current = this
+    this.focusedRef.count += 1
+  }
+
+  append(...nodes: FakeNode[]) {
+    for (const node of nodes) {
+      node.remove()
+      node.parentElement = this
+      this.children.push(node)
+    }
+  }
+
+  insertBefore(node: FakeNode, ref: FakeNode | null) {
+    node.remove()
+    node.parentElement = this
+    if (!ref) {
+      this.children.push(node)
+      return node
+    }
+    const idx = this.children.indexOf(ref)
+    if (idx === -1) this.children.push(node)
+    else this.children.splice(idx, 0, node)
+    return node
+  }
+
+  removeChild(node: FakeNode) {
+    const idx = this.children.indexOf(node)
+    if (idx !== -1) this.children.splice(idx, 1)
+    node.parentElement = null
+    return node
+  }
+
+  replaceChildren(...nodes: FakeNode[]) {
+    for (const child of this.children) child.parentElement = null
+    this.children = []
+    this.append(...nodes)
+  }
+
+  replaceWith(...nodes: FakeNode[]) {
+    const parent = this.parentElement
+    if (!parent) return
+    const idx = parent.children.indexOf(this)
+    if (idx === -1) return
+    this.parentElement = null
+    for (const node of nodes) {
+      node.remove()
+      node.parentElement = parent
+    }
+    parent.children.splice(idx, 1, ...nodes)
+  }
+
+  after(...nodes: FakeNode[]) {
+    const parent = this.parentElement
+    if (!parent) return
+    const idx = parent.children.indexOf(this)
+    if (idx === -1) return
+    for (const node of nodes) {
+      node.remove()
+      node.parentElement = parent
+    }
+    parent.children.splice(idx + 1, 0, ...nodes)
+  }
+
+  contains(target: FakeNode | null): boolean {
+    if (!target) return false
+    if (target === this) return true
+    return this.children.some(child => child instanceof FakeElement && child.contains(target))
+  }
+
+  private matchesAtom(atom: string): boolean {
+    let rest = atom.trim()
+    if (!rest) return false
+    const tagMatch = /^[a-z0-9]+/i.exec(rest)
+    if (tagMatch) {
+      if (this.tagName !== tagMatch[0].toUpperCase()) return false
+      rest = rest.slice(tagMatch[0].length)
+    }
+    while (rest.length > 0) {
+      if (rest.startsWith('#')) {
+        const m = /^#([a-z0-9_-]+)/i.exec(rest)
+        if (!m || this.id !== m[1]) return false
+        rest = rest.slice(m[0].length)
+      } else if (rest.startsWith('.')) {
+        const m = /^\.([a-z0-9_-]+)/i.exec(rest)
+        if (!m || !this.classList.contains(m[1]!)) return false
+        rest = rest.slice(m[0].length)
+      } else if (rest.startsWith('[')) {
+        const m = /^\[([a-z0-9_-]+)(?:(\^=|=)"([^"]*)")?\]/i.exec(rest)
+        if (!m) return false
+        const attr = m[1]!
+        const op = m[2]
+        const expected = m[3] ?? ''
+        const actual = attr.startsWith('data-')
+          ? (this.getAttribute(attr) ?? this.dataset[attr.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())] ?? null)
+          : this.getAttribute(attr)
+        if (actual === null) return false
+        if (op === '=' && actual !== expected) return false
+        if (op === '^=' && !actual.startsWith(expected)) return false
+        rest = rest.slice(m[0].length)
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
+  private matchesChain(selector: string, scope: FakeElement): boolean {
+    const normalized = selector.trim().replace(/^:scope\s*>\s*/, ':scope > ')
+    if (normalized.startsWith(':scope > ')) {
+      return this.parentElement === scope && this.matchesAtom(normalized.slice(':scope > '.length))
+    }
+    const directParts = normalized.split(/\s*>\s*/)
+    if (directParts.length === 2) {
+      return Boolean(this.parentElement && this.parentElement.matchesAtom(directParts[0]!) && this.matchesAtom(directParts[1]!))
+    }
+    return this.matchesAtom(normalized)
+  }
+
+  querySelectorAll(selectorGroup: string): FakeElement[] {
+    const selectors = selectorGroup.split(',').map(s => s.trim()).filter(Boolean)
+    const out: FakeElement[] = []
+    const walk = (el: FakeElement) => {
+      for (const child of el.children) {
+        if (!(child instanceof FakeElement)) continue
+        if (selectors.some(sel => child.matchesChain(sel, this))) out.push(child)
+        walk(child)
+      }
+    }
+    walk(this)
+    return out
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null
+  }
+}
+
+function withFakeDom<T>(run: (env: {
+  createElement: (tag: string) => HTMLElement
+  focused: () => { current: FakeElement | null, count: number }
+  flushFrames: () => void
+}) => T): T {
+  const g = globalThis as Record<string, unknown>
+  const prev = {
+    document: g.document,
+    Node: g.Node,
+    HTMLInputElement: g.HTMLInputElement,
+    CSS: g.CSS,
+    requestAnimationFrame: g.requestAnimationFrame,
+    cancelAnimationFrame: g.cancelAnimationFrame,
+  }
+  const focusedRef: { current: FakeElement | null, count: number } = { current: null, count: 0 }
+  let frames: Array<(now: number) => void> = []
+  g.document = {
+    documentElement: { dataset: { platform: 'darwin' } },
+    get activeElement() { return focusedRef.current },
+    createElement: (tag: string) => new FakeElement(tag, focusedRef),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag, focusedRef),
+    createTextNode: (text: string) => new FakeText(text),
+  }
+  g.Node = FakeNode
+  g.HTMLInputElement = FakeElement
+  g.CSS = { escape: (s: string) => s }
+  g.requestAnimationFrame = (cb: (now: number) => void) => { frames.push(cb); return frames.length }
+  g.cancelAnimationFrame = () => {}
+  const flushFrames = () => {
+    while (frames.length) {
+      const batch = frames
+      frames = []
+      for (const cb of batch) cb(16)
+    }
+  }
+  try {
+    return run({
+      createElement: tag => new FakeElement(tag, focusedRef) as unknown as HTMLElement,
+      focused: () => focusedRef,
+      flushFrames,
+    })
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete g[k]
+      else g[k] = v
+    }
+  }
+}
+
+test('background task model details resolve from task modelCalls without opening the main drawer', async () => {
+  const taskCall: ModelCallSummary = { ...call, sessionId: '22222222-3333-4444-5555-666666666666' }
+  const taskCallKey = modelCallId(taskCall)
+  const task: BackgroundTask = {
+    id: taskCall.sessionId,
+    segmentId: 'task-segment-1',
+    title: '慢模型分析任务',
+    words: '分析仓库',
+    status: 'running',
+    startedAt: 1000,
+    endedAt: null,
+    view: {
+      ...initialState,
+      phase: 'working',
+      modelCalls: { [taskCallKey]: taskCall },
+      timeline: [{ kind: 'model', ref: taskCallKey, at: 1000 }],
+    },
+  }
+  let state: State = {
+    ...initialState,
+    conversationId: 'main-conversation',
+    tasks: { ...initialState.tasks, list: [task], page: { open: true, selected: task.id, steps: true, allSteps: false } },
+  }
+  const loadedArgs: Array<[string, string, number, number]> = []
+  let resolveRequest: ((detail: ModelCallDetail | null) => void) | undefined
+  const actions = createTraceActions({
+    api: {
+      loadModelRequest: (cid, sid, turn, step) => {
+        loadedArgs.push([cid, sid, turn, step])
+        return new Promise(done => { resolveRequest = done })
+      },
+    },
+    getState: () => state,
+    dispatch: action => { state = reduce(state, action) },
+    errorMessage: String,
+    showToast: () => {},
+  })
+
+  const item = traceItems(task.view)[0]!
+  const pending = actions.open(item, task.segmentId)
+  assert.equal(state.drawer, null, 'opening a task detail must not open the foreground drawer')
+  assert.equal(state.traceDetail?.conversationId, 'task-segment-1')
+  assert.equal(state.traceDetail?.loading, true)
+  assert.deepEqual(loadedArgs, [['task-segment-1', taskCall.sessionId, 1, 1]])
+
+  actions.close()
+  assert.equal(state.traceDetail, null)
+  resolveRequest!({ call: taskCall, request: { provider: 'deepseek', model: 'v4', config: {}, messages: [], tools: [] } })
+  await pending
+  assert.equal(state.traceDetail, null, 'closing detail while slow model request is loading drops late response')
+})
+
+test('model detail lazily formats raw JSON, summarizes inline base64 images, folds oversized text, and copies full content', () => {
+  const base64Image = 'A'.repeat(80_000)
+  assert.equal(
+    contentText([{ type: 'image', mimeType: 'image/png', data: base64Image }, { type: 'text', text: '看这张图' }]),
+    `[image · image/png · ${base64Image.length} chars base64]\n\n看这张图`,
+  )
+
+  withFakeDom(({ createElement }) => {
+    const hugePrompt = '慢模型长上下文。'.repeat(Math.ceil((TRACE_TEXT_PREVIEW_CHARS + 4000) / 8))
+    const manyMessages = Array.from({ length: TRACE_MESSAGE_WINDOW + 5 }, (_, idx) => ({
+      role: idx === 0 ? 'system' : 'user',
+      content: [{ type: 'text', text: idx === 0 ? hugePrompt : `消息 ${idx}` }],
+    }))
+    const detail: ModelCallDetail = {
+      call: { ...call, status: 'running' },
+      request: { provider: 'deepseek', model: 'slow-reasoner', config: {}, messages: manyMessages, tools: [{ name: 'read' }] },
+    }
+    const id = modelCallId(call)
+    const state: State = {
+      ...initialState,
+      conversationId: 'conv-1',
+      modelCalls: { [id]: detail.call },
+      timeline: [{ kind: 'model', ref: id, at: call.at }],
+      traceDetail: { key: `model-${id}-0`, conversationId: 'conv-1', loading: false, request: detail, error: null },
+    }
+    let copied = ''
+    const root = renderTraceDetail(state, traceItems(state)[0]!, {
+      closeTraceDetail: () => {},
+      openTraceDetail: () => {},
+      copyTraceText: text => { copied = text },
+      closeDrawer: () => {},
+    }) as unknown as FakeElement
+    const host = createElement('div') as unknown as FakeElement
+    host.append(root)
+
+    const rawPre = root.querySelector('.trace-raw')!
+    assert.equal(rawPre.hidden, true)
+    assert.equal(rawPre.textContent, '', 'raw JSON stays unserialized until Raw JSON tab is clicked')
+
+    const firstPre = root.querySelector('.trace-message > .trace-longtext')!
+    assert.equal(firstPre.textContent.length, TRACE_TEXT_PREVIEW_CHARS + 1)
+    assert.ok(root.querySelector('.trace-expand-messages'), 'middle messages are folded when exceeding message window')
+
+    root.querySelector('.trace-copy')!.click()
+    assert.ok(copied.includes(hugePrompt), 'copy prompt copies complete un-truncated text without layout reflow')
+    assert.ok(copied.includes('消息 10'), 'copy prompt includes folded middle messages')
+
+    root.querySelector('.trace-message > .trace-expand')!.click()
+    assert.equal(firstPre.textContent, hugePrompt)
+
+    root.querySelector('.trace-expand-messages')!.click()
+    assert.equal(root.querySelectorAll('.trace-message').length, manyMessages.length)
+
+    root.querySelector('[data-detail-tab="json"]')!.click()
+    assert.equal(rawPre.hidden, false)
+    assert.ok(rawPre.textContent.length <= TRACE_RAW_PREVIEW_CHARS + 2)
+    root.querySelector('.trace-copy')!.click()
+    assert.equal(JSON.parse(copied).messages.length, manyMessages.length, 'copy JSON copies complete valid JSON even when DOM preview is folded')
+  })
+})
+
+test('drawer and tasks page retain detail nodes and controls across continuous slow-model streaming', () => {
+  withFakeDom(({ createElement, focused, flushFrames }) => {
+    const id = modelCallId(call)
+    const detail: ModelCallDetail = {
+      call,
+      request: { provider: 'deepseek', model: 'slow-reasoner', config: {}, messages: [{ role: 'user', content: '你好' }], tools: [] },
+    }
+    const noopHandlers = new Proxy({}, { get: () => () => {} }) as unknown as Handlers
+
+    // 1. Foreground drawer retains model detail across streaming thoughts, memory insertion, and call settlement.
+    const drawer = createElement('aside')
+    let fgState: State = {
+      ...initialState,
+      drawer: 'trace',
+      conversationId: 'fg',
+      modelCalls: { [id]: call },
+      timeline: [{ kind: 'model', ref: id, at: 1000 }],
+    }
+    const modelItem = traceItems(fgState)[0]!
+    fgState = reduce(fgState, { type: 'trace_detail_open', key: modelItem.key, conversationId: 'fg', loading: false })
+    fgState = reduce(fgState, { type: 'trace_detail_loaded', key: modelItem.key, conversationId: 'fg', request: detail })
+    renderDrawer(drawer, fgState, noopHandlers)
+    flushFrames()
+
+    const fgDetailView = (drawer as unknown as FakeElement).querySelector('.trace-detail-view')!
+    const fgBack = (drawer as unknown as FakeElement).querySelector('.trace-back')!
+    const fgStructured = (drawer as unknown as FakeElement).querySelector('.trace-structured')!
+
+    fgState = reduce(fgState, { type: 'memory_context', injected: [{ at: 900, pushed: [{ names: ['偏好'], text: '简洁' }] }] })
+    fgState = reduce(fgState, { type: 'acp_update', at: 1100, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在慢速推理…' } } })
+    fgState = reduce(fgState, { type: 'acp_update', at: 2500, update: {
+      sessionUpdate: 'viva_model_call',
+      call: { ...call, status: 'completed', attempts: 2, durationMs: 1500, inputTokens: 100, outputTokens: 50 },
+    } })
+    assert.ok(traceItemByKey(fgState, modelItem.key), 'shifted timeline index still resolves the open trace item')
+    renderDrawer(drawer, fgState, noopHandlers)
+    flushFrames()
+
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view'), fgDetailView)
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-back'), fgBack)
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-structured'), fgStructured)
+    assert.ok((drawer as unknown as FakeElement).querySelector('.trace-detail-meta')!.textContent.includes('已完成'))
+
+    // Closing and reopening the same model node starts fresh on the structured tab rather than keeping detached tab state.
+    ;(drawer as unknown as FakeElement).querySelector('[data-detail-tab="json"]')!.click()
+    assert.equal(fgDetailView.dataset.view, 'json')
+    fgState = reduce(fgState, { type: 'trace_detail_close' })
+    renderDrawer(drawer, fgState, noopHandlers)
+    fgState = reduce(fgState, { type: 'trace_detail_open', key: modelItem.key, conversationId: 'fg', loading: false })
+    fgState = reduce(fgState, { type: 'trace_detail_loaded', key: modelItem.key, conversationId: 'fg', request: detail })
+    renderDrawer(drawer, fgState, noopHandlers)
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view')!.dataset.view, 'structured')
+
+    // 2. Foreground drawer retains thought detail controls while reasoning chunks stream.
+    const thoughtItem = traceItems(fgState).find(row => row.entry.kind === 'thought')!
+    fgState = reduce(fgState, { type: 'trace_detail_open', key: thoughtItem.key, conversationId: 'fg', loading: false })
+    renderDrawer(drawer, fgState, noopHandlers)
+    const thoughtView = (drawer as unknown as FakeElement).querySelector('.trace-detail-view')!
+    const thoughtRelated = (drawer as unknown as FakeElement).querySelector('.trace-related')!
+    fgState = reduce(fgState, { type: 'acp_update', at: 2600, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '继续补充思考。' } } })
+    renderDrawer(drawer, fgState, noopHandlers)
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view'), thoughtView)
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-related'), thoughtRelated)
+    assert.ok((drawer as unknown as FakeElement).querySelector('.trace-longtext')!.textContent.includes('继续补充思考。'))
+
+    // 3. Tasks page scopes step clicks to task.segmentId and retains detail DOM + focus during streaming.
+    const tasksContainer = createElement('section')
+    const openedCalls: Array<[string, string | undefined]> = []
+    const taskHandlers = new Proxy({
+      openTraceDetail: (item: ReturnType<typeof traceItems>[number], ownerId?: string) => openedCalls.push([item.key, ownerId]),
+    }, { get: (target, prop) => Reflect.get(target, prop) ?? (() => {}) }) as unknown as Handlers
+    const runningTask: BackgroundTask = {
+      id: call.sessionId,
+      segmentId: 'task-seg-99',
+      title: '后台慢模型',
+      words: '执行分析',
+      status: 'running',
+      startedAt: 1000,
+      endedAt: null,
+      view: {
+        ...initialState,
+        phase: 'working',
+        modelCalls: { [id]: call },
+        timeline: [{ kind: 'model', ref: id, at: 1000 }],
+      },
+    }
+    let pageState: State = {
+      ...initialState,
+      tasks: { ...initialState.tasks, list: [runningTask], page: { open: true, selected: runningTask.id, steps: true, allSteps: false } },
+    }
+    renderTasksPage(tasksContainer, pageState, taskHandlers, 2000)
+    flushFrames()
+    ;(tasksContainer as unknown as FakeElement).querySelector('.trace-node')!.click()
+    assert.deepEqual(openedCalls, [[`model-${id}-0`, 'task-seg-99']])
+
+    pageState = {
+      ...pageState,
+      traceDetail: { key: `model-${id}-0`, conversationId: 'task-seg-99', loading: false, request: detail, error: null },
+    }
+    renderTasksPage(tasksContainer, pageState, taskHandlers, 2000)
+    flushFrames()
+    const tpDetail = (tasksContainer as unknown as FakeElement).querySelector('.tp-detail')!
+    const tpView = (tasksContainer as unknown as FakeElement).querySelector('.trace-detail-view')!
+    const tpBack = (tasksContainer as unknown as FakeElement).querySelector('.trace-back')!
+    assert.equal(focused().current, tpBack)
+    const focusCountAfterOpen = focused().count
+
+    for (let i = 0; i < 5; i++) {
+      const updatedTask: BackgroundTask = {
+        ...runningTask,
+        view: reduce(runningTask.view as State, {
+          type: 'acp_update',
+          at: 2100 + i,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `第 ${i} 块推理` } },
+        }),
+      }
+      pageState = { ...pageState, tasks: { ...pageState.tasks, list: [updatedTask] } }
+      renderTasksPage(tasksContainer, pageState, taskHandlers, 2100 + i)
+      flushFrames()
+    }
+
+    assert.equal((tasksContainer as unknown as FakeElement).querySelector('.tp-detail'), tpDetail)
+    assert.equal((tasksContainer as unknown as FakeElement).querySelector('.trace-detail-view'), tpView)
+    assert.equal((tasksContainer as unknown as FakeElement).querySelector('.trace-back'), tpBack)
+    assert.equal(focused().count, focusCountAfterOpen, 'streaming frames must not repeatedly steal focus back to .trace-back')
+  })
 })

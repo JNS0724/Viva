@@ -894,6 +894,7 @@ function closeTopmost() {
   else if (state.island) dispatch({ type: 'close_island' })
   else if (state.extensions.importMenu) dispatch({ type: 'extensions_import_menu', open: false })
   else if (state.memory.files.forget?.phase === 'confirm') memoryActions.cancelManagedMemoryForget(state.memory.files.forget.id)
+  else if (state.traceDetail && (hubPage(state) === 'tasks' || state.drawer === 'trace')) traceActions.close()
   else if (hubPage(state)) dispatch({ type: 'hub_close' })
   else if (state.picker) dispatch({ type: 'picker_close' })
   else if (state.drawer && getComputedStyle(dom.drawer).position === 'absolute') dispatch({ type: 'close_drawer' })

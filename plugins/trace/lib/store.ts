@@ -60,16 +60,20 @@ interface StepRow {
   session_id: string, seq: number, at: number, kind: string, call_id: string | null, name: string | null,
   args: string | null, text: string | null, status: string | null, result: string | null
 }
-interface CallRow {
+interface CallSummaryRow {
   session_id: string, turn: number, step: number, at: number, status: ModelCallSummary['status'], provider: string, model: string,
-  attempts: number, input_tokens: number | null, output_tokens: number | null, duration_ms: number | null, request_json: string | null
+  attempts: number, input_tokens: number | null, output_tokens: number | null, duration_ms: number | null
 }
+interface CallRow extends CallSummaryRow {
+  request_json: string | null
+}
+const CALL_SUMMARY_COLUMNS = 'session_id, turn, step, at, status, provider, model, attempts, input_tokens, output_tokens, duration_ms'
 
 const toStep = (row: StepRow): Step => (row.kind === 'thought'
   ? { seq: row.seq, at: row.at, kind: 'thought', text: row.text ?? '' }
   : { seq: row.seq, at: row.at, kind: 'tool', callId: row.call_id ?? '', name: row.name ?? '', args: JSON.parse(row.args ?? '{}'), status: row.status ?? '',
       ...(row.result ? { result: JSON.parse(row.result) } : {}) })
-const toCall = (row: CallRow): ModelCallSummary => ({
+const toCall = (row: CallSummaryRow): ModelCallSummary => ({
   sessionId: row.session_id, turn: row.turn, step: row.step, at: row.at, status: row.status,
   provider: row.provider, model: row.model, attempts: row.attempts,
   inputTokens: row.input_tokens, outputTokens: row.output_tokens, durationMs: row.duration_ms,
@@ -111,7 +115,8 @@ function bindTraceDb(db: DatabaseSync) {
         input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, duration_ms=excluded.duration_ms,
         request_json=COALESCE(excluded.request_json, calls.request_json)`),
     callOf: db.prepare('SELECT * FROM calls WHERE session_id=? AND turn=? AND step=?'),
-    callsOf: db.prepare('SELECT * FROM calls WHERE session_id=? AND at<=? ORDER BY at, turn, step'),
+    callSummaryOf: db.prepare(`SELECT ${CALL_SUMMARY_COLUMNS} FROM calls WHERE session_id=? AND turn=? AND step=?`),
+    callsOf: db.prepare(`SELECT ${CALL_SUMMARY_COLUMNS} FROM calls WHERE session_id=? AND at<=? ORDER BY at, turn, step`),
     hasCalls: db.prepare('SELECT 1 AS found FROM calls WHERE session_id=? LIMIT 1'),
     newestCall: db.prepare('SELECT MAX(rowid) AS id FROM calls'),
     pruneCalls: db.prepare('DELETE FROM calls WHERE rowid <= ? - ?'),
@@ -212,12 +217,16 @@ function bindTraceDb(db: DatabaseSync) {
   return {
     recordSteps, recordCall, eraseSteps, eraseSessionRequests,
     stepsOf: (sessionId: string, until = Number.MAX_SAFE_INTEGER): Step[] => (sql.ofSession.all(String(sessionId), until) as unknown as StepRow[]).map(toStep),
+    callSummaryOf: (sessionId: string, turn: number, step: number): ModelCallSummary | null => {
+      const row = sql.callSummaryOf.get(String(sessionId), turn, step) as unknown as CallSummaryRow | undefined
+      return row ? toCall(row) : null
+    },
     callOf: (sessionId: string, turn: number, step: number): ModelCallDetail | null => {
       const row = sql.callOf.get(String(sessionId), turn, step) as unknown as CallRow | undefined
       return row ? toDetail(row) : null
     },
     callsOf: (sessionId: string, until = Number.MAX_SAFE_INTEGER): ModelCallSummary[] =>
-      (sql.callsOf.all(String(sessionId), until) as unknown as CallRow[]).map(toCall),
+      (sql.callsOf.all(String(sessionId), until) as unknown as CallSummaryRow[]).map(toCall),
     hasSession: (sessionId: string) => Boolean(sql.hasSession.get(String(sessionId)) || sql.hasCalls.get(String(sessionId))),
     close: () => db.close(),
   }

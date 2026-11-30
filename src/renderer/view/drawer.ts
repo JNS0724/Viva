@@ -1,12 +1,12 @@
 import { onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
-import { traceItems, usageLabel } from '../selectors.ts'
+import { traceItemByKey, traceItems, usageLabel } from '../selectors.ts'
 import { filesView } from './files-panel.ts'
 import { h, label } from './dom.ts'
 import { icon } from './icons.ts'
 import { drawerScrollPlan, scrollSnapshot } from './scroll-follow.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
-import { renderTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
+import { retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
 
 let TABS = [
   { id: 'trace', name: t("drawer.activity") },
@@ -33,23 +33,15 @@ export function traceNode(item: TraceItem, handlers: Handlers): HTMLElement {
       item.detail ? h('span', { class: 'trace-detail', text: item.detail }) : null))
 }
 
-const detailViews = new WeakMap<HTMLElement, { key: string, detail: State['traceDetail'], source: unknown, text: string, node: HTMLElement }>()
-function detailNode(body: HTMLElement, state: State, item: TraceItem, handlers: Handlers) {
-  const entry = item.entry
-  const source = entry.kind === 'model' ? state.modelCalls[entry.ref] : entry.kind === 'tool' ? state.tools[entry.ref]
-    : entry.kind === 'thought' ? state.thoughts.find(thought => thought.id === entry.ref) : entry
-  const text = `${item.title}\n${item.detail}`
-  const previous = detailViews.get(body)
-  if (previous && previous.key === item.key && previous.detail === state.traceDetail && previous.source === source && previous.text === text) return previous.node
-  const node = renderTraceDetail(state, item, handlers as DetailHandlers)
-  detailViews.set(body, { key: item.key, detail: state.traceDetail, source, text, node })
-  return node
-}
-
 function traceView(state: State, body: HTMLElement, handlers: Handlers): View[] {
+  const ownsDetail = Boolean(state.traceDetail && (!state.traceDetail.conversationId
+    || state.traceDetail.conversationId === state.conversationId
+    || (!state.conversationId && !state.tasks.page.open)))
+  if (ownsDetail && state.traceDetail) {
+    const selected = traceItemByKey(state, state.traceDetail.key)
+    if (selected) return [retainTraceDetail(body, state, selected, handlers as DetailHandlers)]
+  }
   const items = traceItems(state)
-  const selected = state.traceDetail ? items.find(item => item.key === state.traceDetail!.key) : null
-  if (state.traceDetail && selected) return [detailNode(body, state, selected, handlers)]
   const usage = usageLabel(state.usage)
   const note = RESTORED_TRACE_NOTES[state.restoredTrace]
   const previous = traceRows.get(body)
@@ -156,25 +148,36 @@ export function renderDrawer(container: HTMLElement, state: State, handlers: Han
       preview: shown ? { path: shown.dataset.path, top: shown.scrollTop } : null,
     }
   }
+  const wasInDetail = Boolean(view.detailKey)
   const content = state.drawer === 'files' ? filesView(state, handlers) : traceView(state, view.body, handlers)
   reconcileChildren(view.body, content.filter((node): node is Node | string => node !== null && node !== undefined && node !== false))
-  const nextDetailKey = state.traceDetail?.key ?? null
+  const nextDetailKey = state.drawer === 'trace' && view.body.querySelector(':scope > .trace-detail-view') ? state.traceDetail?.key ?? null : null
   if (view.detailKey !== nextDetailKey) {
     const returnKey = view.detailKey
     view.detailKey = nextDetailKey
     if (nextDetailKey) view.body.querySelector<HTMLButtonElement>('.trace-back')?.focus()
-    else if (returnKey) view.body.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(returnKey)}"]`)?.focus()
+    else if (returnKey) {
+      const prefix = returnKey.slice(0, returnKey.lastIndexOf('-') + 1)
+      const target = view.body.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(returnKey)}"]`)
+        ?? (prefix ? view.body.querySelector<HTMLButtonElement>(`[data-trace-key^="${CSS.escape(prefix)}"]`) : null)
+      target?.focus({ preventScroll: true })
+    }
   }
   container.dataset.tab = state.drawer
   const tab = state.drawer
+  if (nextDetailKey) return
   queueLayout(view.body, () => {
-    if (!view.body.isConnected || container.dataset.open !== 'true' || container.dataset.tab !== tab) return
+    if (!view.body.isConnected || container.dataset.open !== 'true' || container.dataset.tab !== tab || view.detailKey) return
     const plan = drawerScrollPlan(view.scroll, tab)
     const bottom = plan.stickToBottom ? Math.max(0, view.body.scrollHeight - view.body.clientHeight) : null
+    const savedScroll = view.scroll
+    const returnTop = !plan.stickToBottom && wasInDetail && savedScroll && savedScroll.tab === tab ? savedScroll.top : null
     return () => {
       if (bottom !== null && drawerScrollPlan(view.scroll, tab).stickToBottom) {
         view.scroll = { tab, top: bottom, atBottom: true }
         view.body.scrollTop = bottom
+      } else if (returnTop !== null) {
+        view.body.scrollTop = returnTop
       }
       const savedFiles = view.fileScroll
       if (!savedFiles) return

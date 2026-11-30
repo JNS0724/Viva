@@ -8,13 +8,17 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
   copyText?: (text: string) => Promise<void>
 }) {
   async function open(item: TraceItem, ownerId?: string) {
-    const conversationId = ownerId ?? getState().conversationId
+    const state = getState()
+    const conversationId = ownerId ?? state.conversationId
     if (!conversationId) return
     const entry = item.entry
-    dispatch({ type: 'open_drawer', tab: 'trace' })
+    if (!ownerId && (state.drawer !== 'trace' || state.island)) dispatch({ type: 'open_drawer', tab: 'trace' })
     dispatch({ type: 'trace_detail_open', key: item.key, conversationId, loading: entry.kind === 'model' })
     if (entry.kind !== 'model') return
-    const call = getState().modelCalls[entry.ref]
+    const taskCalls = ownerId
+      ? state.tasks.list.find(task => (task.segmentId ?? task.id) === ownerId)?.view.modelCalls
+      : undefined
+    const call = taskCalls?.[entry.ref] ?? state.modelCalls[entry.ref]
     if (!call) {
       dispatch({ type: 'trace_detail_failed', key: item.key, conversationId, message: t('trace.detail.unavailable') })
       return
@@ -23,9 +27,13 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
     try {
       const request = await api.loadModelRequest(conversationId, call.sessionId, call.turn, call.step)
       if (getState().traceRevision !== revision) return
+      const active = getState().traceDetail
+      if (active?.key !== item.key || active.conversationId !== conversationId) return
       dispatch({ type: 'trace_detail_loaded', key: item.key, conversationId, request })
     } catch (error) {
       if (getState().traceRevision !== revision) return
+      const active = getState().traceDetail
+      if (active?.key !== item.key || active.conversationId !== conversationId) return
       dispatch({ type: 'trace_detail_failed', key: item.key, conversationId, message: errorMessage(error) })
     }
   }

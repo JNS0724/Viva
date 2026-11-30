@@ -27,6 +27,19 @@ function turnEvents(agent: Agent, turn: number) {
   return events.reverse()
 }
 
+function eventSteps(session: Session, event: SessionEvent) {
+  if (event.type === 'assistant/message' || event.type === 'tool/call') return stepsFrom([event])
+  if (event.type !== 'tool/result') return []
+  const callId = event.data.message?.toolCallId
+  if (!callId) return []
+  for (let seq = event.seq - 1; seq >= 0; seq -= 1) {
+    const prior = session.eventAt(SessionSeq(seq))
+    if (prior?.type === 'tool/call' && prior.data.callId === callId) return stepsFrom([prior, event])
+    if (prior?.type === 'turn/start' && prior.data.turn === event.data.turn) break
+  }
+  return []
+}
+
 function requestOf(session: Session): ModelRequest {
   const header = session.requestHeader()
   const route = session.requestContext()
@@ -51,7 +64,7 @@ export function apply(ctx: Context, config: { file: string }, port: NodeJS.Proce
   function startCall(agent: Agent, frame: Extract<AssistantStreamFrame, { type: 'start' }>) {
     const session = agent.session
     const sessionId = String(session.id)
-    const previous = db.callOf(sessionId, frame.turn, frame.step)?.call
+    const previous = db.callSummaryOf(sessionId, frame.turn, frame.step)
     const request = requestOf(session)
     const call: ModelCallSummary = {
       sessionId, turn: frame.turn, step: frame.step, at: previous?.at ?? Date.now(), status: 'running',
@@ -64,7 +77,7 @@ export function apply(ctx: Context, config: { file: string }, port: NodeJS.Proce
 
   function settleCall(session: Session, event: SessionEvent<'assistant/message' | 'assistant/attempt'>) {
     const sessionId = String(session.id)
-    const previous = db.callOf(sessionId, event.data.turn, event.data.step)?.call
+    const previous = db.callSummaryOf(sessionId, event.data.turn, event.data.step)
     if (!previous) return
     const usage = event.type === 'assistant/message' ? event.data.usage : undefined
     const inputTokens = usage ? usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) : null
@@ -91,10 +104,16 @@ export function apply(ctx: Context, config: { file: string }, port: NodeJS.Proce
     } catch (err) {
       log(`could not settle model request: ${err instanceof Error ? err.message : String(err)}`)
     }
+    try {
+      const steps = eventSteps(session, event)
+      if (steps.length) db.recordSteps(String(session.id), steps)
+    } catch (err) {
+      log(`could not record live step: ${err instanceof Error ? err.message : String(err)}`)
+    }
   })
   ctx.on('agent/error', ({ agent, turn, step }) => {
     try {
-      const previous = db.callOf(String(agent.session.id), turn, step)?.call
+      const previous = db.callSummaryOf(String(agent.session.id), turn, step)
       if (!previous || previous.status !== 'running') return
       const call: ModelCallSummary = { ...previous, status: 'failed' as ModelCallStatus, durationMs: Math.max(0, Date.now() - previous.at) }
       db.recordCall(call)
