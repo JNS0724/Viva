@@ -222,7 +222,7 @@ export async function apply(ctx: Context): Promise<void> {
     const cwd = await ctx.workingDirectory.ensure(agent, exec.signal)
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
     const workspaceRoot = ctx.fs.processPath(await ctx.fs.resolve(policy.workspaceRoot, { signal: exec.signal }))
-    const ownedWorktrees = manager.ownedOf(agent.session)
+    const ownedWorktrees = await manager.writableOwnedOf(agent, policy, exec.signal)
 
     for (const rawPath of rawPaths) {
       const resolved = await ctx.fs.resolve(rawPath, { cwd, signal: exec.signal })

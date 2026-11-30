@@ -320,3 +320,113 @@ test('agent/created aligns legacy subdirectory workingDirectory back to workspac
   await onAgentCreated({ agent: fakeAgent, source: 'resume' })
   assert.deepEqual(setCalls, ['/ws'], 'already-aligned session triggers zero redundant workingDirectory.set calls')
 })
+
+test('read-only mode still inspects checkout identity in pre-step and denies writes to foreign or missing worktrees', async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-guard-ro-'))
+  try {
+    const repoA = path.join(tmpWs, 'repo-a')
+    const repoB = path.join(tmpWs, 'repo-b')
+    const foreignWt = path.join(repoA, '.agents/worktrees/foreign-wt')
+    const missingWt = path.join(repoB, '.agents/worktrees/missing-wt')
+    fs.mkdirSync(path.join(repoA, '.git'), { recursive: true })
+    fs.mkdirSync(path.join(repoB, '.git'), { recursive: true })
+    fs.mkdirSync(foreignWt, { recursive: true })
+    // `foreignWt` has no `.git` file -> `inspectCheckoutState` classifies it as `'foreign'`; `missingWt` does not exist -> `'missing'`.
+
+    const listeners = new Map<string, (...args: unknown[]) => unknown>()
+    const records: WorktreeRecord[] = [
+      {
+        repositoryRoot: repoA,
+        commonDir: path.join(repoA, '.git'),
+        worktreePath: foreignWt,
+        branch: 'viva/foreign-wt',
+        baseCommit: '1'.repeat(40),
+      },
+      {
+        repositoryRoot: repoB,
+        commonDir: path.join(repoB, '.git'),
+        worktreePath: missingWt,
+        branch: 'viva/missing-wt',
+        baseCommit: '2'.repeat(40),
+      },
+    ]
+
+    const mode: 'read-only' | 'workspace-write' = 'read-only'
+    const mockCtx = {
+      sessionProjections: {
+        register: async () => ({ stateOf: () => ({ created: records }) }),
+      },
+      systemPrompt: {
+        getSectionOrder: () => 100,
+        section: () => {},
+      },
+      tools: {
+        get: (toolName: string) => (toolName === 'prepare_worktree' ? {} : undefined),
+        register: () => {},
+      },
+      sandboxPolicy: {
+        resolve: () => ({ workspaceRoot: tmpWs, mode }),
+      },
+      workingDirectory: {
+        get: () => tmpWs,
+        ensure: async () => tmpWs,
+        set: async () => tmpWs,
+      },
+      fs: {
+        resolve: async (target: string, opts?: { cwd?: string }) => (path.isAbsolute(target) ? target : path.join(opts?.cwd ?? tmpWs, target)),
+        processPath: (target: string) => target,
+        lstat: async (target: string) => {
+          try {
+            const stat = fs.lstatSync(target)
+            return { type: stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other' }
+          } catch {
+            return undefined
+          }
+        },
+      },
+      on: (event: string, fn: (...args: unknown[]) => unknown) => {
+        listeners.set(event, fn)
+      },
+    }
+
+    await applyWorktreePlugin(mockCtx as never)
+    const onPreStep = listeners.get('agent/pre-step')!
+    const onPreExecute = listeners.get('tools/pre-execute')!
+    const fakeAgent = { session: { id: 's-ro' } }
+    const signal = new AbortController().signal
+
+    const stepDecision = await onPreStep(
+      { agent: fakeAgent, signal, messages: [] },
+      async () => ({ kind: 'enter', messages: [] }),
+    ) as { kind: string; messages: Array<{ content: Array<{ text: string }> }> }
+    assert.equal(stepDecision.kind, 'enter')
+    assert.equal(stepDecision.messages.length, 1, 'emits restoration notice even in read-only mode')
+    assert.match(stepDecision.messages[0]!.content[0]!.text, /foreign-wt/)
+    assert.match(stepDecision.messages[0]!.content[0]!.text, /missing-wt/)
+
+    // Even if user approves a one-shot write in read-only mode, pre-execute denies both foreign and missing worktree paths
+    const foreignWrite = await onPreExecute(
+      {
+        agent: fakeAgent,
+        name: 'write',
+        arguments: { file_path: path.join(foreignWt, 'src/a.ts'), content: 'x' },
+        signal,
+      },
+      async () => ({ kind: 'allow' }),
+    ) as { kind: string }
+    assert.equal(foreignWrite.kind, 'deny')
+
+    const missingWrite = await onPreExecute(
+      {
+        agent: fakeAgent,
+        name: 'write',
+        arguments: { file_path: path.join(missingWt, 'src/b.ts'), content: 'x' },
+        signal,
+      },
+      async () => ({ kind: 'allow' }),
+    ) as { kind: string }
+    assert.equal(missingWrite.kind, 'deny')
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true })
+  }
+})

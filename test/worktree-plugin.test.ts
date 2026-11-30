@@ -3,7 +3,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DSH_TIMEOUT_MS, replies, startHarness } from './fixtures/dsh-harness.ts'
+import { installedDshVersion, PERSONA, resolvePlugins } from '../src/backend/app-plugins.ts'
+import { DSH_PROFILE } from '../src/backend/config.ts'
+import { ensureDshProfile } from '../src/backend/dsh-profile.ts'
+import { DSH_TIMEOUT_MS, replies, ROOT, startHarness } from './fixtures/dsh-harness.ts'
 import { routeFixtureTools } from './fixtures/fake-llm.ts'
 
 /** End-to-end verification of viva-worktree inside the real dsh with real Git repositories. */
@@ -96,7 +99,8 @@ test(
     let resolveTask1Ready!: () => void
     const task1Ready = new Promise<void>(resolve => { resolveTask1Ready = resolve })
 
-    const { workspace, events, llm, bridge } = await startHarness(t, {
+    const { dshHome, userData, workspace, events, llm, bridge } = await startHarness(t, {
+      allow: true,
       decideFirst: routeFixtureTools((raw: RawRequest) => {
         try {
         const texts = userTexts(raw)
@@ -110,6 +114,7 @@ test(
           && !texts.includes('TASK_ONE_RESUME')
           && !texts.includes('TASK_ONE_REBASE_CONFLICT')
           && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')
+          && !texts.includes('TASK_ONE_READONLY_GUARD')
         ) {
           const step = uses.length
           if (step === 0) {
@@ -277,7 +282,7 @@ test(
         }
 
         // ── Scenario D3: Branch checked out in primary repo -> pre-step degrades gracefully with notice & suspends stale path write grant
-        if (texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
+        if (texts.includes('TASK_ONE_BRANCH_OCCUPIED') && !texts.includes('TASK_ONE_READONLY_GUARD')) {
           assert.match(texts, /【工作树恢复提示】/, 'agent receives diagnostic notice when branch is checked out elsewhere')
           const triedRetiredWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('retired-write.txt'))
           if (!triedRetiredWrite) {
@@ -285,6 +290,23 @@ test(
           }
           assert.equal(results.at(-1)?.isError, true, 'retired worktree path write authorization must be suspended')
           return { text: '分支被占用时已优雅降级回复' }
+        }
+
+        // ── Scenario D4: Resumed in `read-only` mode with one-shot approval (`allow: true`) while task1WtB switched branch
+        // (`foreign`) and task1WtA is missing (`missing`) -> both must emit notice & deny structured `write`!
+        if (texts.includes('TASK_ONE_READONLY_GUARD')) {
+          assert.match(texts, /仅可查看（read-only）/, 'read-only restoration notice explains read-only mode')
+          const triedForeignWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('foreign-hijack.txt'))
+          if (!triedForeignWrite) {
+            return { tool: { name: 'write', input: { file_path: path.join(task1WtB, 'foreign-hijack.txt'), content: 'hijack' } } }
+          }
+          const triedMissingWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('missing-hijack.txt'))
+          if (!triedMissingWrite) {
+            assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to foreign-branch worktree even with allow-once')
+            return { tool: { name: 'write', input: { file_path: path.join(task1WtA, 'missing-hijack.txt'), content: 'hijack' } } }
+          }
+          assert.equal(results.at(-1)?.isError, true, 'read-only resume must deny write to missing worktree path even with allow-once')
+          return { text: '只读模式外来与缺失工作树均已拦截' }
         }
 
         return null
@@ -427,6 +449,25 @@ test(
     await agent.promptTask(t1.taskId, 'TASK_ONE_BRANCH_OCCUPIED')
     if (decideError) throw decideError
     assert.equal(fs.existsSync(path.join(task1WtA, 'retired-write.txt')), false)
+
+    // Case 4 (Round 10 P1 regression): Switch `repoA` back to `main` (leaving `task1WtA` missing on disk) and switch
+    // `task1WtB` onto another branch (`foreign-branch`), then rewrite profile to `read-only` (matching `main.ts`) with `allow: true`.
+    // Resuming Task 1 in `read-only` mode MUST still inspect checkout identity and deny writes to both `task1WtB` and `task1WtA`!
+    await agent.closeTask(t1.taskId)
+    await agent.dispose()
+    execFileSync('git', ['checkout', 'main'], { cwd: repoA })
+    execFileSync('git', ['checkout', '-b', 'foreign-branch'], { cwd: task1WtB })
+
+    const roResolved = resolvePlugins({ codeRoot: ROOT, userData, dshVersion: installedDshVersion(ROOT), permission: 'read-only' })
+    ensureDshProfile({ dshHome, profile: DSH_PROFILE, plugins: roResolved.plugins, persona: PERSONA })
+    const readOnlyAgent = bridge()
+    await readOnlyAgent.start()
+    const resumedReadOnly = await readOnlyAgent.resumeTask({ taskId: t1.taskId, cwd: workspace })
+    assert.equal(resumedReadOnly.ok, true)
+    await readOnlyAgent.promptTask(t1.taskId, 'TASK_ONE_READONLY_GUARD')
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(path.join(task1WtB, 'foreign-hijack.txt')), false, 'foreign checkout untouched in read-only mode')
+    assert.equal(fs.existsSync(path.join(task1WtA, 'missing-hijack.txt')), false, 'missing worktree path untouched in read-only mode')
   },
 )
 
@@ -690,5 +731,6 @@ test(
     const parsedNotesClean = JSON.parse(notesReply.slice(notesReply.indexOf('{'))) as { removed: Array<{ repo: string }> }
     assert.equal(parsedNotesClean.removed.some(item => item.repo === 'notes-merge-repo'), true, notesReply)
     assert.equal(fs.existsSync(wtNotesMerge), false, 'completed notes-merge worktree removed despite empty NOTES_MERGE_WORKTREE dir')
+    assert.equal(execFileSync('git', ['notes', 'show', notesBaseOid], { cwd: notesRepo, encoding: 'utf8' }).trim(), 'resolved-notes-draft')
   },
 )

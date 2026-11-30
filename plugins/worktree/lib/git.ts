@@ -51,6 +51,8 @@ export class WorktreeManager {
   private readonly pinnedSessions = new Map<Session, number>()
   /** Records whose branch is unavailable or whose checkout path is occupied by foreign content; excluded from reuse & write grant. */
   private readonly retiredRecords = new WeakMap<Session, Set<string>>()
+  /** Missing checkouts that could not be recreated while in `read-only` mode; cleared once permission becomes writable. */
+  private readonly readOnlySuspendedRecords = new WeakMap<Session, Set<string>>()
 
   constructor(
     ctx: Context,
@@ -74,12 +76,36 @@ export class WorktreeManager {
     }
   }
 
-  /** Return active (non-retired) worktrees owned by `session`. */
+  /** Return active (non-retired, non-suspended) worktrees owned by `session`. */
   ownedOf(session: Session): readonly WorktreeRecord[] {
     const retired = this.retiredRecords.get(session)
+    const roSuspended = this.readOnlySuspendedRecords.get(session)
     const all = this.projection.stateOf(session).created
-    if (!retired || retired.size === 0) return all
-    return all.filter(item => !retired.has(normalizePathKey(item.worktreePath)))
+    if ((!retired || retired.size === 0) && (!roSuspended || roSuspended.size === 0)) return all
+    return all.filter((item) => {
+      const key = normalizePathKey(item.worktreePath)
+      return !retired?.has(key) && !roSuspended?.has(key)
+    })
+  }
+
+  /** Return owned worktrees verified on disk to still be healthy checkouts of their recorded `viva/*` branch. */
+  async writableOwnedOf(
+    agent: Agent,
+    policy: SandboxExecutionPolicy,
+    signal: AbortSignal,
+  ): Promise<readonly WorktreeRecord[]> {
+    const candidates = this.ownedOf(agent.session)
+    if (candidates.length === 0) return candidates
+    const verified: WorktreeRecord[] = []
+    for (const record of candidates) {
+      const state = await this.inspectCheckoutState(policy, record, signal)
+      if (state === 'healthy') {
+        verified.push(record)
+      } else if (state === 'foreign') {
+        this.markRetired(agent.session, record.worktreePath)
+      }
+    }
+    return verified
   }
 
   private markRetired(session: Session, worktreePath: string): void {
@@ -87,6 +113,15 @@ export class WorktreeManager {
     if (!set) {
       set = new Set()
       this.retiredRecords.set(session, set)
+    }
+    set.add(normalizePathKey(worktreePath))
+  }
+
+  private markReadOnlySuspended(session: Session, worktreePath: string): void {
+    let set = this.readOnlySuspendedRecords.get(session)
+    if (!set) {
+      set = new Set()
+      this.readOnlySuspendedRecords.set(session, set)
     }
     set.add(normalizePathKey(worktreePath))
   }
@@ -103,15 +138,17 @@ export class WorktreeManager {
   }
 
   /**
-   * Ensure all surviving session-owned worktrees exist on disk before a turn step runs.
+   * Ensure all surviving session-owned worktrees exist and match their recorded branch before a turn step runs.
    * Never aborts the step on per-repository restoration failure (only rethrows caller abort):
-   * unrecoverable worktrees suspend write authorization (`markRetired`) and return a diagnostic notice for the agent.
+   * foreign or unrecoverable worktrees suspend write authorization and return a diagnostic notice for the agent.
    */
   async ensureRestored(agent: Agent, signal: AbortSignal): Promise<string[]> {
+    const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
+    if (policy.mode !== 'read-only') {
+      this.readOnlySuspendedRecords.delete(agent.session)
+    }
     const records = this.ownedOf(agent.session)
     if (records.length === 0) return []
-    const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
-    if (policy.mode === 'read-only') return []
 
     const workspaceRoot = await this.ctx.fs.resolve(policy.workspaceRoot, { signal })
       .then(target => this.ctx.fs.processPath(target))
@@ -119,6 +156,9 @@ export class WorktreeManager {
     const notices: string[] = []
     const formatNotice = (record: WorktreeRecord, reason: string): string => {
       const relRepo = path.relative(workspaceRoot, record.repositoryRoot).split(path.sep).join('/') || '.'
+      if (policy.mode === 'read-only') {
+        return `【工作树恢复提示】历史工作树 ${record.worktreePath}（分支 ${record.branch}）未能自动恢复：${reason}。已暂停该旧路径的写权限；当前处于仅可查看（read-only）模式，可直接继续只读查阅，如需修改代码请先切换为可写权限模式。`
+      }
       return `【工作树恢复提示】历史工作树 ${record.worktreePath}（分支 ${record.branch}）未能自动恢复：${reason}。已暂停该旧路径的写权限；若仅回答问题或操作其他仓库可直接继续，若需继续修改该仓库请调用 prepare_worktree(${JSON.stringify({ repo: relRepo })}) 分配新的隔离工作树。`
     }
 
@@ -131,6 +171,11 @@ export class WorktreeManager {
           if (state === 'foreign') {
             this.markRetired(agent.session, record.worktreePath)
             notices.push(formatNotice(record, '原工作树目录已被外部文件或其他分支检出占用'))
+            return
+          }
+          if (policy.mode === 'read-only') {
+            this.markReadOnlySuspended(agent.session, record.worktreePath)
+            notices.push(formatNotice(record, '当前处于仅可查看（read-only）权限模式，无法自动重建缺失的工作树目录'))
             return
           }
           const rootInfo = await this.ctx.fs.lstat(record.repositoryRoot, undefined, signal)
@@ -165,6 +210,7 @@ export class WorktreeManager {
     if (policy.mode === 'read-only') {
       throw new Error('当前处于「仅可查看（read-only）」权限模式，无法创建或恢复 Git 工作树。')
     }
+    this.readOnlySuspendedRecords.delete(agent.session)
 
     const workspaceRoot = this.ctx.fs.processPath(await this.ctx.fs.resolve(policy.workspaceRoot, { signal }))
     const requestedRepo = request.repo?.trim() || '.'
