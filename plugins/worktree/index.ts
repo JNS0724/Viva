@@ -5,7 +5,7 @@
  * - `prepare_worktree` allocates per-session checkouts under `<repoRoot>/.agents/worktrees/<name>` on `viva/<name>`
  *   branches and records ownership in the session's durable plugin log.
  * - `tools/pre-execute` blocks `working_directory({ cd })` and denies file-tool mutations inside any Git repository
- *   outside the calling session's own worktrees.
+ *   or Git metadata directory outside the calling session's own worktrees.
  * - `cleanup_worktrees` provides an on-demand manual cleanup entry callable from the main conversation.
  */
 
@@ -14,6 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-jobs'
+import { createUserMessage, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-session'
@@ -47,10 +48,15 @@ const PREPARE_TIMEOUT_MS = 300_000
 const WORKTREE_PROMPT_GUIDE = [
   '工作区代码仓写隔离规则：',
   '1. 会话工作目录固定保持在顶层工作区，不要调用 working_directory 切换目录；只读查阅文件或搜索代码可直接在原仓库路径进行。',
-  '2. 需要修改任何 Git 仓库内的文件前，必须先调用 prepare_worktree（单仓传 repo: "."，多仓传对应子目录如 repo: "repo-a"）获取本会话专属的隔离工作树路径 worktreePath。',
+  '2. 需要修改任何 Git 仓库内的文件前，必须先调用 prepare_worktree（单仓传 repo: "."，多仓传相对工作区根的子目录如 repo: "repo-a"）获取本会话专属的隔离工作树路径 worktreePath。',
   '3. 所有代码写入（先对 worktreePath 下的目标文件调用 read，再调用 edit 或 write）、构建与测试命令（在 bash / pwsh 中指定 workdir 为 worktreePath）以及 git add / git commit 均必须在该 worktreePath 内执行，严禁通过 shell 命令直接修改原检出或其他会话的工作树。',
   '4. 任务结束前将改动提交到该隔离分支，并在最终答复末尾写明相对工作区的仓库路径、分支名称（branch）和最新提交哈希（commit OID）；若留有未提交改动，一并注明相对工作树路径。',
 ].join('\n')
+
+const pluginNote = (text: string) => createUserMessage({
+  source: { kind: name } as unknown as MessageSource,
+  content: [{ type: 'text', text }],
+})
 
 export async function apply(ctx: Context): Promise<void> {
   const projection = await ctx.sessionProjections.register(vivaWorktreeProjection)
@@ -70,7 +76,7 @@ export async function apply(ctx: Context): Promise<void> {
     parameters: {
       repo: {
         type: 'string',
-        description: '目标 Git 仓库相对于当前会话工作目录的路径（多仓工作区传子仓目录如 "repo-a"，单仓工作区可省略或传 "."）。',
+        description: '目标 Git 仓库相对于当前工作区根目录的路径（多仓工作区传子仓目录如 "repo-a"，单仓工作区可省略或传 "."）。',
       },
       name: {
         type: 'string',
@@ -108,7 +114,7 @@ export async function apply(ctx: Context): Promise<void> {
     parameters: {
       repo: {
         type: 'string',
-        description: '可选：仅清理指定仓库（相对当前工作区路径，不限目录深度；已关闭会话的超过 3 层深层仓库可通过此参数指定）；省略时自动扫描工作区前 3 层目录及当前已加载会话关联仓库。',
+        description: '可选：仅清理指定仓库（相对当前工作区根目录路径，不限目录深度；已关闭会话的超过 3 层深层仓库可通过此参数指定）；省略时自动扫描工作区前 3 层目录及当前已加载会话关联仓库。',
       },
       dryRun: {
         type: 'boolean',
@@ -162,8 +168,13 @@ export async function apply(ctx: Context): Promise<void> {
     const { agent, signal } = payload
     if (ctx.tools.get('prepare_worktree', agent) !== undefined) {
       return await manager.withPinnedSession(agent.session, async () => {
-        await manager.ensureRestored(agent, signal)
-        return await next()
+        const notices = await manager.ensureRestored(agent, signal)
+        const decision = await next()
+        if (decision.kind === 'reject' || notices.length === 0) return decision
+        return {
+          ...decision,
+          messages: [...decision.messages, pluginNote(notices.join('\n'))],
+        }
       })
     }
     return await next()

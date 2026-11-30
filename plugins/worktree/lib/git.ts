@@ -9,15 +9,13 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { allocateWorktreeNames } from './name.ts'
 import { isPathWithin, normalizePathKey, parseManagedWorktreeRoot, samePath } from './paths.ts'
 import {
-  allocatePoolCheckoutDir,
   DEFAULT_PROCESS_LIMITS,
+  ensureConfinedPoolDir,
+  finalizeDrainedWorktreeDir,
   gitArgv,
-  POPULATING_MARKER_FILE,
-  READY_MARKER_FILE,
-  removeStubCheckoutDir,
+  removeConfinedEmptyDir,
   runConfinedCommand,
   scanConfinedCommand,
-  writeConfinedCheckoutMarker,
   type ProcessLimits,
 } from './process.ts'
 import type { VivaWorktreeProjectionState } from './projection.ts'
@@ -41,7 +39,11 @@ interface RegisteredWorktreeEntry {
   readonly fields: readonly string[]
 }
 
-type CheckoutDiskState = 'healthy' | 'missing' | 'empty-dir' | 'unpopulated' | 'foreign'
+type CheckoutDiskState = 'healthy' | 'missing' | 'empty-dir' | 'foreign'
+
+type RestoreAttemptOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string }
 
 export class WorktreeManager {
   private readonly ctx: Context
@@ -49,7 +51,7 @@ export class WorktreeManager {
   private readonly limits: ProcessLimits
   private readonly repoLocks = new Map<string, Promise<void>>()
   private readonly pinnedSessions = new Map<Session, number>()
-  /** Records whose branch was deleted or whose checkout path is occupied by foreign/irrecoverable content; excluded from reuse & write grant. */
+  /** Records whose branch is unavailable or whose checkout path is occupied by foreign content; excluded from reuse & write grant. */
   private readonly retiredRecords = new WeakMap<Session, Set<string>>()
 
   constructor(
@@ -103,32 +105,56 @@ export class WorktreeManager {
   }
 
   /**
-   * Ensure all surviving session-owned worktrees exist and completed checkout before a turn step runs.
-   * Serialized per `commonDir`; never deletes non-empty directories or user re-checkouts.
+   * Ensure all surviving session-owned worktrees exist on disk before a turn step runs.
+   * Never aborts the step on per-repository restoration failure (only rethrows caller abort):
+   * unrecoverable worktrees suspend write authorization (`markRetired`) and return a diagnostic notice for the agent.
    */
-  async ensureRestored(agent: Agent, signal: AbortSignal): Promise<void> {
+  async ensureRestored(agent: Agent, signal: AbortSignal): Promise<string[]> {
     const records = this.ownedOf(agent.session)
-    if (records.length === 0) return
+    if (records.length === 0) return []
     const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
-    if (policy.mode === 'read-only') return
+    if (policy.mode === 'read-only') return []
+
+    const workspaceRoot = await this.ctx.fs.resolve(policy.workspaceRoot, { signal })
+      .then(target => this.ctx.fs.processPath(target))
+      .catch(() => policy.workspaceRoot)
+    const notices: string[] = []
+    const formatNotice = (record: WorktreeRecord, reason: string): string => {
+      const relRepo = path.relative(workspaceRoot, record.repositoryRoot).split(path.sep).join('/') || '.'
+      return `【工作树恢复提示】历史工作树 ${record.worktreePath}（分支 ${record.branch}）未能自动恢复：${reason}。已暂停该旧路径的写权限；若仅回答问题或操作其他仓库可直接继续，若需继续修改该仓库请调用 prepare_worktree(${JSON.stringify({ repo: relRepo })}) 分配新的隔离工作树。`
+    }
 
     for (const record of records) {
-      await this.exclusiveRepo(record.commonDir, async () => {
-        const state = await this.inspectCheckoutState(record, signal)
-        if (state === 'healthy') return
-        if (state === 'foreign') {
-          this.markRetired(agent.session, record.worktreePath)
-          return
-        }
-        const rootInfo = await this.ctx.fs.lstat(record.repositoryRoot, undefined, signal)
-        if (rootInfo?.type !== 'directory') {
-          this.markRetired(agent.session, record.worktreePath)
-          return
-        }
-        const restored = await this.tryRestoreBranchCheckout(policy, record, state, signal)
-        if (!restored) this.markRetired(agent.session, record.worktreePath)
-      })
+      signal.throwIfAborted()
+      try {
+        await this.exclusiveRepo(record.commonDir, async () => {
+          const state = await this.inspectCheckoutState(record, signal)
+          if (state === 'healthy') return
+          if (state === 'foreign') {
+            this.markRetired(agent.session, record.worktreePath)
+            notices.push(formatNotice(record, '原工作树目录已被外部文件或其他分支检出占用'))
+            return
+          }
+          const rootInfo = await this.ctx.fs.lstat(record.repositoryRoot, undefined, signal)
+          if (rootInfo?.type !== 'directory') {
+            this.markRetired(agent.session, record.worktreePath)
+            notices.push(formatNotice(record, `源仓库目录不存在（${record.repositoryRoot}）`))
+            return
+          }
+          const outcome = await this.tryRestoreBranchCheckout(policy, record, state, signal)
+          if (!outcome.ok) {
+            this.markRetired(agent.session, record.worktreePath)
+            notices.push(formatNotice(record, outcome.reason))
+          }
+        })
+      } catch (err) {
+        if (signal.aborted) throw err
+        this.markRetired(agent.session, record.worktreePath)
+        const detail = err instanceof Error ? err.message : String(err)
+        notices.push(formatNotice(record, detail))
+      }
     }
+    return notices
   }
 
   /** Allocate or reuse an isolated worktree inside `<repositoryRoot>/.agents/worktrees/<dirName>` without changing session cwd. */
@@ -142,10 +168,9 @@ export class WorktreeManager {
       throw new Error('当前处于「仅可查看（read-only）」权限模式，无法创建或恢复 Git 工作树。')
     }
 
-    const sessionCwd = await this.ctx.workingDirectory.ensure(agent, signal)
     const workspaceRoot = this.ctx.fs.processPath(await this.ctx.fs.resolve(policy.workspaceRoot, { signal }))
     const requestedRepo = request.repo?.trim() || '.'
-    const repoTarget = await this.ctx.fs.resolve(requestedRepo, { cwd: sessionCwd, signal })
+    const repoTarget = await this.ctx.fs.resolve(requestedRepo, { cwd: workspaceRoot, signal })
     const repoCandidate = this.ctx.fs.processPath(repoTarget)
     if (!isPathWithin(workspaceRoot, repoCandidate)) {
       throw new Error(`目标仓库路径必须位于当前工作区（${workspaceRoot}）内：${repoCandidate}`)
@@ -177,9 +202,9 @@ export class WorktreeManager {
               reused: true,
             }
           }
-        } else if (state === 'missing' || state === 'empty-dir' || state === 'unpopulated') {
-          const restored = await this.tryRestoreBranchCheckout(policy, existing, state, signal)
-          if (restored) {
+        } else if (state === 'missing' || state === 'empty-dir') {
+          const outcome = await this.tryRestoreBranchCheckout(policy, existing, state, signal)
+          if (outcome.ok) {
             return {
               worktreePath: existing.worktreePath,
               branch: existing.branch,
@@ -209,28 +234,18 @@ export class WorktreeManager {
       const { directoryName, branch } = await this.pickUnusedNames(policy, repositoryRoot, poolPath, String(agent.session.id), request.name, signal)
       const destination = path.join(poolPath, directoryName)
 
-      let resetStarted = false
       try {
-        await allocatePoolCheckoutDir(this.ctx, this.limits, policy, repositoryRoot, poolPath, destination, signal)
+        await ensureConfinedPoolDir(this.ctx, this.limits, policy, repositoryRoot, poolPath, signal)
+        const overrides = await this.filterOverrides(policy, repositoryRoot, signal)
         await this.git(
           policy,
           repositoryRoot,
-          ['--work-tree', repositoryRoot, 'worktree', 'add', '--no-checkout', '-b', branch, '--', destination, baseCommit],
-          signal,
-        )
-        const canonicalWorktree = this.ctx.fs.processPath(await this.ctx.fs.resolve(destination, { signal }))
-        await writeConfinedCheckoutMarker(this.ctx, this.limits, policy, repositoryRoot, canonicalWorktree, commonDir, 'populating', signal)
-        const overrides = await this.filterOverrides(policy, canonicalWorktree, signal)
-        resetStarted = true
-        await this.git(
-          policy,
-          canonicalWorktree,
-          ['--work-tree', canonicalWorktree, 'reset', '--hard', '--no-recurse-submodules', baseCommit],
+          ['--work-tree', repositoryRoot, 'worktree', 'add', '-b', branch, '--', destination, baseCommit],
           signal,
           [0],
           overrides,
         )
-        await writeConfinedCheckoutMarker(this.ctx, this.limits, policy, repositoryRoot, canonicalWorktree, commonDir, 'ready', signal)
+        const canonicalWorktree = this.ctx.fs.processPath(await this.ctx.fs.resolve(destination, { signal }))
         const record: WorktreeRecord = {
           repositoryRoot,
           commonDir,
@@ -247,7 +262,7 @@ export class WorktreeManager {
           reused: false,
         }
       } catch (err) {
-        await this.rollbackFreshWorktree(policy, repositoryRoot, destination, branch, baseCommit, { resetStarted })
+        await this.rollbackFreshWorktree(policy, repositoryRoot, commonDir, destination, branch, baseCommit)
         throw err
       }
     })
@@ -255,7 +270,8 @@ export class WorktreeManager {
 
   /**
    * Manually clean up idle, clean `viva/*` worktrees under `repo` (or across repositories in the workspace).
-   * Retains all Git branches, active session/job worktrees, locked worktrees, checkouts with submodules, and checkouts with uncommitted/untracked/ignored files.
+   * Uses two-phase `git read-tree -u -m HEAD <emptyTree>` + atomic `rmdir` so late-arriving modified, untracked,
+   * or gitignored files are never deleted.
    */
   async cleanupWorktrees(
     agent: Agent,
@@ -268,13 +284,12 @@ export class WorktreeManager {
       throw new Error('当前处于「仅可查看（read-only）」权限模式，无法删除工作树目录；可传入 dryRun: true 仅预览可清理项。')
     }
 
-    const sessionCwd = await this.ctx.workingDirectory.ensure(agent, signal)
     const workspaceRoot = this.ctx.fs.processPath(await this.ctx.fs.resolve(policy.workspaceRoot, { signal }))
     const explicitRepo = Boolean(request.repo && request.repo.trim().length > 0)
 
     const candidateRepos: Array<{ repositoryRoot: string; commonDir: string }> = []
     if (explicitRepo) {
-      const target = await this.ctx.fs.resolve(request.repo!.trim(), { cwd: sessionCwd, signal })
+      const target = await this.ctx.fs.resolve(request.repo!.trim(), { cwd: workspaceRoot, signal })
       const resolved = this.ctx.fs.processPath(target)
       if (!isPathWithin(workspaceRoot, resolved)) {
         throw new Error(`目标路径必须位于当前工作区（${workspaceRoot}）内：${resolved}`)
@@ -368,10 +383,16 @@ export class WorktreeManager {
           }
 
           if (!dryRun) {
-            try {
-              await this.git(policy, repositoryRoot, ['worktree', 'remove', '--', entryPath], signal, [0], check.overrides)
-            } catch {
-              skipped.push({ ...summary, reason: 'error' })
+            const removeOutcome = await this.removeCleanWorktreeSafely(
+              policy,
+              repositoryRoot,
+              commonDir,
+              entryPath,
+              check.overrides,
+              signal,
+            )
+            if (removeOutcome !== 'removed') {
+              skipped.push({ ...summary, reason: removeOutcome })
               continue
             }
           }
@@ -381,6 +402,95 @@ export class WorktreeManager {
     }
 
     return { dryRun, removed, skipped }
+  }
+
+  /**
+   * Drain clean tracked files via two-way `git read-tree -u -m HEAD <emptyTree>` and finish with kernel `rmdir`:
+   * - If a tracked file changed after `inspectCleanliness`, `read-tree -u -m` refuses without deleting anything (`dirty`).
+   * - If any untracked or gitignored file appeared concurrently, `finalizeDrainedWorktreeDir` sees `ENOTEMPTY` / extra entries,
+   *   keeps `.git` intact, restores tracked files without overwriting the new file, and returns `dirty`.
+   */
+  private async removeCleanWorktreeSafely(
+    policy: SandboxExecutionPolicy,
+    repositoryRoot: string,
+    commonDir: string,
+    entryPath: string,
+    overrides: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+  ): Promise<'removed' | 'dirty' | 'error'> {
+    let emptyTree = ''
+    try {
+      emptyTree = (await this.git(policy, entryPath, ['--no-optional-locks', 'mktree'], signal, [0], overrides)).stdout.trim()
+      if (!emptyTree) return 'error'
+    } catch {
+      return 'error'
+    }
+
+    try {
+      await this.git(
+        policy,
+        entryPath,
+        ['--work-tree', entryPath, 'read-tree', '-u', '-m', 'HEAD', emptyTree],
+        signal,
+        [0],
+        overrides,
+      )
+    } catch {
+      return 'dirty'
+    }
+
+    const finishSignal = new AbortController().signal
+    try {
+      const finalized = await finalizeDrainedWorktreeDir(
+        this.ctx,
+        this.limits,
+        policy,
+        repositoryRoot,
+        entryPath,
+        commonDir,
+        finishSignal,
+      )
+      if (finalized !== 'REMOVED') {
+        await this.restoreDrainedTrackedFiles(policy, entryPath, emptyTree, overrides, finishSignal)
+        return 'dirty'
+      }
+      await this.git(policy, repositoryRoot, ['worktree', 'remove', '--', entryPath], finishSignal, [0, 128], overrides)
+      return 'removed'
+    } catch {
+      await this.restoreDrainedTrackedFiles(policy, entryPath, emptyTree, overrides, finishSignal).catch(() => {})
+      return 'error'
+    }
+  }
+
+  private async restoreDrainedTrackedFiles(
+    policy: SandboxExecutionPolicy,
+    entryPath: string,
+    emptyTree: string,
+    overrides: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.git(
+        policy,
+        entryPath,
+        ['--work-tree', entryPath, 'read-tree', '-u', '-m', emptyTree, 'HEAD'],
+        signal,
+        [0],
+        overrides,
+      )
+    } catch {
+      // If a concurrently created file collided with a tracked filename, restore index to HEAD and populate
+      // remaining missing tracked files without `-f` so the user's new file is never overwritten.
+      await this.git(policy, entryPath, ['--work-tree', entryPath, 'read-tree', 'HEAD'], signal, [0], overrides).catch(() => {})
+      await this.git(
+        policy,
+        entryPath,
+        ['--work-tree', entryPath, 'checkout-index', '-a', '-q'],
+        signal,
+        [0, 1, 128],
+        overrides,
+      ).catch(() => {})
+    }
   }
 
   /** Collect worktrees currently in use by any pinned turn, non-idle agent, live background job, or background caller. */
@@ -554,22 +664,7 @@ export class WorktreeManager {
       const headRaw = await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')
       if (headRaw.trim() !== `ref: refs/heads/${record.branch}`) return 'foreign'
 
-      const [readyStat, populatingStat] = await Promise.all([
-        this.ctx.fs.lstat(path.join(gitDir, READY_MARKER_FILE), undefined, signal),
-        this.ctx.fs.lstat(path.join(gitDir, POPULATING_MARKER_FILE), undefined, signal),
-      ])
-      if (populatingStat !== undefined) {
-        const children = await fs.readdir(record.worktreePath).catch(() => null)
-        return children !== null && children.length === 1 && children[0] === '.git' ? 'unpopulated' : 'foreign'
-      }
-      if (readyStat?.type === 'file') return 'healthy'
-
-      // Neither `viva-populating` nor `viva-ready` is present: if a user manually re-checked-out `record.branch`
-      // at `record.worktreePath`, preserve their checkout and files untouched as healthy!
-      const indexStat = await this.ctx.fs.lstat(path.join(gitDir, 'index'), undefined, signal)
-      if (indexStat?.type === 'file') return 'healthy'
-      const children = await fs.readdir(record.worktreePath).catch(() => null)
-      return children !== null && children.length === 1 && children[0] === '.git' ? 'unpopulated' : 'healthy'
+      return 'healthy'
     } catch {
       return 'foreign'
     }
@@ -578,18 +673,17 @@ export class WorktreeManager {
   private async rollbackFreshWorktree(
     policy: SandboxExecutionPolicy,
     repositoryRoot: string,
+    commonDir: string,
     destination: string,
     branch: string,
     baseCommit: string,
-    state: { resetStarted: boolean },
   ): Promise<void> {
     const cleanupSignal = new AbortController().signal
     try {
-      if (!state.resetStarted) {
-        await removeStubCheckoutDir(this.ctx, this.limits, policy, repositoryRoot, destination, true, cleanupSignal).catch(() => {})
-      }
+      await removeConfinedEmptyDir(this.ctx, this.limits, policy, repositoryRoot, destination, cleanupSignal).catch(() => {})
       const destStat = await this.ctx.fs.lstat(destination, undefined, cleanupSignal)
       let removedCheckout = destStat === undefined
+
       if (destStat === undefined) {
         const entries = await this.listWorktrees(policy, repositoryRoot, cleanupSignal).catch(() => [] as RegisteredWorktreeEntry[])
         const matched = await this.findMatchingEntry(repositoryRoot, destination, entries, cleanupSignal)
@@ -597,12 +691,17 @@ export class WorktreeManager {
           await this.git(policy, repositoryRoot, ['worktree', 'remove', '--', destination], cleanupSignal, [0, 128]).catch(() => {})
         }
       } else if (destStat.type === 'directory') {
-        // Post-reset cancellation: remove only if the freshly populated checkout is completely clean (never `--force`).
         const check = await this.inspectCleanliness(policy, destination, branch, cleanupSignal)
         if (check.state === 'clean') {
-          await this.git(policy, repositoryRoot, ['worktree', 'remove', '--', destination], cleanupSignal, [0], check.overrides)
-            .then(() => { removedCheckout = true })
-            .catch(() => {})
+          const outcome = await this.removeCleanWorktreeSafely(
+            policy,
+            repositoryRoot,
+            commonDir,
+            destination,
+            check.overrides,
+            cleanupSignal,
+          )
+          removedCheckout = outcome === 'removed'
         }
       }
 
@@ -626,9 +725,9 @@ export class WorktreeManager {
   private async tryRestoreBranchCheckout(
     policy: SandboxExecutionPolicy,
     record: WorktreeRecord,
-    diskState: 'missing' | 'empty-dir' | 'unpopulated',
+    diskState: 'missing' | 'empty-dir',
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<RestoreAttemptOutcome> {
     const branchExists = await this.git(
       policy,
       record.repositoryRoot,
@@ -636,76 +735,60 @@ export class WorktreeManager {
       signal,
       [0, 1],
     )
-    if (branchExists.exitCode !== 0) return false
+    if (branchExists.exitCode !== 0) {
+      return { ok: false, reason: `分支 ${record.branch} 已不存在` }
+    }
 
     const poolPath = await this.verifyPhysicalPool(policy, record.repositoryRoot, signal, {
       requireUntracked: true,
       strictOnInvalid: false,
     })
-    if (!poolPath) return false
-    if (!isPathWithin(poolPath, record.worktreePath) || samePath(poolPath, record.worktreePath) || !samePath(path.dirname(record.worktreePath), poolPath)) {
-      return false
+    if (!poolPath) {
+      return { ok: false, reason: '工作树池目录校验未通过' }
     }
-
-    if (diskState === 'unpopulated') {
-      const overrides = await this.filterOverrides(policy, record.worktreePath, signal)
-      await this.git(
-        policy,
-        record.worktreePath,
-        ['--work-tree', record.worktreePath, 'reset', '--hard', '--no-recurse-submodules', 'HEAD'],
-        signal,
-        [0],
-        overrides,
-      )
-      await writeConfinedCheckoutMarker(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, record.commonDir, 'ready', signal)
-      return true
+    if (!isPathWithin(poolPath, record.worktreePath) || samePath(poolPath, record.worktreePath) || !samePath(path.dirname(record.worktreePath), poolPath)) {
+      return { ok: false, reason: '原工作树路径不在当前仓库工作树池内' }
     }
 
     if (diskState === 'empty-dir') {
-      await removeStubCheckoutDir(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, false, signal).catch(() => {})
+      await removeConfinedEmptyDir(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, signal).catch(() => {})
     }
     if ((await this.ctx.fs.lstat(record.worktreePath, undefined, signal)) !== undefined) {
-      return false
+      return { ok: false, reason: '原工作树路径已被其他文件或非空目录占用' }
     }
 
     const entries = await this.listWorktrees(policy, record.repositoryRoot, signal)
     const stale = await this.findMatchingEntry(record.repositoryRoot, record.worktreePath, entries, signal)
     if (stale) {
-      if (stale.fields.some(field => field === 'locked' || field.startsWith('locked '))) return false
+      if (stale.fields.some(field => field === 'locked' || field.startsWith('locked '))) {
+        return { ok: false, reason: '原工作树注册处于 locked 状态' }
+      }
       await this.git(policy, record.repositoryRoot, ['worktree', 'remove', '--', record.worktreePath], signal, [0, 128]).catch(() => {})
     }
 
-    let resetStarted = false
+    // Check whether another checkout (e.g. user inspecting the branch in primary repo) currently holds `record.branch`.
+    const postEntries = stale ? await this.listWorktrees(policy, record.repositoryRoot, signal) : entries
+    const branchHolder = postEntries.find(item => item.fields.includes(`branch refs/heads/${record.branch}`))
+    if (branchHolder) {
+      return { ok: false, reason: `分支 ${record.branch} 当前已在另一工作树（${branchHolder.path}）检出` }
+    }
+
     try {
-      await allocatePoolCheckoutDir(this.ctx, this.limits, policy, record.repositoryRoot, poolPath, record.worktreePath, signal)
+      await ensureConfinedPoolDir(this.ctx, this.limits, policy, record.repositoryRoot, poolPath, signal)
+      const overrides = await this.filterOverrides(policy, record.repositoryRoot, signal)
       await this.git(
         policy,
         record.repositoryRoot,
-        ['--work-tree', record.repositoryRoot, 'worktree', 'add', '--no-checkout', '--', record.worktreePath, record.branch],
-        signal,
-      )
-      await writeConfinedCheckoutMarker(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, record.commonDir, 'populating', signal)
-      const overrides = await this.filterOverrides(policy, record.worktreePath, signal)
-      resetStarted = true
-      await this.git(
-        policy,
-        record.worktreePath,
-        ['--work-tree', record.worktreePath, 'reset', '--hard', '--no-recurse-submodules', 'HEAD'],
+        ['--work-tree', record.repositoryRoot, 'worktree', 'add', '--', record.worktreePath, record.branch],
         signal,
         [0],
         overrides,
       )
-      await writeConfinedCheckoutMarker(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, record.commonDir, 'ready', signal)
-      return true
+      return { ok: true }
     } catch (err) {
-      if (!resetStarted) {
-        const cleanupSignal = new AbortController().signal
-        await removeStubCheckoutDir(this.ctx, this.limits, policy, record.repositoryRoot, record.worktreePath, true, cleanupSignal).catch(() => {})
-        if ((await this.ctx.fs.lstat(record.worktreePath, undefined, cleanupSignal)) === undefined) {
-          await this.git(policy, record.repositoryRoot, ['worktree', 'remove', '--', record.worktreePath], cleanupSignal, [0, 128]).catch(() => {})
-        }
-      }
-      throw err
+      if (signal.aborted) throw err
+      const detail = err instanceof Error ? err.message : String(err)
+      return { ok: false, reason: detail }
     }
   }
 

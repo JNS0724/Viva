@@ -221,12 +221,23 @@ test(
         }
 
         // ── Scenario D2: Resumed Task 1 reads its remembered worktreePath directly (auto-restored by agent/pre-step after empty-dir shell)
-        if (texts.includes('TASK_ONE_RESUME')) {
+        if (texts.includes('TASK_ONE_RESUME') && !texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
           const readMod = uses.some(u => u.name === 'read' && String(u.input.file_path ?? '').endsWith('new-mod.ts'))
           if (!readMod) {
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/nested/deep/new-mod.ts') } } }
           }
           return { text: `恢复读取成功：${results.at(-1)?.text ?? ''}` }
+        }
+
+        // ── Scenario D3: Branch checked out in primary repo -> pre-step degrades gracefully with notice & suspends stale path write grant
+        if (texts.includes('TASK_ONE_BRANCH_OCCUPIED')) {
+          assert.match(texts, /【工作树恢复提示】/, 'agent receives diagnostic notice when branch is checked out elsewhere')
+          const triedRetiredWrite = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').includes('retired-write.txt'))
+          if (!triedRetiredWrite) {
+            return { tool: { name: 'write', input: { file_path: path.join(task1WtA, 'retired-write.txt'), content: 'blocked' } } }
+          }
+          assert.equal(results.at(-1)?.isError, true, 'retired worktree path write authorization must be suspended')
+          return { text: '分支被占用时已优雅降级回复' }
         }
 
         return null
@@ -347,6 +358,18 @@ test(
     assert.equal(fs.existsSync(task1WtA), true, 'empty-shell/cleaned worktree automatically restored on resume pre-step')
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/app.ts'), 'utf8'), /from-task-1/)
     assert.match(fs.readFileSync(path.join(task1WtA, 'src/nested/deep/new-mod.ts'), 'utf8'), /nested = "ok"/)
+
+    // Case 3 (Round 3 P1-4 regression): Remove task1WtA and check out task1BranchA in primary repoA;
+    // resuming Task 1 must NOT brick the task — it delivers a notice, suspends write grant on task1WtA, and completes the turn.
+    await agent.closeTask(t1.taskId)
+    execFileSync('git', ['worktree', 'remove', '--', task1WtA], { cwd: repoA })
+    execFileSync('git', ['checkout', task1BranchA], { cwd: repoA })
+
+    const resumedOccupied = await agent.resumeTask({ taskId: t1.taskId, cwd: workspace })
+    assert.equal(resumedOccupied.ok, true)
+    await agent.promptTask(t1.taskId, 'TASK_ONE_BRANCH_OCCUPIED')
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(path.join(task1WtA, 'retired-write.txt')), false)
   },
 )
 
@@ -367,9 +390,14 @@ test(
 
           if (texts.includes('PREPARE_SUBMOD_WT')) {
             if (uses.length === 0) {
-              return { tool: { name: 'prepare_worktree', input: { repo: 'super-uninit', name: 'sub-uninit' } } }
+              // Attempt writing into a --separate-git-dir metadata directory inside workspace -> must be denied
+              return { tool: { name: 'write', input: { file_path: 'sep-git-meta/config', content: '[core]\n' } } }
             }
             if (uses.length === 1) {
+              assert.equal(results.at(-1)?.isError, true, 'separate-git-dir metadata write must be denied')
+              return { tool: { name: 'prepare_worktree', input: { repo: 'super-uninit', name: 'sub-uninit' } } }
+            }
+            if (uses.length === 2) {
               wtUninit = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               return { tool: { name: 'prepare_worktree', input: { repo: 'super-init', name: 'sub-init' } } }
             }
@@ -413,6 +441,9 @@ test(
     execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', childRepo, 'vendor/child'], { cwd: superInit, env: gitEnv })
     execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: superInit, env: gitEnv })
 
+    // Create a repository using --separate-git-dir inside the workspace
+    execFileSync('git', ['init', `--separate-git-dir=${path.join(workspace, 'sep-git-meta')}`, path.join(workspace, 'sep-repo')], { env: gitEnv })
+
     const agent = bridge()
     await agent.start()
     const task = await agent.startTask()
@@ -443,6 +474,14 @@ test(
     if (decideError) throw decideError
     const reply = replies(events.slice(before)).join('')
     assert.match(reply, /子模块清理结果：/)
+    const payloadJson = reply.slice(reply.indexOf('{'))
+    const parsedCleanup = JSON.parse(payloadJson) as {
+      removed: unknown[]
+      skipped: Array<{ repo: string; reason: string }>
+    }
+    assert.deepEqual(parsedCleanup.removed, [])
+    assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-uninit' && item.reason === 'dirty'), true, reply)
+    assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-init' && item.reason === 'dirty'), true, reply)
 
     // Both worktrees were skipped (`dirty`), local file in uninitialized submodule survived, and submodule filter NEVER ran!
     assert.equal(fs.existsSync(wtUninit), true, `uninitialized submodule worktree retained: ${reply}`)

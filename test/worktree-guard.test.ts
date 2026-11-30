@@ -148,6 +148,33 @@ test('checkWriteTarget allows plain files and session-owned worktrees while bloc
   if (!outerSubdirWrite.allowed) {
     assert.match(outerSubdirWrite.reason, /\/outer/)
   }
+
+  // 9. Standalone / --separate-git-dir metadata directories inside workspace (no `.git` segment) are denied
+  const separateAdminWrite = checkWriteTarget({
+    targetPath: '/ws/git-admin/repo-a/hooks/pre-commit',
+    workspaceRoot: '/ws',
+    ownedWorktrees: [],
+    platform: 'linux',
+    hasGitMarker: () => false,
+    isGitAdminDir: dir => dir === '/ws/git-admin/repo-a',
+  })
+  assert.equal(separateAdminWrite.allowed, false)
+
+  const ownedCommonDirWrite = checkWriteTarget({
+    targetPath: '/ws/custom-common-dir/config',
+    workspaceRoot: '/ws',
+    ownedWorktrees: [{
+      repositoryRoot: '/ws/repo-a',
+      commonDir: '/ws/custom-common-dir',
+      worktreePath: '/ws/repo-a/.agents/worktrees/task-1',
+      branch: 'viva/task-1',
+      baseCommit: '0'.repeat(40),
+    }],
+    platform: 'linux',
+    hasGitMarker: () => false,
+    isGitAdminDir: () => false,
+  })
+  assert.equal(ownedCommonDirWrite.allowed, false)
 })
 
 test('vivaWorktreeProjection ignores fork-inherited records and keeps own session creations', () => {

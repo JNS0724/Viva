@@ -88,6 +88,29 @@ function defaultHasGitMarker(dir: string): boolean {
 }
 
 /**
+ * Detect standalone Git metadata directories (`git init --bare`, `git init --separate-git-dir=...`, or `.git/worktrees/<id>`)
+ * that have no `.git` path segment of their own. Fast path: single `lstat(HEAD)` returns false on normal folders.
+ */
+function defaultIsGitAdminDir(dir: string): boolean {
+  try {
+    const head = fs.lstatSync(path.join(dir, 'HEAD'))
+    if (!head.isFile() && !head.isSymbolicLink()) return false
+    try {
+      const objects = fs.lstatSync(path.join(dir, 'objects'))
+      const refs = fs.lstatSync(path.join(dir, 'refs'))
+      if (objects.isDirectory() && refs.isDirectory()) return true
+    } catch {
+      // Check linked worktree admin layout next.
+    }
+    const gitdir = fs.lstatSync(path.join(dir, 'gitdir'))
+    const commondir = fs.lstatSync(path.join(dir, 'commondir'))
+    return gitdir.isFile() && commondir.isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
  * Walk upward from `startDir` (inclusive) to `stopAtDir` (inclusive, or filesystem root when omitted)
  * to find the nearest `.git` marker.
  */
@@ -111,6 +134,26 @@ export function findNearestGitRoot(
     const parent = p.dirname(current)
     if (parent === current) return null
     if (stopAtDir !== undefined && !isPathWithin(stopAtDir, parent, platform)) return null
+    current = parent
+  }
+}
+
+function findNearestGitAdminDir(
+  startDir: string,
+  {
+    platform = process.platform,
+    isGitAdminDir = defaultIsGitAdminDir,
+  }: {
+    platform?: string
+    isGitAdminDir?: (dir: string) => boolean
+  } = {},
+): string | null {
+  const p = pathFor(platform)
+  let current = p.normalize(startDir)
+  while (true) {
+    if (isGitAdminDir(current)) return current
+    const parent = p.dirname(current)
+    if (parent === current) return null
     current = parent
   }
 }
@@ -140,7 +183,7 @@ export type WriteGuardDecision =
 /**
  * Check whether a canonical target path may be mutated by the calling session.
  * - Outside `workspaceRoot`: defer to the platform/fs sandbox policy.
- * - Direct `.git` path: always deny.
+ * - Direct `.git` path or standalone/separate/bare Git metadata directory: always deny.
  * - Inside an owned worktree of this session (with no unregistered nested `.git` below it): allow.
  * - Inside an outer Git repository whose `.git` root sits above `workspaceRoot`: deny and instruct opening the repo root.
  * - Inside a non-Git folder under `workspaceRoot`: allow.
@@ -152,12 +195,14 @@ export function checkWriteTarget({
   ownedWorktrees,
   platform = process.platform,
   hasGitMarker = defaultHasGitMarker,
+  isGitAdminDir = defaultIsGitAdminDir,
 }: {
   targetPath: string
   workspaceRoot: string
   ownedWorktrees: readonly WorktreeRecord[]
   platform?: string
   hasGitMarker?: (dir: string) => boolean
+  isGitAdminDir?: (dir: string) => boolean
 }): WriteGuardDecision {
   const p = pathFor(platform)
   if (!isPathWithin(workspaceRoot, targetPath, platform)) return { allowed: true }
@@ -165,6 +210,12 @@ export function checkWriteTarget({
     return {
       allowed: false,
       reason: `禁止通过文件工具直接修改 .git 元数据（${targetPath}）；请在隔离工作树中通过 git 命令提交或管理版本。`,
+    }
+  }
+  if (ownedWorktrees.some(item => isPathWithin(item.commonDir, targetPath, platform))) {
+    return {
+      allowed: false,
+      reason: `禁止通过文件工具直接修改 Git 共享元数据目录（${targetPath}）；请在隔离工作树中通过 git 命令操作。`,
     }
   }
 
@@ -178,12 +229,33 @@ export function checkWriteTarget({
     return value
   }
 
+  const adminCache = new Map<string, boolean>()
+  const cachedIsAdmin = (dir: string): boolean => {
+    const key = normalizePathKey(dir, platform)
+    const hit = adminCache.get(key)
+    if (hit !== undefined) return hit
+    const value = isGitAdminDir(dir)
+    adminCache.set(key, value)
+    return value
+  }
+
+  const normalizedTarget = p.normalize(targetPath)
+  const parentDir = p.dirname(normalizedTarget)
+  const adminDir = cachedIsAdmin(normalizedTarget)
+    ? normalizedTarget
+    : findNearestGitAdminDir(parentDir, { platform, isGitAdminDir: cachedIsAdmin })
+  if (adminDir !== null) {
+    return {
+      allowed: false,
+      reason: `禁止通过文件工具直接修改独立 Git 元数据目录（${adminDir}）；请在隔离工作树中通过 git 命令操作。`,
+    }
+  }
+
   // Pick the deepest owned worktree containing targetPath, if any.
   const matchingOwned = ownedWorktrees
     .filter(item => isPathWithin(item.worktreePath, targetPath, platform))
     .sort((a, b) => b.worktreePath.length - a.worktreePath.length)[0]
 
-  const parentDir = p.dirname(p.normalize(targetPath))
   if (matchingOwned) {
     // Ensure there is no unregistered nested repository strictly below the owned worktree root.
     if (samePath(parentDir, matchingOwned.worktreePath, platform)) return { allowed: true }
@@ -217,7 +289,7 @@ export function checkWriteTarget({
   const existingForRepo = ownedWorktrees.find(item => samePath(item.repositoryRoot, sourceRepo, platform))
 
   if (existingForRepo) {
-    const relFile = p.relative(gitRoot, p.normalize(targetPath))
+    const relFile = p.relative(gitRoot, normalizedTarget)
     const mappedTarget = p.join(existingForRepo.worktreePath, relFile)
     return {
       allowed: false,
