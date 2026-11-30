@@ -5,6 +5,7 @@ import { objectOf } from '../../shared/unknown-value.ts'
 import type { ModelCallSummary } from '../../shared/trace.ts'
 import { h } from './dom.ts'
 import { icon } from './icons.ts'
+import { queueLayout } from './reconcile.ts'
 
 export type TraceItem = ReturnType<typeof traceItems>[number]
 type DetailState = NonNullable<State['traceDetail']>
@@ -37,20 +38,31 @@ function json(value: unknown): string {
 
 function summarizeBinaryPart(item: Record<string, unknown>): string | null {
   const type = typeof item.type === 'string' ? item.type : ''
+  if (type === 'omitted-messages' && typeof item.count === 'number') {
+    return t('trace.omitted.messages', { count: item.count })
+  }
   if (type === 'image' || type === 'audio' || type === 'video' || type === 'file') {
     const attachment = objectOf(item.attachment)
     const source = objectOf(item.source)
     const media = [item.mimeType, item.mediaType, attachment?.mediaType, attachment?.mimeType, source?.media_type]
       .find((value): value is string => typeof value === 'string' && value.length > 0)
+    const omitted = typeof item.omittedChars === 'number' ? item.omittedChars
+      : typeof source?.omittedChars === 'number' ? source.omittedChars : null
     const data = typeof item.data === 'string' ? item.data : typeof source?.data === 'string' ? source.data : null
-    if (data && data.length > INLINE_BINARY_CHARS) return `[${type}${media ? ` · ${media}` : ''} · ${data.length} chars base64]`
+    const count = omitted ?? (data && data.length > INLINE_BINARY_CHARS ? data.length : null)
+    if (count !== null) return t('trace.binary.summary', { kind: media ? `${type} · ${media}` : type, count })
   }
   if (type === 'image_url') {
-    const url = objectOf(item.image_url)?.url
+    const imageUrl = objectOf(item.image_url)
+    if (typeof imageUrl?.omittedChars === 'number') {
+      const media = typeof imageUrl.mimeType === 'string' && imageUrl.mimeType ? imageUrl.mimeType : 'image'
+      return t('trace.binary.summary', { kind: `image_url · ${media}`, count: imageUrl.omittedChars })
+    }
+    const url = imageUrl?.url
     if (typeof url === 'string' && url.startsWith('data:') && url.length > INLINE_BINARY_CHARS) {
       const semi = url.indexOf(';')
       const header = (semi > 5 ? url.slice(5, semi) : '') || 'image'
-      return `[image_url · ${header} · ${url.length} chars]`
+      return t('trace.binary.summary', { kind: `image_url · ${header}`, count: url.length })
     }
   }
   return null
@@ -86,13 +98,24 @@ function statusOf(item: TraceItem, model: ModelCallSummary | null): { key: Statu
   return { key: 'trace.status.completed', tone: item.tone }
 }
 
+function recoverExpandFocus(button: HTMLElement, fallback: HTMLElement | null) {
+  const wasFocused = typeof document !== 'undefined' && document.activeElement === button
+  if (!wasFocused || !fallback) return
+  queueLayout(fallback, () => () => fallback.focus({ preventScroll: true }))
+}
+
 function longTextNodes(text: string): HTMLElement[] {
   if (text.length <= TRACE_TEXT_PREVIEW_CHARS) return [h('pre', { class: 'trace-longtext', text })]
   const pre = h('pre', { class: 'trace-longtext', text: `${text.slice(0, TRACE_TEXT_PREVIEW_CHARS)}…` })
   const more = h('button', {
     class: 'btn-text trace-expand', type: 'button',
     text: t('trace.expand.content', { count: text.length }),
-    onClick: () => { pre.textContent = text; more.remove() },
+    onClick: () => {
+      const scroller = more.parentElement?.parentElement?.parentElement ?? null
+      pre.textContent = text
+      recoverExpandFocus(more, scroller)
+      more.remove()
+    },
   })
   return [pre, more]
 }
@@ -576,6 +599,10 @@ export function retainTraceDetail(host: object, state: State, item: TraceItem, h
   const created = createDetailView(state, item, handlers)
   retainedDetails.set(host, created)
   return created.root
+}
+
+export function releaseTraceDetail(host: object): void {
+  retainedDetails.delete(host)
 }
 
 export function renderTraceDetail(state: State, item: TraceItem, handlers: DetailHandlers): HTMLElement {

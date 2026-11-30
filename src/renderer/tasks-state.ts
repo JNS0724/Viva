@@ -368,9 +368,13 @@ export function taskActions() {
     },
 
     task_closed: (state, { taskId }) => {
+      const removed = state.tasks.list.find(task => task.id === taskId)
+      const clearDetail = Boolean(state.traceDetail && removed
+        && (state.traceDetail.conversationId === removed.segmentId || state.traceDetail.conversationId === removed.id))
       const closed = {
         ...withTasks(state, { list: state.tasks.list.filter((task) => task.id !== taskId) }),
         taskCards: state.taskCards.filter(id => id !== taskId),
+        ...(clearDetail ? { traceDetail: null } : {}),
       }
       // The page goes on to the next task when the one it showed is closed; shown, that one is seen.
       if (state.tasks.page.selected !== taskId) return closed

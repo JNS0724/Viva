@@ -65,6 +65,35 @@ test('summary queries do not read or parse request_json payloads', (t) => {
   assert.equal(db.callOf(SESSION, 1, 1)?.request, null)
 })
 
+test('recordCall strips oversized inline base64 payloads and callOfBounded caps cross-process detail responses', (t) => {
+  const db = store(t)
+  const inlineImage = 'B'.repeat(50_000)
+  const hugeToolText = '输出'.repeat(150_000)
+  db.recordCall(call, {
+    ...request,
+    messages: [
+      { role: 'system', content: '系统提示' },
+      { role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: inlineImage }, { type: 'text', text: '分析截图' }] },
+      { role: 'tool', content: hugeToolText },
+    ],
+  })
+
+  const stored = db.callOf(SESSION, 1, 1)
+  const userContent = (stored?.request?.messages[1] as { content: Array<Record<string, unknown>> }).content
+  assert.equal(userContent[0]?.data, undefined)
+  assert.equal(userContent[0]?.omittedChars, inlineImage.length)
+  assert.equal(userContent[1]?.text, '分析截图')
+
+  const bounded = db.callOfBounded(SESSION, 1, 1)
+  const toolText = (bounded?.request?.messages[2] as { content: string }).content
+  assert.ok(toolText.length < hugeToolText.length, 'oversized single message is head+tail bounded for IPC')
+  assert.ok(toolText.startsWith('输出') && toolText.endsWith('输出'))
+
+  const skippedOversized = db.callOfBounded(SESSION, 1, 1, 128)
+  assert.equal(skippedOversized?.call.model, 'deepseek-v4')
+  assert.equal(skippedOversized?.request, null, 'SQLite length guard skips materializing rows exceeding parse budget')
+})
+
 test('restored traces include model nodes in timestamp order and omit calls beyond the read boundary', async t => {
   const db = store(t)
   db.recordCall(call, request)

@@ -6,7 +6,7 @@ import { h, label } from './dom.ts'
 import { icon } from './icons.ts'
 import { drawerScrollPlan, scrollSnapshot } from './scroll-follow.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
-import { retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
+import { releaseTraceDetail, retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
 
 let TABS = [
   { id: 'trace', name: t("drawer.activity") },
@@ -41,6 +41,7 @@ function traceView(state: State, body: HTMLElement, handlers: Handlers): View[] 
     const selected = traceItemByKey(state, state.traceDetail.key)
     if (selected) return [retainTraceDetail(body, state, selected, handlers as DetailHandlers)]
   }
+  releaseTraceDetail(body)
   const items = traceItems(state)
   const usage = usageLabel(state.usage)
   const note = RESTORED_TRACE_NOTES[state.restoredTrace]
@@ -91,6 +92,7 @@ function createDrawer(container: HTMLElement, handlers: Handlers): DrawerView {
   view.close.addEventListener('click', () => view.handlers.closeDrawer())
   view.requestButton.addEventListener('click', () => view.handlers.jumpToRequest())
   const yieldToReader = () => {
+    if (view.detailKey) return
     view.scroll = { tab: container.dataset.tab ?? '', top: view.body.scrollTop, atBottom: false }
   }
   view.body.addEventListener('wheel', event => { if (event.deltaY < 0) yieldToReader() }, { passive: true })
@@ -98,7 +100,7 @@ function createDrawer(container: HTMLElement, handlers: Handlers): DrawerView {
     if (!event.isComposing && event.keyCode !== 229 && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) yieldToReader()
   })
   view.body.addEventListener('scroll', () => {
-    if (!view.scroll) return
+    if (!view.scroll || view.detailKey) return
     const next = scrollSnapshot(view.body, container.dataset.tab ?? '')!
     // Keep following through the subpixel clamping of our own bottom write at fractional DPI.
     if (next.tab === view.scroll?.tab && (next.top === view.scroll.top
@@ -115,6 +117,8 @@ function createDrawer(container: HTMLElement, handlers: Handlers): DrawerView {
 export function renderDrawer(container: HTMLElement, state: State, handlers: Handlers) {
   container.dataset.open = String(Boolean(state.drawer))
   if (!state.drawer) {
+    const old = drawers.get(container)
+    if (old) releaseTraceDetail(old.body)
     container.dataset.tab = ''
     container.replaceChildren()
     drawers.delete(container)
@@ -155,13 +159,19 @@ export function renderDrawer(container: HTMLElement, state: State, handlers: Han
   if (view.detailKey !== nextDetailKey) {
     const returnKey = view.detailKey
     view.detailKey = nextDetailKey
-    if (nextDetailKey) view.body.querySelector<HTMLButtonElement>('.trace-back')?.focus()
-    else if (returnKey) {
-      const prefix = returnKey.slice(0, returnKey.lastIndexOf('-') + 1)
-      const target = view.body.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(returnKey)}"]`)
-        ?? (prefix ? view.body.querySelector<HTMLButtonElement>(`[data-trace-key^="${CSS.escape(prefix)}"]`) : null)
-      target?.focus({ preventScroll: true })
-    }
+    queueLayout(view, () => () => {
+      if (!view.body.isConnected || view.detailKey !== nextDetailKey) return
+      if (nextDetailKey) {
+        view.body.querySelector<HTMLButtonElement>('.trace-back')?.focus()
+        return
+      }
+      if (returnKey) {
+        const prefix = returnKey.slice(0, returnKey.lastIndexOf('-') + 1)
+        const target = view.body.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(returnKey)}"]`)
+          ?? (prefix ? view.body.querySelector<HTMLButtonElement>(`[data-trace-key^="${CSS.escape(prefix)}"]`) : null)
+        target?.focus({ preventScroll: true })
+      }
+    })
   }
   container.dataset.tab = state.drawer
   const tab = state.drawer

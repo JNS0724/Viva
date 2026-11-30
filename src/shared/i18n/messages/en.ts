@@ -559,6 +559,8 @@ export const en = {
   "trace.copy.local.only": "Local only · check sensitive content before copying",
   "trace.expand.content": "Show full content ({count} chars)",
   "trace.expand.messages": "Show {count} earlier messages",
+  "trace.binary.summary": "[{kind} · {count} inline chars omitted]",
+  "trace.omitted.messages": "{count} earlier messages omitted",
   "trace.no.details": "This step has no additional content.",
   "earlier.the.assistant.starts.here.without.the.content": "The assistant starts here without the content above; memories about you are still available",
   "earlier.the.assistant.continues.that.topic.without.the": "The assistant continues that topic without the intervening conversation",

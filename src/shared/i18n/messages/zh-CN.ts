@@ -559,6 +559,8 @@ export const zhCN = {
   "trace.copy.local.only": "仅本机展示 · 复制前检查敏感信息",
   "trace.expand.content": "展开完整内容（共 {count} 字符）",
   "trace.expand.messages": "展开中间 {count} 条消息",
+  "trace.binary.summary": "[{kind} · 已省略 {count} 字符内联数据]",
+  "trace.omitted.messages": "已省略中间 {count} 条历史消息",
   "trace.no.details": "这个节点没有更多内容。",
   "earlier.the.assistant.starts.here.without.the.content": "助手从这里重新开始，不带上面的内容；关于你的记忆照常",
   "earlier.the.assistant.continues.that.topic.without.the": "助手接着那个话题的内容聊，中间的不记得",

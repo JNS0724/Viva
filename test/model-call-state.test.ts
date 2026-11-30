@@ -423,13 +423,76 @@ test('background task model details resolve from task modelCalls without opening
   resolveRequest!({ call: taskCall, request: { provider: 'deepseek', model: 'v4', config: {}, messages: [], tools: [] } })
   await pending
   assert.equal(state.traceDetail, null, 'closing detail while slow model request is loading drops late response')
+
+  // Closing the task itself while its detail is open clears traceDetail.
+  const currentDetail = () => state.traceDetail
+  void actions.open(item, task.segmentId)
+  assert.equal(currentDetail()?.conversationId, 'task-segment-1')
+  state = reduce(state, { type: 'task_closed', taskId: task.id })
+  assert.equal(currentDetail(), null)
+})
+
+test('reopening the same model node ignores late first response, and retry updates refresh active request', async () => {
+  const id = modelCallId(call)
+  let state: State = {
+    ...initialState,
+    conversationId: 'conv-race',
+    modelCalls: { [id]: call },
+    timeline: [{ kind: 'model', ref: id, at: call.at }],
+  }
+  const resolvers: Array<(detail: ModelCallDetail | null) => void> = []
+  const actions = createTraceActions({
+    api: {
+      loadModelRequest: () => new Promise(done => { resolvers.push(done) }),
+    },
+    getState: () => state,
+    dispatch: action => { state = reduce(state, action) },
+    errorMessage: String,
+    showToast: () => {},
+  })
+  const item = traceItems(state)[0]!
+  const firstDetail: ModelCallDetail = { call, request: { provider: 'deepseek', model: 'first', config: {}, messages: [], tools: [] } }
+  const secondDetail: ModelCallDetail = { call, request: { provider: 'deepseek', model: 'second', config: {}, messages: [], tools: [] } }
+  const retryDetail: ModelCallDetail = {
+    call: { ...call, attempts: 2 },
+    request: { provider: 'deepseek', model: 'retried-attempt-2', config: {}, messages: [{ role: 'user', content: '重试后' }], tools: [] },
+  }
+
+  const firstOpen = actions.open(item)
+  actions.close()
+  const secondOpen = actions.open(item)
+  assert.equal(resolvers.length, 2)
+
+  resolvers[1]!(secondDetail)
+  await secondOpen
+  assert.equal(state.traceDetail?.request?.request?.model, 'second')
+
+  resolvers[0]!(firstDetail)
+  await firstOpen
+  assert.equal(state.traceDetail?.request?.request?.model, 'second', 'late response from closed open must not overwrite reopened detail')
+
+  // Simulating a retry incrementing attempts while staying on the detail view refreshes the prompt.
+  state = reduce(state, {
+    type: 'acp_update',
+    at: 1800,
+    update: { sessionUpdate: 'viva_model_call', call: { ...call, attempts: 2 } },
+  })
+  actions.syncActiveRetry()
+  assert.equal(resolvers.length, 3)
+  resolvers[2]!(retryDetail)
+  await Promise.resolve()
+  assert.equal(state.traceDetail?.request?.request?.model, 'retried-attempt-2')
 })
 
 test('model detail lazily formats raw JSON, summarizes inline base64 images, folds oversized text, and copies full content', () => {
   const base64Image = 'A'.repeat(80_000)
   assert.equal(
-    contentText([{ type: 'image', mimeType: 'image/png', data: base64Image }, { type: 'text', text: '看这张图' }]),
-    `[image · image/png · ${base64Image.length} chars base64]\n\n看这张图`,
+    contentText([
+      { type: 'image', mimeType: 'image/png', data: base64Image },
+      { type: 'image', mimeType: 'image/jpeg', omittedChars: 12_345 },
+      { type: 'text', text: '看这张图' },
+    ]),
+    `[image · image/png · 已省略 ${base64Image.length} 字符内联数据]\n\n[image · image/jpeg · 已省略 12345 字符内联数据]\n\n看这张图`,
   )
 
   withFakeDom(({ createElement }) => {

@@ -9,7 +9,7 @@ import { standing, statusMark } from './task-card.ts'
 import { renderThread, type ThreadView } from './thread.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
 import { traceNode } from './drawer.ts'
-import { retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
+import { releaseTraceDetail, retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
 
 /**
  * The 后台 page: every background task on the left, grouped by where it stands; on the right the one picked, its whole
@@ -297,6 +297,7 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
   const localeChanged = Boolean(prior && prior.locale !== getLocale())
   container.dataset.open = String(shown.tasks.page.open)
   if (!shown.tasks.page.open) {
+    releaseTraceDetail(container)
     renderedPages.delete(container)
     container.replaceChildren()
     return
@@ -311,6 +312,7 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
   const task = pageTask(state)
   const activeDetail = selectedTaskDetail(state, task)
   const activeDetailKey = activeDetail?.key ?? null
+  if (!activeDetail) releaseTraceDetail(container)
   const steps = container.querySelector<HTMLElement>('.tp-steps')
   const toggle = steps?.querySelector<HTMLButtonElement>('.tp-toggle')
   if (prior && !localeChanged && prior.handlers === handlers && sameTask && task && steps && toggle && !activeDetail

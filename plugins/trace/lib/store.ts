@@ -3,7 +3,14 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import type { Step } from './steps.ts'
-import type { ModelCallDetail, ModelCallSummary, ModelRequest } from '../../../src/shared/trace.ts'
+import {
+  boundModelCallDetail,
+  MAX_STORED_REQUEST_PARSE_CHARS,
+  sanitizeModelRequest,
+  type ModelCallDetail,
+  type ModelCallSummary,
+  type ModelRequest,
+} from '../../../src/shared/trace.ts'
 
 /**
  * trace.db: the steps and model requests of every turn, written by the trace plugin inside dsh and read by the app.
@@ -115,6 +122,9 @@ function bindTraceDb(db: DatabaseSync) {
         input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, duration_ms=excluded.duration_ms,
         request_json=COALESCE(excluded.request_json, calls.request_json)`),
     callOf: db.prepare('SELECT * FROM calls WHERE session_id=? AND turn=? AND step=?'),
+    callOfBounded: db.prepare(`SELECT ${CALL_SUMMARY_COLUMNS},
+      CASE WHEN LENGTH(request_json) <= ? THEN request_json ELSE NULL END AS request_json
+      FROM calls WHERE session_id=? AND turn=? AND step=?`),
     callSummaryOf: db.prepare(`SELECT ${CALL_SUMMARY_COLUMNS} FROM calls WHERE session_id=? AND turn=? AND step=?`),
     callsOf: db.prepare(`SELECT ${CALL_SUMMARY_COLUMNS} FROM calls WHERE session_id=? AND at<=? ORDER BY at, turn, step`),
     hasCalls: db.prepare('SELECT 1 AS found FROM calls WHERE session_id=? LIMIT 1'),
@@ -147,8 +157,9 @@ function bindTraceDb(db: DatabaseSync) {
 
   function recordCall(call: ModelCallSummary, request?: ModelRequest) {
     const id = String(call.sessionId)
+    const storedRequest = request ? sanitizeModelRequest(request) : undefined
     sql.upsertCall.run(id, call.turn, call.step, call.at, call.status, call.provider, call.model, call.attempts,
-      call.inputTokens, call.outputTokens, call.durationMs, request ? JSON.stringify(request) : null)
+      call.inputTokens, call.outputTokens, call.durationMs, storedRequest ? JSON.stringify(storedRequest) : null)
     sql.pruneCalls.run(Number(sql.newestCall.get()?.id ?? 0), MAX_CALLS)
   }
 
@@ -224,6 +235,10 @@ function bindTraceDb(db: DatabaseSync) {
     callOf: (sessionId: string, turn: number, step: number): ModelCallDetail | null => {
       const row = sql.callOf.get(String(sessionId), turn, step) as unknown as CallRow | undefined
       return row ? toDetail(row) : null
+    },
+    callOfBounded: (sessionId: string, turn: number, step: number, maxJsonChars = MAX_STORED_REQUEST_PARSE_CHARS): ModelCallDetail | null => {
+      const row = sql.callOfBounded.get(maxJsonChars, String(sessionId), turn, step) as unknown as CallRow | undefined
+      return row ? boundModelCallDetail(toDetail(row)) : null
     },
     callsOf: (sessionId: string, until = Number.MAX_SAFE_INTEGER): ModelCallSummary[] =>
       (sql.callsOf.all(String(sessionId), until) as unknown as CallSummaryRow[]).map(toCall),

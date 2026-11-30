@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
-import type { ModelCallStatus, ModelCallSummary, ModelRequest } from '../../src/shared/trace.ts'
+import { sanitizeModelRequest, type ModelCallStatus, type ModelCallSummary, type ModelRequest } from '../../src/shared/trace.ts'
 import { stepsFrom } from './lib/steps.ts'
 import { openTraceDb } from './lib/store.ts'
 
@@ -27,30 +27,17 @@ function turnEvents(agent: Agent, turn: number) {
   return events.reverse()
 }
 
-function eventSteps(session: Session, event: SessionEvent) {
-  if (event.type === 'assistant/message' || event.type === 'tool/call') return stepsFrom([event])
-  if (event.type !== 'tool/result') return []
-  const callId = event.data.message?.toolCallId
-  if (!callId) return []
-  for (let seq = event.seq - 1; seq >= 0; seq -= 1) {
-    const prior = session.eventAt(SessionSeq(seq))
-    if (prior?.type === 'tool/call' && prior.data.callId === callId) return stepsFrom([prior, event])
-    if (prior?.type === 'turn/start' && prior.data.turn === event.data.turn) break
-  }
-  return []
-}
-
 function requestOf(session: Session): ModelRequest {
   const header = session.requestHeader()
   const route = session.requestContext()
   const config = header?.config ?? { provider: route?.provider ?? '', model: route?.model ?? '' }
-  return {
+  return sanitizeModelRequest({
     provider: String(config.provider ?? route?.provider ?? ''),
     model: String(config.model ?? route?.model ?? ''),
     config: { ...config },
     messages: session.deriveMessages(),
     tools: header?.tools ?? [],
-  }
+  })
 }
 
 export function apply(ctx: Context, config: { file: string }, port: NodeJS.Process = process) {
@@ -103,12 +90,6 @@ export function apply(ctx: Context, config: { file: string }, port: NodeJS.Proce
       if (event.type === 'assistant/message' || event.type === 'assistant/attempt') settleCall(session, event)
     } catch (err) {
       log(`could not settle model request: ${err instanceof Error ? err.message : String(err)}`)
-    }
-    try {
-      const steps = eventSteps(session, event)
-      if (steps.length) db.recordSteps(String(session.id), steps)
-    } catch (err) {
-      log(`could not record live step: ${err instanceof Error ? err.message : String(err)}`)
     }
   })
   ctx.on('agent/error', ({ agent, turn, step }) => {
