@@ -529,6 +529,7 @@ export class WorktreeManager {
           'rev-parse',
           '--git-path', 'HEAD',
           '--git-path', 'NOTES_MERGE_WORKTREE',
+          '--git-path', 'config.worktree',
           '--git-path', 'modules',
           '--git-path', 'MERGE_HEAD',
           '--git-path', 'MERGE_AUTOSTASH',
@@ -716,10 +717,14 @@ export class WorktreeManager {
             signal,
             [0, 1],
           )
-          if (sym.exitCode === 0 && sym.stdout.trim() === expectedRef) {
+          // Symbolic HEAD pointing to another branch is always foreign, even if stale rebase state remains.
+          if (sym.exitCode === 0) {
             signal.throwIfAborted()
-            return 'healthy'
+            return sym.stdout.trim() === expectedRef ? 'healthy' : 'foreign'
           }
+        } else if (headRaw.startsWith('ref:') || !/^[0-9a-f]{40,64}$/i.test(headRaw)) {
+          // Only a detached commit OID HEAD may consult `rebase-merge/head-name` or `rebase-apply/head-name`.
+          return 'foreign'
         }
         const rebaseHead = await fs.readFile(path.join(gitDir, 'rebase-merge', 'head-name'), 'utf8')
           .catch(() => fs.readFile(path.join(gitDir, 'rebase-apply', 'head-name'), 'utf8'))

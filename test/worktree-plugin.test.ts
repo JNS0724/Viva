@@ -514,12 +514,17 @@ test(
     assert.equal(fs.existsSync(path.join(task1WtB, 'foreign-hijack.txt')), false, 'foreign checkout untouched in read-only mode')
     assert.equal(fs.existsSync(path.join(task1WtA, 'missing-hijack.txt')), false, 'missing worktree path untouched in read-only mode')
 
-    // Case 5 (Round 11 P1 regression): Re-create a healthy checkout of `task1BranchA` at `task1WtA` on a fresh read-only
-    // bridge (without auto-approval), wait for the real escalation permission card to appear while `task1WtA` is healthy,
-    // switch `task1WtA` onto another branch DURING the approval pause, then approve `allow-once` — `fs/write-intent` MUST reject!
+    // Case 5 (Round 11 & Round 12 P1 regression): Re-create `task1WtA` on `task1BranchA` and pause a `git rebase main`
+    // (detached HEAD with `rebase-merge/head-name` = `refs/heads/${task1BranchA}`, staged clean so `git checkout -b` is allowed).
+    // Wait for the real escalation permission card while `task1WtA` is healthy mid-rebase, switch `task1WtA` onto another
+    // symbolic branch DURING the approval pause (which leaves `rebase-merge/head-name` intact!), then approve `allow-once` —
+    // post-approval `fs/write-intent` MUST reject despite `rebase-merge/head-name` still naming `task1BranchA`!
     await readOnlyAgent.closeTask(t1.taskId)
     await readOnlyAgent.dispose()
     execFileSync('git', ['worktree', 'add', '--', task1WtA, task1BranchA], { cwd: repoA })
+    assert.throws(() => execFileSync('git', ['rebase', 'main'], { cwd: task1WtA, stdio: 'pipe' }), 'rebase pauses on conflict')
+    execFileSync('git', ['checkout', '--ours', 'src/app.ts'], { cwd: task1WtA })
+    execFileSync('git', ['add', 'src/app.ts'], { cwd: task1WtA })
 
     const raceAgent = bridge()
     await raceAgent.start()
@@ -531,10 +536,10 @@ test(
     const permEvent = await eventually(() =>
       events.slice(beforeRaceEvents).find(e => e.type === 'permission' && typeof e.requestId === 'string'),
     )
-    assert.ok(permEvent && typeof permEvent.requestId === 'string', 'escalation approval card appeared while worktree was healthy')
+    assert.ok(permEvent && typeof permEvent.requestId === 'string', 'escalation approval card appeared while mid-rebase worktree was healthy')
 
-    // User switches the worktree to another branch while the approval card is pending, then clicks "allow-once"
-    execFileSync('git', ['checkout', '-b', 'switched-mid-approval'], { cwd: task1WtA })
+    // User switches to another branch while paused mid-rebase (`rebase-merge/head-name` stays on `task1BranchA`!), then clicks "allow-once"
+    execFileSync('git', ['checkout', '-b', 'switched-mid-rebase-approval'], { cwd: task1WtA })
     raceAgent.respondPermission(permEvent.requestId, 'allow-once')
     await pendingRaceTurn
     if (decideError) throw decideError
@@ -619,9 +624,18 @@ test(
             return { text: 'reftable followup ok' }
           }
 
+          if (texts.includes('CLEAN_CONFIG_WORKTREE') && !texts.includes('CLEAN_NOTES_AFTER_COMMIT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
+            const cfgCleaned = uses.filter(u => u.name === 'cleanup_worktrees' && u.input.repo === 'notes-merge-repo').length
+            if (cfgCleaned === 0) {
+              return { tool: { name: 'cleanup_worktrees', input: { repo: 'notes-merge-repo' } } }
+            }
+            return { text: `config保留结果：${results.at(-1)?.text ?? ''}` }
+          }
+
           if (texts.includes('CLEAN_NOTES_AFTER_COMMIT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
-            const notesCleaned = uses.some(u => u.name === 'cleanup_worktrees' && u.input.repo === 'notes-merge-repo')
-            if (!notesCleaned) {
+            const notesCleaned = uses.filter(u => u.name === 'cleanup_worktrees' && u.input.repo === 'notes-merge-repo').length
+            // Account for the earlier `CLEAN_CONFIG_WORKTREE` call in the main session history
+            if (notesCleaned < 2) {
               return { tool: { name: 'cleanup_worktrees', input: { repo: 'notes-merge-repo' } } }
             }
             return { text: `notes提交后清理结果：${results.at(-1)?.text ?? ''}` }
@@ -793,7 +807,25 @@ test(
     execFileSync('git', ['notes', 'merge', '--commit'], { cwd: wtNotesMerge, env: gitEnv })
     assert.equal(execFileSync('git', ['notes', 'show', notesBaseOid], { cwd: notesRepo, encoding: 'utf8' }).trim(), 'resolved-notes-draft')
 
-    // Once `git notes merge --commit` finishes (leaving an empty `NOTES_MERGE_WORKTREE/` dir), cleanup cleanly removes `wtNotesMerge`!
+    // Worktree-specific `config.worktree` (Round 12 P2) must also retain the worktree until removed!
+    execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: notesRepo, env: gitEnv })
+    execFileSync('git', ['config', '--worktree', 'user.email', 'wt-only@example.com'], { cwd: wtNotesMerge, env: gitEnv })
+    const beforeCfgClean = events.length
+    await agent.prompt('CLEAN_CONFIG_WORKTREE')
+    if (decideError) throw decideError
+    const cfgReply = replies(events.slice(beforeCfgClean)).join('')
+    const parsedCfgClean = JSON.parse(cfgReply.slice(cfgReply.indexOf('{'))) as {
+      removed: unknown[]
+      skipped: Array<{ repo: string; reason: string }>
+    }
+    assert.deepEqual(parsedCfgClean.removed, [])
+    assert.equal(parsedCfgClean.skipped.some(item => item.repo === 'notes-merge-repo' && item.reason === 'dirty'), true, cfgReply)
+    assert.equal(fs.existsSync(wtNotesMerge), true, 'worktree with config.worktree retained')
+
+    const rawConfigWorktree = execFileSync('git', ['rev-parse', '--git-path', 'config.worktree'], { cwd: wtNotesMerge, encoding: 'utf8' }).trim()
+    fs.unlinkSync(path.resolve(wtNotesMerge, rawConfigWorktree))
+
+    // Once `config.worktree` is gone and `git notes merge --commit` finished (leaving an empty `NOTES_MERGE_WORKTREE/` dir), cleanup removes `wtNotesMerge`!
     const beforeNotesClean = events.length
     await agent.prompt('CLEAN_NOTES_AFTER_COMMIT')
     if (decideError) throw decideError
