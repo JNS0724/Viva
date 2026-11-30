@@ -150,13 +150,19 @@ function boundTools(tools: readonly unknown[]): readonly unknown[] {
 export function boundModelCallDetail(detail: ModelCallDetail): ModelCallDetail {
   if (!detail.request) return detail
   const sanitized = sanitizeModelRequest(detail.request)
+  const boundedConfig = boundValueStrings(sanitized.config, 16_000).value as Readonly<Record<string, unknown>>
   const tools = boundTools(sanitized.tools)
-  const measured = sanitized.messages.map(msg => boundValueStrings(msg, DETAIL_MESSAGE_CHAR_LIMIT))
+  const measured = sanitized.messages.map(msg => {
+    const first = boundValueStrings(msg, DETAIL_MESSAGE_CHAR_LIMIT)
+    return first.chars > DETAIL_MESSAGE_CHAR_LIMIT * 2 ? boundValueStrings(first.value, 16_000) : first
+  })
   const totalChars = measured.reduce((sum, item) => sum + item.chars, 0)
   if (totalChars <= DETAIL_TOTAL_CHAR_LIMIT) {
     const messages = measured.map(item => item.value)
-    const unchanged = messages.every((m, i) => m === detail.request!.messages[i]) && tools === detail.request.tools
-    return unchanged ? detail : { ...detail, request: { ...sanitized, messages, tools } }
+    const unchanged = messages.every((m, i) => m === detail.request!.messages[i])
+      && tools === detail.request.tools
+      && boundedConfig === detail.request.config
+    return unchanged ? detail : { ...detail, request: { ...sanitized, config: boundedConfig, messages, tools } }
   }
   const count = measured.length
   const headCount = Math.min(2, count)
@@ -179,5 +185,5 @@ export function boundModelCallDetail(detail: ModelCallDetail): ModelCallDetail {
   const messages = omitted > 0
     ? [...head, { role: 'developer', content: [{ type: 'omitted-messages', count: omitted }] }, ...tail]
     : [...head, ...tail]
-  return { ...detail, request: { ...sanitized, messages, tools } }
+  return { ...detail, request: { ...sanitized, config: boundedConfig, messages, tools } }
 }

@@ -1571,7 +1571,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       agentInfo: () => lastInfo,
       agent: taskAgent,
       waitsOf: (taskId) => dsh.current?.taskWaits(taskId) ?? { permissions: [], questions: [] },
-      stepsOf: (taskId) => traceDb?.stepsOf(taskId) ?? [],
+      stepsOf: (taskId) => traceDb?.toolStepsOf(taskId) ?? [],
       apply: applyChange,
       publish: emitToRenderer,
       // Once a task's end is kept: its result back to the conversation.

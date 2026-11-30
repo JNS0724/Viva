@@ -245,7 +245,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     return { ...summaryOf(entry), ...(host ? { host } : {}) }
   }
   for (const task of store.list()) registry.put({ ...task,
-    resultPreview: task.resultPreview ?? db.get(task.segmentId)?.messages.slice(task.keep ?? 0).filter(message => message.role === 'assistant').at(-1)?.text ?? '',
+    resultPreview: task.resultPreview ?? db.get(task.segmentId)?.messages.slice((task.keep ?? 0) + (task.runStart ?? 0)).filter(message => message.role === 'assistant').at(-1)?.text ?? '',
   }, true)
   /** taskId → { id, segmentId, title, words, keep, next } (next: the segment the conversation went on in) */
   const tasks = new Map<string, StoredTask>()
@@ -605,22 +605,22 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       return { ok: false, problem: t('main.requests.start.elsewhere') }
     }
     if (reattached) attached = new Set([...attached, taskId])
-    const { endedAt: _endedAt, status: _status, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...going } = kept
+    const { endedAt: _endedAt, status: _status, resultPreview: _resultPreview, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...going } = kept
     const sourceId = dispatch.origin === 'human' ? (dispatch.sourceId ?? randomUUID()) : undefined
     const runId = newRunId()
     const savedBefore = db.get(kept.segmentId)?.messages.slice(kept.keep) ?? []
     const before = (taskWords.has(taskId) ? taskWords.current(taskId) : null) ?? savedBefore
     const runStart = before.length
     const rebindHost = dispatch.threadOwner === 'caller' && dispatch.callerConversationId ? dispatch.callerConversationId : undefined
-    const running = { ...going, runId, runStart, ...(rebindHost ? { next: rebindHost } : {}) }
     const dispatchedAt = now()
+    const running = { ...going, runId, runStart, startedAt: dispatchedAt, ...(rebindHost ? { next: rebindHost } : {}) }
     change('task.restarted', { taskId, runId }, () => {
       cancelReport(kept)
       store.add(running)
       if (!taskWords.has(taskId)) taskWords.track(taskId, savedBefore)
       taskWords.userSaid(taskId, text, undefined, sourceId, images?.refs, { strict: true })
       opens(taskId, { words: text, ...(images?.refs.length ? { images: [...images.refs] } : {}) })
-      registry.restart(taskId, runId)
+      registry.restart(taskId, runId, dispatchedAt)
     })
     counted()
     tasks.set(taskId, running)
@@ -680,17 +680,17 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     const before = db.get(kept.segmentId)?.messages.slice(kept.keep) ?? []
     const said = [...before, brief]
     const runStart = before.length
-    const { resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...keptWithoutTruncated } = kept
+    const { endedAt: _endedAt, status: _status, resultPreview: _resultPreview, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...keptWithoutTruncated } = kept
     const rebindHost = dispatch.threadOwner === 'caller' && dispatch.callerConversationId ? dispatch.callerConversationId : undefined
-    const running = { ...keptWithoutTruncated, runId, runStart, ...(rebindHost ? { next: rebindHost } : {}) }
     const dispatchedAt = now()
+    const running = { ...keptWithoutTruncated, runId, runStart, startedAt: dispatchedAt, ...(rebindHost ? { next: rebindHost } : {}) }
     change('task.restarted', { taskId, runId }, () => {
       cancelReport(kept)
       store.add(running)
       const found = db.get(kept.segmentId)
       if (found) db.save(found.conversation, [...found.messages.slice(0, kept.keep), ...said])
       opens(taskId, { words, ...(images?.refs.length ? { images: [...images.refs] } : {}) })
-      registry.restart(taskId, runId)
+      registry.restart(taskId, runId, dispatchedAt)
     })
     counted()
     letEndGo(taskId)

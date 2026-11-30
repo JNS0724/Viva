@@ -7,6 +7,7 @@ import type { Step } from '../plugins/trace/lib/steps.ts'
 import { createTaskRegistry, parseTaskQuery } from '../src/backend/task-registry.ts'
 import { createTaskRuntime } from '../src/backend/task-runtime.ts'
 import { createTaskStore } from '../src/backend/task-store.ts'
+import { openTraceDb } from '../plugins/trace/lib/store.ts'
 import { openIndependentHistory as openHistoryDb } from './fixtures/independent-history.ts'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -171,4 +172,130 @@ test('TaskRuntime wires pending permission title, scope isolation, and parseTask
   ]) {
     assert.throws(() => parseTaskQuery(invalid))
   }
+})
+
+test('get_session_state enforces strict allowlist against failed content/MCP leaks, todo_write status, channel wire bounds, and relaunched run boundaries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-bounds-'))
+  const historyDb = openHistoryDb({ file: path.join(dir, 'history.db') })
+  const appDb = new DatabaseSync(path.join(dir, 'app.db'))
+  const traceDb = openTraceDb({ file: path.join(dir, 'trace.db') })
+  t.after(() => { traceDb.close(); historyDb.close(); appDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+
+  // 1. SQLite toolStepsOf strips huge write/edit bodies, skips thoughts, and keeps only structured error metadata.
+  traceDb.recordSteps('bg-safe', [
+    { seq: 1, at: 110, kind: 'thought', text: 'PRIVATE_REASONING_TEXT' },
+    {
+      seq: 2, at: 120, kind: 'tool', callId: 'c1', name: 'write',
+      args: { file_path: '/repo/out.ts', content: 'HUGE_FILE_BODY_'.repeat(5_000) },
+      status: 'completed',
+      result: { content: [{ type: 'text', text: 'RAW_WRITE_STDOUT_'.repeat(2_000) }] },
+    },
+    {
+      seq: 3, at: 130, kind: 'tool', callId: 'c2', name: 'read',
+      args: { file_path: '/repo/.env' },
+      status: 'failed',
+      result: { content: [{ type: 'text', text: 'API_KEY=sk-secret-value-12345' }] },
+    },
+    {
+      seq: 4, at: 140, kind: 'tool', callId: 'c3', name: 'mcp_secret_lookup',
+      args: { token: 'mcp-secret-arg', query: 'private-doc' },
+      status: 'failed',
+      result: { error: { code: 'E_AUTH', message: 'MCP_PRIVATE_DETAIL_LEAK' }, content: 'MCP_RAW_CONTENT_LEAK' },
+    },
+    {
+      seq: 5, at: 150, kind: 'tool', callId: 'c4', name: 'todo_write',
+      args: { todos: [{ content: '已完成计划', status: 'completed' }] },
+      status: 'completed',
+    },
+    {
+      seq: 6, at: 160, kind: 'tool', callId: 'c5', name: 'todo_write',
+      args: { todos: [{ content: '失败写入不应覆盖计划', status: 'in_progress' }] },
+      status: 'failed',
+    },
+  ])
+
+  const boundedSteps = traceDb.toolStepsOf('bg-safe')
+  assert.equal(boundedSteps.length, 5, 'thought rows are excluded in SQLite')
+  assert.equal(JSON.stringify(boundedSteps).includes('HUGE_FILE_BODY_'), false, 'large write body stripped in SQLite')
+  assert.equal(JSON.stringify(boundedSteps).includes('API_KEY='), false, 'failed read content stripped in SQLite')
+
+  const registry = createTaskRegistry({
+    now: () => 200,
+    readSteps: () => boundedSteps,
+  })
+  registry.put({ id: 'bg-safe', title: '安全与边界校验', cwd: '/repo', startedAt: 100, resultPreview: '内存草稿预览，无需读盘' }, true)
+  const safeState = registry.query({ op: 'state', sessionId: 'bg-safe' }, { kind: 'main' })
+  const serializedSafe = JSON.stringify(safeState)
+  assert.equal(serializedSafe.includes('API_KEY='), false, 'failed tool content never enters session state')
+  assert.equal(serializedSafe.includes('mcp-secret-arg'), false, 'unknown/MCP tool args never enter summary')
+  assert.equal(serializedSafe.includes('MCP_PRIVATE_DETAIL_LEAK'), false, 'unknown/MCP error message never enters error field')
+  assert.equal(serializedSafe.includes('MCP_RAW_CONTENT_LEAK'), false)
+  assert.equal(safeState.steps.items.find(item => item.seq === 4)?.summary, 'mcp_secret_lookup')
+  assert.equal(safeState.steps.items.find(item => item.seq === 4)?.error, 'E_AUTH')
+  assert.deepEqual(safeState.todos, [{ content: '已完成计划', status: 'completed' }], 'failed todo_write does not overwrite todos')
+  assert.equal(safeState.checkpoint.draftPreview, '内存草稿预览，无需读盘')
+
+  // Clearing todos explicitly with [] keeps an empty array rather than omitting the field.
+  traceDb.recordSteps('bg-safe', [{
+    seq: 7, at: 170, kind: 'tool', callId: 'c6', name: 'todo_write',
+    args: { todos: [] },
+    status: 'completed',
+  }])
+  const clearedState = createTaskRegistry({ now: () => 200, readSteps: () => traceDb.toolStepsOf('bg-safe') })
+  clearedState.put({ id: 'bg-safe', title: '清空计划', startedAt: 100 }, true)
+  assert.deepEqual(clearedState.query({ op: 'state', sessionId: 'bg-safe' }, { kind: 'main' }).todos, [])
+
+  // 2. Wire bound: many worktrees, long paths, and 50 steps stay strictly below the 40,000-char tasks channel cap.
+  const bloatedSteps: Step[] = Array.from({ length: 60 }, (_, idx) => (idx < 15
+    ? {
+        seq: idx + 1, at: 110 + idx, kind: 'tool', callId: `wt-${idx}`, name: 'prepare_worktree',
+        args: { repo: 'repo-' + 'r'.repeat(300) }, status: 'completed',
+        result: { content: JSON.stringify({ worktreePath: `/work/${idx}/` + 'p'.repeat(300), branch: `branch-${idx}-` + 'b'.repeat(300) }) },
+      }
+    : {
+        seq: idx + 1, at: 110 + idx, kind: 'tool', callId: `wr-${idx}`, name: 'write',
+        args: { file_path: `/work/file-${idx}-` + 'f'.repeat(300) + '.ts' }, status: 'completed',
+      }))
+  const bloatedReg = createTaskRegistry({ now: () => 300, readSteps: () => bloatedSteps })
+  bloatedReg.put({ id: 'bg-bloated', title: '超长聚合', startedAt: 100, resultPreview: 'D'.repeat(2000) }, true)
+  const bloatedJson = JSON.stringify(bloatedReg.query({ op: 'state', sessionId: 'bg-bloated', limit: 50 }, { kind: 'main' }))
+  assert.ok(bloatedJson.length <= 38_000, `expected <= 38000 chars, got ${bloatedJson.length}`)
+
+  // 3. Relaunch after a second run keeps run-2 startedAt so run-1 unsettled steps never resurrect as checkpoint.
+  let now = 100
+  const main = historyDb.create({ sessionId: 'main-r', cwd: '/repo' })
+  const makeRuntime = () => createTaskRuntime({
+    db: historyDb,
+    store: createTaskStore({ db: appDb }),
+    current: () => main,
+    agentInfo: () => ({}),
+    now: () => now,
+    stepsOf: () => [
+      { seq: 1, at: 120, kind: 'tool', callId: 'old-step', name: 'bash', args: { command: 'old' }, status: 'in_progress' },
+      { seq: 2, at: 520, kind: 'tool', callId: 'new-done', name: 'read', args: { file_path: 'new.ts' }, status: 'completed' },
+    ],
+    agent: {
+      startTask: async () => ({ ok: true, taskId: 'bg-relaunch' }),
+      promptTask: () => {},
+      steerTask: async () => ({ ok: true }),
+      resumeTask: async () => ({ ok: true }),
+      cancelTask: () => {},
+      closeTask: () => {},
+    },
+  })
+  const rt1 = makeRuntime()
+  await rt1.agent.start('第一轮任务', '多轮续跑')
+  now = 200
+  rt1.dsh.receive({ type: 'task_end', taskId: 'bg-relaunch', stopReason: 'end_turn', message: '第一轮完成' })
+  now = 500
+  await rt1.agent.message('bg-relaunch', '开始第二轮')
+  rt1.dispose()
+
+  now = 600
+  const rt2 = makeRuntime()
+  t.after(() => rt2.dispose())
+  const relaunchedState = rt2.agent.query({ op: 'state', sessionId: 'bg-relaunch' }, { kind: 'main' })
+  assert.ok('session' in relaunchedState)
+  assert.equal(relaunchedState.session.startedAt, 500, 'persisted startedAt reflects second run after relaunch')
+  assert.equal(relaunchedState.checkpoint.interruptedStep, undefined, 'old run-1 unsettled step does not become run-2 checkpoint')
 })

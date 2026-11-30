@@ -153,6 +153,7 @@ export function renderDrawer(container: HTMLElement, state: State, handlers: Han
     }
   }
   const wasInDetail = Boolean(view.detailKey)
+  if (state.drawer === 'files') releaseTraceDetail(view.body)
   const content = state.drawer === 'files' ? filesView(state, handlers) : traceView(state, view.body, handlers)
   reconcileChildren(view.body, content.filter((node): node is Node | string => node !== null && node !== undefined && node !== false))
   const nextDetailKey = state.drawer === 'trace' && view.body.querySelector(':scope > .trace-detail-view') ? state.traceDetail?.key ?? null : null
@@ -165,10 +166,11 @@ export function renderDrawer(container: HTMLElement, state: State, handlers: Han
         view.body.querySelector<HTMLButtonElement>('.trace-back')?.focus()
         return
       }
-      if (returnKey) {
+      if (returnKey && state.drawer === 'trace') {
         const prefix = returnKey.slice(0, returnKey.lastIndexOf('-') + 1)
         const target = view.body.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(returnKey)}"]`)
           ?? (prefix ? view.body.querySelector<HTMLButtonElement>(`[data-trace-key^="${CSS.escape(prefix)}"]`) : null)
+          ?? view.tabs.find((_, idx) => TABS[idx]?.id === 'trace')
         target?.focus({ preventScroll: true })
       }
     })

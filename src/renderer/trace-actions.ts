@@ -68,6 +68,7 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
     if (!call || loadedAttempts === null || call.attempts === loadedAttempts) return
     loadedAttempts = call.attempts
     const seq = ++requestSeq
+    dispatch({ type: 'trace_detail_open', key: active.key, conversationId: active.conversationId, loading: true })
     void loadAndCommit(seq, state.traceRevision, active.key, active.conversationId, call)
   }
 

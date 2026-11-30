@@ -12,9 +12,17 @@ export const MAX_STATE_STEPS = 50
 const MAX_SUMMARY_CHARS = 160
 const MAX_ERROR_CHARS = 240
 const MAX_DRAFT_CHARS = 600
+const MAX_PATH_CHARS = 240
 const MAX_TODOS = 30
+const MAX_WORKTREES = 10
 const MAX_FILES = 50
+const MAX_SESSION_STATE_JSON_CHARS = 38_000
 const PATCH_FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm
+const BUILTIN_TOOLS = new Set([
+  'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'apply_patch',
+  'bash', 'pwsh', 'glob', 'grep', 'web_search', 'web_fetch',
+  'prepare_worktree', 'todo_write', 'subagent', 'subagent_fork',
+])
 
 export type ProjectedStepStatus = 'completed' | 'failed' | 'in_progress' | 'stopped' | 'interrupted'
 
@@ -96,20 +104,35 @@ function mutatedPaths(step: ToolStep): string[] {
   return []
 }
 
-function resultText(result: ToolStep['result']): string {
-  if (!result) return ''
-  const err = result.error
-  if (typeof err === 'string' && err.trim()) return err
-  if (err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
-    return String((err as { message: string }).message)
-  }
-  const content = result.content
+function contentText(result: ToolStep['result']): string {
+  const content = result?.content
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     return content
       .map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
       .filter(Boolean)
       .join(' ')
+  }
+  return ''
+}
+
+/** Never expose `result.content` (raw file slices, command stdout, or MCP payloads) into main-session context. */
+function safeStepError(step: ToolStep): string {
+  const err = step.result?.error
+  if (!err) return ''
+  if (!BUILTIN_TOOLS.has(step.name)) {
+    if (typeof err === 'object') {
+      const code = (err as { code?: unknown }).code
+      if (typeof code === 'string' || typeof code === 'number') return clip(code, 64)
+    }
+    return ''
+  }
+  if (typeof err === 'string' && err.trim()) return clip(err, MAX_ERROR_CHARS)
+  if (typeof err === 'object') {
+    const message = (err as { message?: unknown }).message
+    if (typeof message === 'string' && message.trim()) return clip(message, MAX_ERROR_CHARS)
+    const code = (err as { code?: unknown }).code
+    if (typeof code === 'string' || typeof code === 'number') return clip(code, 64)
   }
   return ''
 }
@@ -132,12 +155,12 @@ function parseTodos(raw: unknown): SessionTodoItem[] | null {
 function parseWorktree(step: ToolStep): SessionWorktree | null {
   if (step.name !== 'prepare_worktree' || step.status !== 'completed') return null
   try {
-    const parsed = recordOf(JSON.parse(resultText(step.result)))
-    const worktreePath = typeof parsed.worktreePath === 'string' ? parsed.worktreePath.trim() : ''
-    const branch = typeof parsed.branch === 'string' ? parsed.branch.trim() : ''
+    const parsed = recordOf(JSON.parse(contentText(step.result)))
+    const worktreePath = typeof parsed.worktreePath === 'string' ? clip(parsed.worktreePath, MAX_PATH_CHARS) : ''
+    const branch = typeof parsed.branch === 'string' ? clip(parsed.branch, MAX_PATH_CHARS) : ''
     if (!worktreePath || !branch) return null
     const repoArg = recordOf(step.args).repo
-    const repo = typeof repoArg === 'string' && repoArg.trim() ? repoArg.trim() : undefined
+    const repo = typeof repoArg === 'string' && repoArg.trim() ? clip(repoArg, MAX_PATH_CHARS) : undefined
     return { worktreePath, branch, ...(repo ? { repo } : {}) }
   } catch {
     return null
@@ -187,13 +210,8 @@ export function summarizeToolStep(step: ToolStep): string {
     case 'subagent':
     case 'subagent_fork':
       return clip(args.description ?? args.prompt ?? step.name, MAX_SUMMARY_CHARS)
-    default: {
-      const pairs = Object.entries(args)
-        .filter(([key, val]) => val !== undefined && val !== null && key !== 'content' && key !== 'new_str' && key !== 'old_str')
-        .slice(0, 3)
-        .map(([key, val]) => `${key}=${typeof val === 'string' ? clip(val, 40) : clip(JSON.stringify(val), 40)}`)
-      return clip(pairs.length ? pairs.join(', ') : step.name, MAX_SUMMARY_CHARS)
-    }
+    default:
+      return clip(step.name, MAX_SUMMARY_CHARS)
   }
 }
 
@@ -234,23 +252,34 @@ export function projectTaskSessionState({
   const toolSteps = steps.filter((step): step is ToolStep => step.kind === 'tool')
 
   let todos: SessionTodoItem[] | undefined
+  let hasTodos = false
   const worktreeMap = new Map<string, SessionWorktree>()
   const modifiedSet = new Set<string>()
 
   const projected: SessionStepSummary[] = toolSteps.map((step) => {
-    if (step.name === 'todo_write') {
+    if (step.name === 'todo_write' && step.status === 'completed') {
       const parsed = parseTodos(recordOf(step.args).todos)
-      if (parsed) todos = parsed
+      if (parsed !== null) {
+        todos = parsed
+        hasTodos = true
+      }
     }
     const wt = parseWorktree(step)
-    if (wt) worktreeMap.set(wt.worktreePath, wt)
+    if (wt) {
+      worktreeMap.delete(wt.worktreePath)
+      worktreeMap.set(wt.worktreePath, wt)
+      if (worktreeMap.size > MAX_WORKTREES) {
+        const oldest = worktreeMap.keys().next().value
+        if (oldest !== undefined) worktreeMap.delete(oldest)
+      }
+    }
     if (step.status === 'completed') {
       for (const file of mutatedPaths(step)) {
-        if (modifiedSet.size < MAX_FILES) modifiedSet.add(file)
+        if (modifiedSet.size < MAX_FILES) modifiedSet.add(clip(file, MAX_PATH_CHARS))
       }
     }
     const status = stepStatus(step, task.status, task.startedAt)
-    const error = status === 'failed' ? clip(resultText(step.result), MAX_ERROR_CHARS) : ''
+    const error = status === 'failed' ? safeStepError(step) : ''
     return {
       seq: step.seq,
       at: step.at,
@@ -263,7 +292,6 @@ export function projectTaskSessionState({
 
   const interruptedCandidate = !live && task.status !== 'done'
     ? projected.findLast(item => (item.status === 'interrupted' || item.status === 'stopped') && item.at >= task.startedAt)
-      ?? projected.findLast(item => item.status === 'interrupted' || item.status === 'stopped')
     : undefined
 
   const trimmedDraft = task.status !== 'done' && draft.trim()
@@ -272,16 +300,17 @@ export function projectTaskSessionState({
 
   const cappedLimit = Math.min(Math.max(1, limit), MAX_STATE_STEPS)
   const eligible = beforeSeq !== undefined ? projected.filter(item => item.seq < beforeSeq) : projected
-  const items = eligible.slice(-cappedLimit)
-  const nextBeforeSeq = eligible.length > items.length && items.length > 0 ? items[0]!.seq : null
+  let items = eligible.slice(-cappedLimit)
+  let nextBeforeSeq = eligible.length > items.length && items.length > 0 ? items[0]!.seq : null
+  let modifiedFiles = modifiedSet.size ? [...modifiedSet] : undefined
 
-  return {
+  const buildResult = (): TaskSessionState => ({
     observedAt,
     session: {
       sessionId: task.taskId,
-      title: task.title,
+      title: clip(task.title, 200),
       status: task.status,
-      ...(task.cwd ? { cwd: task.cwd } : {}),
+      ...(task.cwd ? { cwd: clip(task.cwd, MAX_PATH_CHARS) } : {}),
       waitingFor: task.waitingFor,
       startedAt: task.startedAt,
       endedAt: task.endedAt,
@@ -300,13 +329,25 @@ export function projectTaskSessionState({
         : {}),
       ...(trimmedDraft ? { draftPreview: trimmedDraft } : {}),
     },
-    ...(todos?.length ? { todos } : {}),
+    ...(hasTodos && todos ? { todos } : {}),
     ...(worktreeMap.size ? { worktrees: [...worktreeMap.values()] } : {}),
-    ...(modifiedSet.size ? { modifiedFiles: [...modifiedSet] } : {}),
+    ...(modifiedFiles?.length ? { modifiedFiles } : {}),
     steps: {
       totalSteps: projected.length,
       nextBeforeSeq,
       items,
     },
+  })
+
+  let result = buildResult()
+  if (JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS && modifiedFiles && modifiedFiles.length > 15) {
+    modifiedFiles = modifiedFiles.slice(-15)
+    result = buildResult()
   }
+  while (items.length > 1 && JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS) {
+    items = items.slice(Math.ceil(items.length / 2))
+    nextBeforeSeq = eligible.length > items.length && items.length > 0 ? items[0]!.seq : null
+    result = buildResult()
+  }
+  return result
 }

@@ -93,10 +93,10 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     tasks.set(meta.id, task)
     publish(task)
   }
-  function restart(id: string, runId = '') {
+  function restart(id: string, runId = '', startedAt = now()) {
     const task = tasks.get(id); if (!task) return
     waits.delete(id); tools.delete(id); streams.delete(id); terminalMessages.delete(id)
-    Object.assign(task, { runId, status: 'running', waitingFor: null, currentAction: null, endedAt: null, resultPreview: '', resultKey: undefined, previewTruncated: false, resultFromTerminal: false, startedAt: now() })
+    Object.assign(task, { runId, status: 'running', waitingFor: null, currentAction: null, endedAt: null, resultPreview: '', resultKey: undefined, previewTruncated: false, resultFromTerminal: false, startedAt })
     publish(task)
   }
   /** How a task is now in every map, to be put back if the change it was part of is undone. */
@@ -227,12 +227,15 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     if (request.op === 'state') {
       const task = tasks.get(request.sessionId ?? '')
       if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
-      const resolvedDraft = task.status !== 'done'
-        ? (task.resultFromTerminal ? (terminalMessages.get(task.taskId) ?? null) : readOutput?.(task.taskId))
-        : null
-      const draft = typeof resolvedDraft === 'string'
-        ? resolvedDraft
-        : (resolvedDraft?.text ?? (task.status !== 'done' ? task.resultPreview : ''))
+      let draft = ''
+      if (task.status !== 'done') {
+        if (task.resultPreview) {
+          draft = task.resultPreview
+        } else {
+          const fallback = task.resultFromTerminal ? terminalMessages.get(task.taskId) : readOutput?.(task.taskId)
+          draft = typeof fallback === 'string' ? fallback : (fallback?.text ?? '')
+        }
+      }
       const pendingPermission = task.waitingFor === 'permission' ? (readPermission?.(task.taskId) ?? null) : null
       return projectTaskSessionState({
         task,

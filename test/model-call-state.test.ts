@@ -471,13 +471,15 @@ test('reopening the same model node ignores late first response, and retry updat
   await firstOpen
   assert.equal(state.traceDetail?.request?.request?.model, 'second', 'late response from closed open must not overwrite reopened detail')
 
-  // Simulating a retry incrementing attempts while staying on the detail view refreshes the prompt.
+  // Simulating a retry incrementing attempts while staying on the detail view clears stale request while refreshing.
   state = reduce(state, {
     type: 'acp_update',
     at: 1800,
     update: { sessionUpdate: 'viva_model_call', call: { ...call, attempts: 2 } },
   })
   actions.syncActiveRetry()
+  assert.equal(state.traceDetail?.loading, true)
+  assert.equal(state.traceDetail?.request, null, 'previous attempt request is invalidated immediately when retry begins')
   assert.equal(resolvers.length, 3)
   resolvers[2]!(retryDetail)
   await Promise.resolve()

@@ -110,6 +110,21 @@ function bindTraceDb(db: DatabaseSync) {
     upsert: db.prepare(`INSERT INTO steps (session_id, seq, at, kind, call_id, name, args, text, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (session_id, seq) DO UPDATE SET status = excluded.status, result = excluded.result`),
     ofSession: db.prepare('SELECT * FROM steps WHERE session_id = ? AND at <= ? ORDER BY seq'),
+    toolStepsOfSession: db.prepare(`SELECT session_id, seq, at, kind, call_id, name,
+      CASE
+        WHEN args IS NULL THEN NULL
+        WHEN LENGTH(args) <= 16384 THEN args
+        WHEN LENGTH(args) <= 262144 AND json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str')
+        WHEN json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str', '$.input')
+        ELSE '{}'
+      END AS args,
+      NULL AS text, status,
+      CASE
+        WHEN status = 'failed' AND result IS NOT NULL AND json_valid(result) THEN json_object('error', json_extract(result, '$.error'))
+        WHEN name = 'prepare_worktree' AND LENGTH(result) <= 16384 THEN result
+        ELSE NULL
+      END AS result
+      FROM steps WHERE session_id = ? AND kind = 'tool' ORDER BY seq DESC LIMIT 500`),
     hasSession: db.prepare('SELECT 1 AS found FROM steps WHERE session_id = ? LIMIT 1'),
     newest: db.prepare('SELECT MAX(rowid) AS id FROM steps'),
     prune: db.prepare('DELETE FROM steps WHERE rowid <= ? - ?'),
@@ -228,6 +243,7 @@ function bindTraceDb(db: DatabaseSync) {
   return {
     recordSteps, recordCall, eraseSteps, eraseSessionRequests,
     stepsOf: (sessionId: string, until = Number.MAX_SAFE_INTEGER): Step[] => (sql.ofSession.all(String(sessionId), until) as unknown as StepRow[]).map(toStep),
+    toolStepsOf: (sessionId: string): Step[] => (sql.toolStepsOfSession.all(String(sessionId)) as unknown as StepRow[]).reverse().map(toStep),
     callSummaryOf: (sessionId: string, turn: number, step: number): ModelCallSummary | null => {
       const row = sql.callSummaryOf.get(String(sessionId), turn, step) as unknown as CallSummaryRow | undefined
       return row ? toCall(row) : null
