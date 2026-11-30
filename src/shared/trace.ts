@@ -30,9 +30,8 @@ export interface ModelCallDetail {
 export const modelCallId = (call: Pick<ModelCallSummary, 'sessionId' | 'turn' | 'step'>) => `${call.sessionId}:${call.turn}:${call.step}`
 
 export const INLINE_BINARY_LIMIT = 256
-export const DETAIL_MESSAGE_CHAR_LIMIT = 200_000
-export const DETAIL_TOOLS_CHAR_LIMIT = 250_000
-export const DETAIL_TOTAL_CHAR_LIMIT = 1_500_000
+export const DETAIL_MESSAGE_CHAR_LIMIT = 2_000_000
+export const DETAIL_TOTAL_CHAR_LIMIT = 6_000_000
 export const MAX_STORED_REQUEST_PARSE_CHARS = 8_000_000
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -134,28 +133,16 @@ function boundValueStrings(value: unknown, limit: number): { value: unknown, cha
   return { value, chars: 8 }
 }
 
-function boundTools(tools: readonly unknown[]): readonly unknown[] {
-  const checked = boundValueStrings(tools, DETAIL_MESSAGE_CHAR_LIMIT)
-  if (checked.chars <= DETAIL_TOOLS_CHAR_LIMIT) return checked.value as readonly unknown[]
-  return tools.map(tool => {
-    if (!isRecord(tool)) return tool
-    const summary: Record<string, unknown> = {}
-    if (typeof tool.name === 'string') summary.name = tool.name
-    if (typeof tool.description === 'string') summary.description = boundTextHeadTail(tool.description, 400)
-    return Object.keys(summary).length ? summary : { omittedSchema: true }
-  })
-}
-
-/** Bounds a stored ModelCallDetail before cross-process RPC/IPC transfer, keeping head and tail context. */
+/**
+ * Emergency OOM guard before cross-process RPC/IPC transfer: preserves full prompts and full tool schemas
+ * under normal and large-context usage, clamping only multi-megabyte runaway payloads while keeping head + tail.
+ */
 export function boundModelCallDetail(detail: ModelCallDetail): ModelCallDetail {
   if (!detail.request) return detail
   const sanitized = sanitizeModelRequest(detail.request)
-  const boundedConfig = boundValueStrings(sanitized.config, 16_000).value as Readonly<Record<string, unknown>>
-  const tools = boundTools(sanitized.tools)
-  const measured = sanitized.messages.map(msg => {
-    const first = boundValueStrings(msg, DETAIL_MESSAGE_CHAR_LIMIT)
-    return first.chars > DETAIL_MESSAGE_CHAR_LIMIT * 2 ? boundValueStrings(first.value, 16_000) : first
-  })
+  const boundedConfig = boundValueStrings(sanitized.config, DETAIL_MESSAGE_CHAR_LIMIT).value as Readonly<Record<string, unknown>>
+  const tools = boundValueStrings(sanitized.tools, DETAIL_MESSAGE_CHAR_LIMIT).value as readonly unknown[]
+  const measured = sanitized.messages.map(msg => boundValueStrings(msg, DETAIL_MESSAGE_CHAR_LIMIT))
   const totalChars = measured.reduce((sum, item) => sum + item.chars, 0)
   if (totalChars <= DETAIL_TOTAL_CHAR_LIMIT) {
     const messages = measured.map(item => item.value)

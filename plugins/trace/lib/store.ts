@@ -120,11 +120,13 @@ function bindTraceDb(db: DatabaseSync) {
       END AS args,
       NULL AS text, status,
       CASE
-        WHEN status = 'failed' AND result IS NOT NULL AND json_valid(result) THEN json_object('error', json_extract(result, '$.error'))
+        WHEN status = 'failed' AND name IN ('read', 'read_image') AND result IS NOT NULL AND json_valid(result) THEN json_object('error', json_extract(result, '$.error'))
+        WHEN status = 'failed' AND LENGTH(result) <= 65536 THEN result
+        WHEN status = 'failed' AND result IS NOT NULL AND json_valid(result) THEN json_object('error', json_extract(result, '$.error'), 'content', SUBSTR(COALESCE(json_extract(result, '$.content[0].text'), json_extract(result, '$.content'), ''), 1, 600))
         WHEN name = 'prepare_worktree' AND LENGTH(result) <= 16384 THEN result
         ELSE NULL
       END AS result
-      FROM steps WHERE session_id = ? AND kind = 'tool' ORDER BY seq DESC LIMIT 500`),
+      FROM steps WHERE session_id = ? AND kind = 'tool' ORDER BY seq DESC LIMIT 5000`),
     hasSession: db.prepare('SELECT 1 AS found FROM steps WHERE session_id = ? LIMIT 1'),
     newest: db.prepare('SELECT MAX(rowid) AS id FROM steps'),
     prune: db.prepare('DELETE FROM steps WHERE rowid <= ? - ?'),

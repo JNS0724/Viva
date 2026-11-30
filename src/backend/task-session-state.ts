@@ -18,11 +18,6 @@ const MAX_WORKTREES = 10
 const MAX_FILES = 50
 const MAX_SESSION_STATE_JSON_CHARS = 38_000
 const PATCH_FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm
-const BUILTIN_TOOLS = new Set([
-  'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'apply_patch',
-  'bash', 'pwsh', 'glob', 'grep', 'web_search', 'web_fetch',
-  'prepare_worktree', 'todo_write', 'subagent', 'subagent_fork',
-])
 
 export type ProjectedStepStatus = 'completed' | 'failed' | 'in_progress' | 'stopped' | 'interrupted'
 
@@ -116,25 +111,17 @@ function contentText(result: ToolStep['result']): string {
   return ''
 }
 
-/** Never expose `result.content` (raw file slices, command stdout, or MCP payloads) into main-session context. */
 function safeStepError(step: ToolStep): string {
   const err = step.result?.error
-  if (!err) return ''
-  if (!BUILTIN_TOOLS.has(step.name)) {
-    if (typeof err === 'object') {
-      const code = (err as { code?: unknown }).code
-      if (typeof code === 'string' || typeof code === 'number') return clip(code, 64)
-    }
-    return ''
-  }
   if (typeof err === 'string' && err.trim()) return clip(err, MAX_ERROR_CHARS)
-  if (typeof err === 'object') {
+  if (err && typeof err === 'object') {
     const message = (err as { message?: unknown }).message
     if (typeof message === 'string' && message.trim()) return clip(message, MAX_ERROR_CHARS)
     const code = (err as { code?: unknown }).code
     if (typeof code === 'string' || typeof code === 'number') return clip(code, 64)
   }
-  return ''
+  if (step.name === 'read' || step.name === 'read_image') return ''
+  return clip(contentText(step.result), MAX_ERROR_CHARS)
 }
 
 function parseTodos(raw: unknown): SessionTodoItem[] | null {
@@ -210,8 +197,13 @@ export function summarizeToolStep(step: ToolStep): string {
     case 'subagent':
     case 'subagent_fork':
       return clip(args.description ?? args.prompt ?? step.name, MAX_SUMMARY_CHARS)
-    default:
-      return clip(step.name, MAX_SUMMARY_CHARS)
+    default: {
+      const pairs = Object.entries(args)
+        .filter(([key, val]) => val !== undefined && val !== null && key !== 'content' && key !== 'new_str' && key !== 'old_str')
+        .slice(0, 3)
+        .map(([key, val]) => `${key}=${typeof val === 'string' ? clip(val, 40) : clip(JSON.stringify(val), 40)}`)
+      return clip(pairs.length ? pairs.join(', ') : step.name, MAX_SUMMARY_CHARS)
+    }
   }
 }
 

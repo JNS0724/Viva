@@ -65,16 +65,23 @@ test('summary queries do not read or parse request_json payloads', (t) => {
   assert.equal(db.callOf(SESSION, 1, 1)?.request, null)
 })
 
-test('recordCall strips oversized inline base64 payloads and callOfBounded caps cross-process detail responses', (t) => {
+test('recordCall strips oversized inline base64 payloads while callOfBounded keeps full schemas/prompts up to emergency OOM limits', (t) => {
   const db = store(t)
   const inlineImage = 'B'.repeat(50_000)
-  const hugeToolText = '输出'.repeat(150_000)
+  const longPrompt = '上下文'.repeat(100_000) // 300k chars: preserved intact
+  const largeSchemaTools = Array.from({ length: 40 }, (_, i) => ({
+    name: `mcp_tool_${i}`,
+    description: 'tool description',
+    input_schema: { type: 'object', properties: { payload: { type: 'string', description: 'S'.repeat(8_000) } } },
+  }))
+  const runawayToolText = '输出'.repeat(1_200_000) // 2.4M chars: exceeds 2M single-string OOM guard
   db.recordCall(call, {
     ...request,
+    tools: largeSchemaTools,
     messages: [
-      { role: 'system', content: '系统提示' },
+      { role: 'system', content: longPrompt },
       { role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: inlineImage }, { type: 'text', text: '分析截图' }] },
-      { role: 'tool', content: hugeToolText },
+      { role: 'tool', content: runawayToolText },
     ],
   })
 
@@ -85,8 +92,10 @@ test('recordCall strips oversized inline base64 payloads and callOfBounded caps 
   assert.equal(userContent[1]?.text, '分析截图')
 
   const bounded = db.callOfBounded(SESSION, 1, 1)
+  assert.equal((bounded?.request?.messages[0] as { content: string }).content, longPrompt, '300k prompt preserved intact')
+  assert.deepEqual(bounded?.request?.tools, largeSchemaTools, 'large MCP tool input_schemas preserved intact')
   const toolText = (bounded?.request?.messages[2] as { content: string }).content
-  assert.ok(toolText.length < hugeToolText.length, 'oversized single message is head+tail bounded for IPC')
+  assert.ok(toolText.length < runawayToolText.length, 'multi-MB runaway string is head+tail bounded')
   assert.ok(toolText.startsWith('输出') && toolText.endsWith('输出'))
 
   const skippedOversized = db.callOfBounded(SESSION, 1, 1, 128)

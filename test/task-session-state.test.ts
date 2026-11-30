@@ -174,14 +174,14 @@ test('TaskRuntime wires pending permission title, scope isolation, and parseTask
   }
 })
 
-test('get_session_state enforces strict allowlist against failed content/MCP leaks, todo_write status, channel wire bounds, and relaunched run boundaries', async (t) => {
+test('get_session_state keeps diagnostic errors & MCP summaries while blocking failed file-read leaks, enforcing channel bounds, and preserving >500-step aggregations & relaunched run boundaries', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-bounds-'))
   const historyDb = openHistoryDb({ file: path.join(dir, 'history.db') })
   const appDb = new DatabaseSync(path.join(dir, 'app.db'))
   const traceDb = openTraceDb({ file: path.join(dir, 'trace.db') })
   t.after(() => { traceDb.close(); historyDb.close(); appDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
 
-  // 1. SQLite toolStepsOf strips huge write/edit bodies, skips thoughts, and keeps only structured error metadata.
+  // 1. SQLite toolStepsOf strips huge write/edit bodies, excludes failed read content, and preserves bash/MCP diagnostics.
   traceDb.recordSteps('bg-safe', [
     { seq: 1, at: 110, kind: 'thought', text: 'PRIVATE_REASONING_TEXT' },
     {
@@ -197,25 +197,31 @@ test('get_session_state enforces strict allowlist against failed content/MCP lea
       result: { content: [{ type: 'text', text: 'API_KEY=sk-secret-value-12345' }] },
     },
     {
-      seq: 4, at: 140, kind: 'tool', callId: 'c3', name: 'mcp_secret_lookup',
-      args: { token: 'mcp-secret-arg', query: 'private-doc' },
+      seq: 4, at: 140, kind: 'tool', callId: 'c3', name: 'bash',
+      args: { command: 'npm test', description: '跑单测' },
       status: 'failed',
-      result: { error: { code: 'E_AUTH', message: 'MCP_PRIVATE_DETAIL_LEAK' }, content: 'MCP_RAW_CONTENT_LEAK' },
+      result: { content: [{ type: 'text', text: 'Error: tsc failed at src/index.ts:42' }] },
     },
     {
-      seq: 5, at: 150, kind: 'tool', callId: 'c4', name: 'todo_write',
+      seq: 5, at: 145, kind: 'tool', callId: 'c4', name: 'mcp_jira_search',
+      args: { project: 'VIVA', query: 'login timeout' },
+      status: 'failed',
+      result: { content: [{ type: 'text', text: '401 token expired' }] },
+    },
+    {
+      seq: 6, at: 150, kind: 'tool', callId: 'c5', name: 'todo_write',
       args: { todos: [{ content: '已完成计划', status: 'completed' }] },
       status: 'completed',
     },
     {
-      seq: 6, at: 160, kind: 'tool', callId: 'c5', name: 'todo_write',
+      seq: 7, at: 160, kind: 'tool', callId: 'c6', name: 'todo_write',
       args: { todos: [{ content: '失败写入不应覆盖计划', status: 'in_progress' }] },
       status: 'failed',
     },
   ])
 
   const boundedSteps = traceDb.toolStepsOf('bg-safe')
-  assert.equal(boundedSteps.length, 5, 'thought rows are excluded in SQLite')
+  assert.equal(boundedSteps.length, 6, 'thought rows are excluded in SQLite')
   assert.equal(JSON.stringify(boundedSteps).includes('HUGE_FILE_BODY_'), false, 'large write body stripped in SQLite')
   assert.equal(JSON.stringify(boundedSteps).includes('API_KEY='), false, 'failed read content stripped in SQLite')
 
@@ -223,27 +229,37 @@ test('get_session_state enforces strict allowlist against failed content/MCP lea
     now: () => 200,
     readSteps: () => boundedSteps,
   })
-  registry.put({ id: 'bg-safe', title: '安全与边界校验', cwd: '/repo', startedAt: 100, resultPreview: '内存草稿预览，无需读盘' }, true)
+  registry.put({ id: 'bg-safe', title: '诊断与边界校验', cwd: '/repo', startedAt: 100, resultPreview: '内存草稿预览，无需读盘' }, true)
   const safeState = registry.query({ op: 'state', sessionId: 'bg-safe' }, { kind: 'main' })
   const serializedSafe = JSON.stringify(safeState)
-  assert.equal(serializedSafe.includes('API_KEY='), false, 'failed tool content never enters session state')
-  assert.equal(serializedSafe.includes('mcp-secret-arg'), false, 'unknown/MCP tool args never enter summary')
-  assert.equal(serializedSafe.includes('MCP_PRIVATE_DETAIL_LEAK'), false, 'unknown/MCP error message never enters error field')
-  assert.equal(serializedSafe.includes('MCP_RAW_CONTENT_LEAK'), false)
-  assert.equal(safeState.steps.items.find(item => item.seq === 4)?.summary, 'mcp_secret_lookup')
-  assert.equal(safeState.steps.items.find(item => item.seq === 4)?.error, 'E_AUTH')
+  assert.equal(serializedSafe.includes('API_KEY='), false, 'failed read content never enters session state')
+  assert.equal(safeState.steps.items.find(item => item.seq === 4)?.error, 'Error: tsc failed at src/index.ts:42', 'bash failure output preserved')
+  assert.equal(safeState.steps.items.find(item => item.seq === 5)?.summary, 'project=VIVA, query=login timeout', 'MCP brief args preserved')
+  assert.equal(safeState.steps.items.find(item => item.seq === 5)?.error, '401 token expired', 'MCP failure diagnostic preserved')
   assert.deepEqual(safeState.todos, [{ content: '已完成计划', status: 'completed' }], 'failed todo_write does not overwrite todos')
   assert.equal(safeState.checkpoint.draftPreview, '内存草稿预览，无需读盘')
 
-  // Clearing todos explicitly with [] keeps an empty array rather than omitting the field.
-  traceDb.recordSteps('bg-safe', [{
-    seq: 7, at: 170, kind: 'tool', callId: 'c6', name: 'todo_write',
-    args: { todos: [] },
-    status: 'completed',
-  }])
-  const clearedState = createTaskRegistry({ now: () => 200, readSteps: () => traceDb.toolStepsOf('bg-safe') })
-  clearedState.put({ id: 'bg-safe', title: '清空计划', startedAt: 100 }, true)
-  assert.deepEqual(clearedState.query({ op: 'state', sessionId: 'bg-safe' }, { kind: 'main' }).todos, [])
+  // Clearing todos explicitly with [] keeps an empty array, and >500 tool steps still retain early worktrees.
+  traceDb.recordSteps('bg-long', [
+    {
+      seq: 1, at: 100, kind: 'tool', callId: 'wt-early', name: 'prepare_worktree',
+      args: { repo: '.' }, status: 'completed',
+      result: { content: JSON.stringify({ worktreePath: '/work/early-wt', branch: 'viva/early' }) },
+    },
+    {
+      seq: 2, at: 101, kind: 'tool', callId: 'todo-clear', name: 'todo_write',
+      args: { todos: [] }, status: 'completed',
+    },
+    ...Array.from({ length: 550 }, (_, idx): Step => ({
+      seq: idx + 3, at: 102 + idx, kind: 'tool', callId: `g-${idx}`, name: 'glob', args: { pattern: '*.ts' }, status: 'completed',
+    })),
+  ])
+  const longReg = createTaskRegistry({ now: () => 900, readSteps: () => traceDb.toolStepsOf('bg-long') })
+  longReg.put({ id: 'bg-long', title: '长步骤任务', startedAt: 100 }, true)
+  const longState = longReg.query({ op: 'state', sessionId: 'bg-long' }, { kind: 'main' })
+  assert.equal(longState.steps.totalSteps, 552)
+  assert.deepEqual(longState.worktrees, [{ worktreePath: '/work/early-wt', branch: 'viva/early', repo: '.' }])
+  assert.deepEqual(longState.todos, [])
 
   // 2. Wire bound: many worktrees, long paths, and 50 steps stay strictly below the 40,000-char tasks channel cap.
   const bloatedSteps: Step[] = Array.from({ length: 60 }, (_, idx) => (idx < 15
