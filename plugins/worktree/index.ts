@@ -25,7 +25,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { LONG_TOOL_TIMEOUT_MS } from '../../src/shared/request-budget.ts'
 import { WorktreeManager } from './lib/git.ts'
-import { checkWriteTarget, extractMutationPaths, MUTATION_TOOLS } from './lib/paths.ts'
+import { checkWriteTarget, extractMutationPaths, MUTATION_TOOLS, samePath } from './lib/paths.ts'
 import { vivaWorktreeProjection } from './lib/projection.ts'
 
 export const name = 'viva-worktree'
@@ -163,6 +163,24 @@ export async function apply(ctx: Context): Promise<void> {
       return await manager.cleanupWorktrees(exec.agent, args, exec.signal)
     },
   }))
+
+  // Align pre-upgrade resumed sessions that previously changed `working_directory` back to `workspaceRoot`
+  // before queued work is claimed, keeping relative paths consistent across tools and `prepare_worktree`.
+  ctx.on('agent/created', async ({ agent, signal }) => {
+    const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
+    const current = ctx.workingDirectory.get(agent.session)
+    if (samePath(current, policy.workspaceRoot)) return undefined
+    const abortSignal = signal ?? new AbortController().signal
+    try {
+      const workspaceRoot = ctx.fs.processPath(await ctx.fs.resolve(policy.workspaceRoot, { signal: abortSignal }))
+      if (!samePath(current, workspaceRoot)) {
+        await ctx.workingDirectory.set(agent, workspaceRoot, abortSignal)
+      }
+    } catch (err) {
+      if (abortSignal.aborted) throw err
+    }
+    return undefined
+  })
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const { agent, signal } = payload

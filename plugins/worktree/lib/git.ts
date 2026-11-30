@@ -469,8 +469,8 @@ export class WorktreeManager {
       )
       if (head.exitCode !== 0 || head.stdout.trim() !== `refs/heads/${expectedBranch}`) return { state: 'dirty' }
 
-      // Check submodule administrative directory AND in-progress merge/autostash/sequencer state in one `rev-parse` call
-      // BEFORE `git status` so uninitialized submodule files, in-progress autostash refs, and submodule filters stay safe.
+      // Check submodule administrative directory AND in-progress merge/autostash/sequencer/notes-merge/bisect state
+      // in one `rev-parse` call BEFORE `git status` so uninitialized submodule files, worktree-local drafts, and filters stay safe.
       const statePathsOut = await this.git(
         policy,
         worktreePath,
@@ -478,12 +478,16 @@ export class WorktreeManager {
           '--no-optional-locks',
           'rev-parse',
           '--git-path', 'HEAD',
+          '--git-path', 'NOTES_MERGE_WORKTREE',
           '--git-path', 'modules',
           '--git-path', 'MERGE_HEAD',
           '--git-path', 'MERGE_AUTOSTASH',
           '--git-path', 'CHERRY_PICK_HEAD',
           '--git-path', 'REVERT_HEAD',
           '--git-path', 'BISECT_LOG',
+          '--git-path', 'BISECT_START',
+          '--git-path', 'NOTES_MERGE_PARTIAL',
+          '--git-path', 'NOTES_MERGE_REF',
           '--git-path', 'rebase-merge',
           '--git-path', 'rebase-apply',
           '--git-path', 'sequencer',
@@ -494,34 +498,57 @@ export class WorktreeManager {
       )
       const stateLines = statePathsOut.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
       const headGitPath = stateLines[0]
+      let isReftable = false
       if (headGitPath) {
         const headTarget = await this.ctx.fs.resolve(headGitPath, { cwd: worktreePath, signal })
         const headDisk = await fs.readFile(this.ctx.fs.processPath(headTarget), 'utf8')
-        if (headDisk.trim() === 'ref: refs/heads/.invalid') {
-          // Git `reftable` backend stores pseudo-refs (`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, etc.) in the reftable.
-          const rootRefs = await this.git(
-            policy,
-            worktreePath,
-            [
-              '--no-optional-locks',
-              'for-each-ref',
-              '--include-root-refs',
-              '--format=%(refname)',
-              'MERGE_HEAD',
-              'MERGE_AUTOSTASH',
-              'CHERRY_PICK_HEAD',
-              'REVERT_HEAD',
-              'BISECT_HEAD',
-              'AUTO_MERGE',
-            ],
-            signal,
-            [0],
-            overrides,
-          )
-          if (rootRefs.stdout.trim().length > 0) return { state: 'dirty' }
+        isReftable = headDisk.trim() === 'ref: refs/heads/.invalid'
+      }
+
+      // `git notes merge --commit` / `--abort` leaves an empty `NOTES_MERGE_WORKTREE` directory behind after deleting
+      // `NOTES_MERGE_PARTIAL` and `NOTES_MERGE_REF`; retain whenever `NOTES_MERGE_WORKTREE` is non-empty (or not a directory).
+      const notesWorktreeGitPath = stateLines[1]
+      if (notesWorktreeGitPath) {
+        const notesTarget = await this.ctx.fs.resolve(notesWorktreeGitPath, { cwd: worktreePath, signal })
+        const notesPath = this.ctx.fs.processPath(notesTarget)
+        const notesStat = await this.ctx.fs.lstat(notesPath, undefined, signal)
+        if (notesStat !== undefined) {
+          if (notesStat.type !== 'directory') return { state: 'dirty' }
+          if ((await fs.readdir(notesPath)).length > 0) return { state: 'dirty' }
         }
       }
-      for (const rawGitPath of stateLines.slice(1)) {
+
+      const worktreeRefArgs = isReftable
+        ? [
+          '--no-optional-locks',
+          'for-each-ref',
+          '--include-root-refs',
+          '--format=%(refname)',
+          'MERGE_HEAD',
+          'MERGE_AUTOSTASH',
+          'CHERRY_PICK_HEAD',
+          'REVERT_HEAD',
+          'BISECT_HEAD',
+          'BISECT_EXPECTED_REV',
+          'AUTO_MERGE',
+          'NOTES_MERGE_PARTIAL',
+          'NOTES_MERGE_REF',
+          'refs/bisect',
+          'refs/worktree',
+          'refs/rewritten',
+        ]
+        : [
+          '--no-optional-locks',
+          'for-each-ref',
+          '--format=%(refname)',
+          'refs/bisect',
+          'refs/worktree',
+          'refs/rewritten',
+        ]
+      const worktreeRefs = await this.git(policy, worktreePath, worktreeRefArgs, signal, [0], overrides)
+      if (worktreeRefs.stdout.trim().length > 0) return { state: 'dirty' }
+
+      for (const rawGitPath of stateLines.slice(2)) {
         const resolvedTarget = await this.ctx.fs.resolve(rawGitPath, { cwd: worktreePath, signal })
         if ((await this.ctx.fs.lstat(this.ctx.fs.processPath(resolvedTarget), undefined, signal)) !== undefined) {
           return { state: 'dirty' }

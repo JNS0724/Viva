@@ -15,6 +15,7 @@ import {
 } from '../plugins/worktree/lib/paths.ts'
 import { vivaWorktreeProjection } from '../plugins/worktree/lib/projection.ts'
 import { CREATED_RECORD, type WorktreeRecord } from '../plugins/worktree/lib/types.ts'
+import { apply as applyWorktreePlugin } from '../plugins/worktree/index.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
 import { parsePlan } from '../src/shared/request-routing/protocol.ts'
 
@@ -269,4 +270,53 @@ test('cleanup_worktrees is routable as a main-conversation app_action while prep
   const used = admit(granted, 'cleanup_worktrees')
   assert.equal(used.allowed, true)
   assert.equal(admit(used.state, 'cleanup_worktrees').allowed, false, 'single grant consumed once')
+})
+
+test('agent/created aligns legacy subdirectory workingDirectory back to workspaceRoot without redundant updates', async () => {
+  const listeners = new Map<string, (...args: unknown[]) => unknown>()
+  const setCalls: string[] = []
+  let currentDir = '/ws/repo-a'
+
+  const mockCtx = {
+    sessionProjections: {
+      register: async () => ({ stateOf: () => ({ created: [] }) }),
+    },
+    systemPrompt: {
+      getSectionOrder: () => 100,
+      section: () => {},
+    },
+    tools: {
+      get: () => undefined,
+      register: () => {},
+    },
+    sandboxPolicy: {
+      resolve: () => ({ workspaceRoot: '/ws', mode: 'workspace-write' }),
+    },
+    workingDirectory: {
+      get: () => currentDir,
+      set: async (_agent: unknown, nextDir: string) => {
+        setCalls.push(nextDir)
+        currentDir = nextDir
+        return nextDir
+      },
+    },
+    fs: {
+      resolve: async (target: string) => target,
+      processPath: (target: string) => target,
+    },
+    on: (event: string, fn: (...args: unknown[]) => unknown) => {
+      listeners.set(event, fn)
+    },
+  }
+
+  await applyWorktreePlugin(mockCtx as never)
+  const onAgentCreated = listeners.get('agent/created')
+  assert.ok(onAgentCreated, 'registers agent/created listener')
+
+  const fakeAgent = { session: { id: 's-legacy' } }
+  await onAgentCreated({ agent: fakeAgent, source: 'resume' })
+  assert.deepEqual(setCalls, ['/ws'], 'legacy subdirectory cwd is reset to workspaceRoot on resume')
+
+  await onAgentCreated({ agent: fakeAgent, source: 'resume' })
+  assert.deepEqual(setCalls, ['/ws'], 'already-aligned session triggers zero redundant workingDirectory.set calls')
 })

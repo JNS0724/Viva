@@ -437,6 +437,7 @@ test(
     let wtUninit = ''
     let wtInit = ''
     let wtAutostash = ''
+    let wtNotesMerge = ''
     let wtReftableClean = ''
     let wtReftableCp = ''
     let hasReftable = false
@@ -475,10 +476,14 @@ test(
             }
             if (uses.length === 5) {
               wtAutostash = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
+              return { tool: { name: 'prepare_worktree', input: { repo: 'notes-merge-repo', name: 'notes-wt' } } }
+            }
+            if (uses.length === 6) {
+              wtNotesMerge = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               if (!hasReftable) return { text: 'prepared without reftable' }
               return { tool: { name: 'prepare_worktree', input: { repo: 'reftable-clean', name: 'rt-clean' } } }
             }
-            if (uses.length === 6) {
+            if (uses.length === 7) {
               wtReftableClean = (JSON.parse(results.at(-1)!.text) as { worktreePath: string }).worktreePath
               return { tool: { name: 'prepare_worktree', input: { repo: 'reftable-cp', name: 'rt-cp' } } }
             }
@@ -500,6 +505,14 @@ test(
             }
             assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
             return { text: 'reftable followup ok' }
+          }
+
+          if (texts.includes('CLEAN_NOTES_AFTER_COMMIT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
+            const notesCleaned = uses.some(u => u.name === 'cleanup_worktrees' && u.input.repo === 'notes-merge-repo')
+            if (!notesCleaned) {
+              return { tool: { name: 'cleanup_worktrees', input: { repo: 'notes-merge-repo' } } }
+            }
+            return { text: `notes提交后清理结果：${results.at(-1)?.text ?? ''}` }
           }
 
           if (texts.includes('CLEAN_SUBMOD_WT') && !(raw.tools ?? []).some(tool => tool.name === 'prepare_worktree')) {
@@ -542,6 +555,10 @@ test(
 
     const mergeRepo = path.join(workspace, 'merge-autostash-repo')
     initGitRepo(mergeRepo, { 'conflict.ts': 'export const c = "base"\n', 'note.txt': 'orig\n' })
+
+    const notesRepo = path.join(workspace, 'notes-merge-repo')
+    const notesBaseOid = initGitRepo(notesRepo, { 'doc.txt': 'notes target\n' })
+    execFileSync('git', ['notes', 'add', '-m', 'base-note'], { cwd: notesRepo, env: gitEnv })
 
     const reftableCleanRepo = path.join(workspace, 'reftable-clean')
     const reftableCpRepo = path.join(workspace, 'reftable-cp')
@@ -601,6 +618,16 @@ test(
     execFileSync('git', ['add', 'conflict.ts'], { cwd: wtAutostash, env: gitEnv })
     assert.equal(execFileSync('git', ['status', '--porcelain=v1'], { cwd: wtAutostash, encoding: 'utf8' }).trim(), '')
 
+    // 3b. In-progress `git notes merge` conflict draft inside `<gitDir>/NOTES_MERGE_WORKTREE` (`git status --porcelain` is empty)
+    execFileSync('git', ['notes', '--ref=other', 'add', '-m', 'other-note'], { cwd: wtNotesMerge, env: gitEnv })
+    execFileSync('git', ['notes', 'add', '-f', '-m', 'wt-note'], { cwd: wtNotesMerge, env: gitEnv })
+    assert.throws(() => execFileSync('git', ['notes', 'merge', 'other'], { cwd: wtNotesMerge, env: gitEnv, stdio: 'pipe' }))
+    const rawNotesWorktree = execFileSync('git', ['rev-parse', '--git-path', 'NOTES_MERGE_WORKTREE'], { cwd: wtNotesMerge, encoding: 'utf8' }).trim()
+    const notesWorktreeDir = path.resolve(wtNotesMerge, rawNotesWorktree)
+    const notesDraftFile = path.join(notesWorktreeDir, notesBaseOid)
+    fs.writeFileSync(notesDraftFile, 'resolved-notes-draft\n', 'utf8')
+    assert.equal(execFileSync('git', ['status', '--porcelain=v1'], { cwd: wtNotesMerge, encoding: 'utf8' }).trim(), '')
+
     // 4. In `reftable-cp`, commit `followup.txt` + conflict on `wtReftableCp` and start a conflicting `git cherry-pick main`
     // resolved to HEAD (`git status --porcelain` is empty, while `CHERRY_PICK_HEAD` & `AUTO_MERGE` live inside reftable).
     if (hasReftable) {
@@ -637,9 +664,10 @@ test(
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-uninit' && item.reason === 'dirty'), true, reply)
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'super-init' && item.reason === 'dirty'), true, reply)
     assert.equal(parsedCleanup.skipped.some(item => item.repo === 'merge-autostash-repo' && item.reason === 'dirty'), true, reply)
+    assert.equal(parsedCleanup.skipped.some(item => item.repo === 'notes-merge-repo' && item.reason === 'dirty'), true, reply)
 
     // All dirty worktrees were skipped (`dirty`), local file in uninitialized submodule survived, submodule filter NEVER ran,
-    // and `git merge --abort` in wtAutostash restores the autostashed local edit!
+    // `git merge --abort` restores autostash, and `NOTES_MERGE_WORKTREE` draft survives for `git notes merge --commit`!
     assert.equal(fs.existsSync(wtUninit), true, `uninitialized submodule worktree retained: ${reply}`)
     assert.equal(fs.readFileSync(path.join(wtUninit, 'vendor/child/untracked-inside-gitlink.txt'), 'utf8'), 'do-not-delete\n')
     assert.equal(fs.existsSync(wtInit), true, `initialized submodule worktree retained: ${reply}`)
@@ -647,5 +675,20 @@ test(
     assert.equal(fs.existsSync(wtAutostash), true, `in-progress merge --autostash worktree retained: ${reply}`)
     execFileSync('git', ['merge', '--abort'], { cwd: wtAutostash, env: gitEnv })
     assert.equal(fs.readFileSync(path.join(wtAutostash, 'note.txt'), 'utf8'), 'autostashed-local-edit\n')
+
+    assert.equal(fs.existsSync(wtNotesMerge), true, `in-progress notes merge worktree retained: ${reply}`)
+    assert.equal(fs.readFileSync(notesDraftFile, 'utf8'), 'resolved-notes-draft\n')
+    execFileSync('git', ['notes', 'merge', '--commit'], { cwd: wtNotesMerge, env: gitEnv })
+    assert.equal(execFileSync('git', ['notes', 'show', notesBaseOid], { cwd: notesRepo, encoding: 'utf8' }).trim(), 'resolved-notes-draft')
+
+    // Once `git notes merge --commit` finishes (leaving an empty `NOTES_MERGE_WORKTREE/` dir), cleanup cleanly removes `wtNotesMerge`!
+    const beforeNotesClean = events.length
+    await agent.prompt('CLEAN_NOTES_AFTER_COMMIT')
+    if (decideError) throw decideError
+    const notesReply = replies(events.slice(beforeNotesClean)).join('')
+    assert.match(notesReply, /notes提交后清理结果：/)
+    const parsedNotesClean = JSON.parse(notesReply.slice(notesReply.indexOf('{'))) as { removed: Array<{ repo: string }> }
+    assert.equal(parsedNotesClean.removed.some(item => item.repo === 'notes-merge-repo'), true, notesReply)
+    assert.equal(fs.existsSync(wtNotesMerge), false, 'completed notes-merge worktree removed despite empty NOTES_MERGE_WORKTREE dir')
   },
 )
