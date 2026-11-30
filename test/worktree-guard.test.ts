@@ -203,6 +203,28 @@ test('checkWriteTarget allows plain files and session-owned worktrees while bloc
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true })
   }
+
+  // 11. Outside-workspace writable paths: plain `/tmp/note.txt` is deferred (`allowed: true`), while `/tmp/ext-repo/...` is denied
+  assert.deepEqual(
+    checkWriteTarget({
+      targetPath: '/tmp/scratch-note.txt',
+      workspaceRoot: '/ws',
+      ownedWorktrees: [],
+      platform: 'linux',
+      hasGitMarker: () => false,
+      isGitAdminDir: () => false,
+    }),
+    { allowed: true },
+  )
+  const extRepoDecision = checkWriteTarget({
+    targetPath: '/tmp/ext-repo/src/index.ts',
+    workspaceRoot: '/ws',
+    ownedWorktrees: [],
+    platform: 'linux',
+    hasGitMarker: dir => dir === '/tmp/ext-repo',
+    isGitAdminDir: () => false,
+  })
+  assert.equal(extRepoDecision.allowed, false)
 })
 
 test('vivaWorktreeProjection ignores fork-inherited records and keeps own session creations', () => {

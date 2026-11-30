@@ -205,7 +205,6 @@ export function checkWriteTarget({
   isGitAdminDir?: (dir: string) => boolean
 }): WriteGuardDecision {
   const p = pathFor(platform)
-  if (!isPathWithin(workspaceRoot, targetPath, platform)) return { allowed: true }
   if (isGitMetadataPath(targetPath, platform)) {
     return {
       allowed: false,
@@ -270,16 +269,21 @@ export function checkWriteTarget({
     }
   }
 
-  // Probe upward including ancestors above `workspaceRoot` (read-only) so opening a subdirectory of a Git repo
-  // never lets background tasks silently overwrite the outer repository's primary checkout.
-  const probeStart = isPathWithin(workspaceRoot, parentDir, platform) ? parentDir : workspaceRoot
-  const gitRoot = findNearestGitRoot(probeStart, undefined, { platform, hasGitMarker: cachedHasGit })
+  // Probe upward including ancestors above `workspaceRoot` (and external writable paths such as `/tmp` or full-access paths)
+  // so neither outer repositories nor external Git checkouts can be directly overwritten without isolation.
+  const gitRoot = findNearestGitRoot(parentDir, undefined, { platform, hasGitMarker: cachedHasGit })
   if (gitRoot === null) return { allowed: true }
 
   if (!isPathWithin(workspaceRoot, gitRoot, platform)) {
+    if (isPathWithin(gitRoot, workspaceRoot, platform)) {
+      return {
+        allowed: false,
+        reason: `当前工作区（${workspaceRoot}）是外层 Git 仓库（${gitRoot}）的子目录，沙盒无法在外层仓库创建隔离工作树；为防止后台任务直接修改原检出文件，请将工作区切换到仓库根目录（${gitRoot}）。`,
+      }
+    }
     return {
       allowed: false,
-      reason: `当前工作区（${workspaceRoot}）是外层 Git 仓库（${gitRoot}）的子目录，沙盒无法在外层仓库创建隔离工作树；为防止后台任务直接修改原检出文件，请将工作区切换到仓库根目录（${gitRoot}）。`,
+      reason: `目标路径位于当前工作区之外的 Git 仓库（${gitRoot}）内，禁止直接修改外部仓库检出文件（${targetPath}）。`,
     }
   }
 

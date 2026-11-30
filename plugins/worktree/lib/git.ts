@@ -484,6 +484,7 @@ export class WorktreeManager {
         return { state: 'dirty' }
       }
 
+      const trackedParentDirs = new Set<string>()
       const hasGitlink = await scanConfinedCommand(
         this.ctx,
         this.limits,
@@ -491,10 +492,28 @@ export class WorktreeManager {
         worktreePath,
         gitArgv(['--no-optional-locks', 'ls-files', '--stage', '-z']),
         signal,
-        field => !field.startsWith('160000 '),
+        (field) => {
+          if (field.startsWith('160000 ')) return false
+          const tab = field.indexOf('\t')
+          if (tab >= 0) {
+            let dir = path.posix.dirname(field.slice(tab + 1))
+            while (dir && dir !== '.' && !trackedParentDirs.has(dir)) {
+              trackedParentDirs.add(dir)
+              dir = path.posix.dirname(dir)
+            }
+          }
+          return true
+        },
         overrides,
       )
       if (hasGitlink) return { state: 'dirty' }
+
+      // Retain if any tracked subdirectory contains a nested standalone `.git` repository (which `git status` skips).
+      for (const relDir of trackedParentDirs) {
+        if ((await this.ctx.fs.lstat(path.join(worktreePath, relDir, '.git'), undefined, signal)) !== undefined) {
+          return { state: 'dirty' }
+        }
+      }
 
       // Any staged, unstaged, untracked, or gitignored file retains the directory so unversioned files are never lost.
       const dirty = await scanConfinedCommand(
@@ -561,7 +580,13 @@ export class WorktreeManager {
       if (!samePath(realBack, realDotGit)) return 'foreign'
 
       const headRaw = await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')
-      if (headRaw.trim() !== `ref: refs/heads/${record.branch}`) return 'foreign'
+      const expectedRef = `refs/heads/${record.branch}`
+      if (headRaw.trim() !== `ref: ${expectedRef}`) {
+        const rebaseHead = await fs.readFile(path.join(gitDir, 'rebase-merge', 'head-name'), 'utf8')
+          .catch(() => fs.readFile(path.join(gitDir, 'rebase-apply', 'head-name'), 'utf8'))
+          .catch(() => '')
+        if (rebaseHead.trim() !== expectedRef) return 'foreign'
+      }
 
       return 'healthy'
     } catch {
@@ -646,14 +671,14 @@ export class WorktreeManager {
     const entries = await this.listWorktrees(policy, record.repositoryRoot, signal)
     const stale = await this.findMatchingEntry(record.repositoryRoot, record.worktreePath, entries, signal)
     if (stale) {
-      if (stale.fields.some(field => field === 'locked' || field.startsWith('locked '))) {
-        return { ok: false, reason: '原工作树注册处于 locked 状态' }
+      // Preserve surviving Git registration (index, worktree refs, `git worktree repair` link) if the user moved the directory.
+      return {
+        ok: false,
+        reason: '原工作树目录不在原位，但 Git 工作树注册仍保留（若你移动了该目录，可执行 git worktree repair 修复连接）',
       }
-      await this.git(policy, record.repositoryRoot, ['worktree', 'remove', '--', record.worktreePath], signal, [0, 128]).catch(() => {})
     }
 
-    const postEntries = stale ? await this.listWorktrees(policy, record.repositoryRoot, signal) : entries
-    const branchHolder = postEntries.find(item => item.fields.includes(`branch refs/heads/${record.branch}`))
+    const branchHolder = entries.find(item => item.fields.includes(`branch refs/heads/${record.branch}`))
     if (branchHolder) {
       return { ok: false, reason: `分支 ${record.branch} 当前已在另一工作树（${branchHolder.path}）检出` }
     }
