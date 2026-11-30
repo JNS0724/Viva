@@ -6,18 +6,23 @@ import { SUBAGENT_TOOLS } from '../src/backend/dsh-profile.ts'
 import { createTaskRegistry } from '../src/backend/task-registry.ts'
 import { startHarness } from './fixtures/dsh-harness.ts'
 
-test('real DSH discovers both tools and queries main-process tasks over IPC with no permission prompt', { timeout: 60_000 }, async t => {
+test('real DSH discovers task and session-state tools and queries main-process tasks over IPC with no permission prompt', { timeout: 60_000 }, async t => {
   const h = await startHarness(t, { decideFirst: (raw: object) => {
     const request = raw as { tools?: { name: string }[], messages?: unknown[] }
-    if (!request.tools?.some(tool => tool.name === 'list_background_tasks')) return null
+    if (!request.tools?.some(tool => tool.name === 'list_background_tasks') || !request.tools?.some(tool => tool.name === 'get_session_state')) return null
     const messages = JSON.stringify(request.messages)
     if (!messages.includes('查询后台任务测试')) return null
     if (!messages.includes('"tool_result"')) return { tool: { name: 'list_background_tasks', input: {} } }
     if (!messages.includes('get_background_task')) return { tool: { name: 'get_background_task', input: { taskId: 'demo-task', includeRequest: true, includeOutput: true } } }
+    if (!messages.includes('get_session_state')) return { tool: { name: 'get_session_state', input: { sessionId: 'demo-task' } } }
     return { text: '任务查询测试完成' }
   } })
   const { dir, llm, events } = h
-  const registry = createTaskRegistry()
+  const registry = createTaskRegistry({
+    readSteps: (id) => (id === 'demo-task'
+      ? [{ seq: 1, at: 10, kind: 'tool', callId: 'c1', name: 'read', args: { file_path: 'invoices.csv' }, status: 'completed' }]
+      : []),
+  })
   registry.put({ id: 'demo-task', title: '核对发票', cwd: dir, words: '核对本月发票' })
   registry.receive({ type: 'task_update', taskId: 'demo-task', update: { sessionUpdate: 'agent_message_chunk', content: { text: '已核对三张发票' } } })
   registry.receive({ type: 'task_end', taskId: 'demo-task', stopReason: 'end_turn' })
@@ -27,10 +32,11 @@ test('real DSH discovers both tools and queries main-process tasks over IPC with
   })
   await bridge.start()
   await bridge.prompt('查询后台任务测试')
-  assert.equal(calls, 2, JSON.stringify({ events, requests: llm.requests }))
+  assert.equal(calls, 3, JSON.stringify({ events, requests: llm.requests }))
   const requests = JSON.stringify(llm.requests)
   assert.ok(requests.includes('已核对三张发票'), 'actual tool result reached the model')
   assert.ok(requests.includes('核对本月发票'))
+  assert.ok(requests.includes('invoices.csv'), 'session state steps reached the model')
   assert.equal(events.some(event => event.type === 'permission'), false)
   assert.equal(events.some(event => event.type === 'error'), false)
 })

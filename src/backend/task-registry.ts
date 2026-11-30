@@ -1,13 +1,32 @@
 import { t } from '../shared/i18n/translate.ts'
 import path from 'node:path'
 import type { ActiveTool } from '../shared/ipc-results.ts'
+import type { Step } from '../../plugins/trace/lib/steps.ts'
+import { DEFAULT_STATE_STEPS, MAX_STATE_STEPS, projectTaskSessionState, type TaskSessionState } from './task-session-state.ts'
 
 import type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
+export type { TaskSessionState } from './task-session-state.ts'
 interface Task extends TaskSnapshot { cwd: string, request: string, resultKey?: string, previewTruncated: boolean, resultFromTerminal: boolean }
 export interface TaskMetadata { id: string, runId?: string, title: string, cwd?: string, words?: string, startedAt?: number, endedAt?: number, status?: string, resultPreview?: string, resultKey?: string, resultTruncated?: boolean, resultFromTerminal?: boolean, terminalMessage?: string }
 export type TaskScope = { kind: 'main', cwd?: string } | { taskId: string }
-export type TaskQuery = { op: 'list' | 'get', taskId?: string, status?: TaskStatus, cwd?: string, limit?: number, offset?: number, includeRequest?: boolean, includeOutput?: boolean, outputOffset?: number, outputLimit?: number }
+export type TaskQuery = {
+  op: 'list' | 'get' | 'state'
+  taskId?: string
+  sessionId?: string
+  status?: TaskStatus
+  cwd?: string
+  limit?: number
+  offset?: number
+  beforeSeq?: number
+  includeRequest?: boolean
+  includeOutput?: boolean
+  outputOffset?: number
+  outputLimit?: number
+}
+export type TaskListQuery = TaskQuery & { op: 'list' }
+export type TaskGetQuery = TaskQuery & { op: 'get', taskId: string }
+export type TaskStateQuery = TaskQuery & { op: 'state', sessionId: string }
 export const DEFAULT_OUTPUT_LIMIT = 4000
 export const MAX_OUTPUT_LIMIT = 4000
 export const MAX_TERMINAL_MESSAGE_CHARS = 200_000
@@ -33,12 +52,14 @@ export interface PendingTaskQuestion {
   }>
 }
 
-/** Main-process projection: no renderer round trip and no disk read on a tool query unless full output is requested. */
-export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskSnapshot) => {}, readOutput, readQuestion }: {
+/** Main-process projection: no renderer round trip and no disk read on a tool query unless full output or session state is requested. */
+export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskSnapshot) => {}, readOutput, readQuestion, readSteps, readPermission }: {
   now?: () => number
   changed?: (snapshot: TaskSnapshot) => void
   readOutput?: (taskId: string) => TaskOutputRead
   readQuestion?: (taskId: string) => PendingTaskQuestion | null | undefined
+  readSteps?: (taskId: string) => readonly Step[]
+  readPermission?: (taskId: string) => string | null | undefined
 } = {}) {
   const tasks = new Map<string, Task>()
   const waits = new Map<string, Map<string, 'permission' | 'answer'>>()
@@ -177,9 +198,52 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     }
     waits.clear(); tools.clear(); streams.clear()
   }
-  function query(request: TaskQuery, scope: TaskScope) {
+  type TaskGetResult = {
+    observedAt: number
+    task: Omit<TaskSnapshot, 'resultPreview'> & {
+      cwd?: string
+      resultPreview: string | undefined
+      outputOffset?: number
+      outputTotalChars?: number | null
+      nextOutputOffset?: number | null
+      outputTruncated?: boolean
+      outputUnavailable?: boolean
+      pendingQuestion?: PendingTaskQuestion
+      request?: string
+    }
+  }
+  type TaskListResult = {
+    observedAt: number
+    total: number
+    nextOffset: number | null
+    tasks: Array<Omit<TaskSnapshot, 'resultPreview'> & { cwd?: string, resultPreview: undefined }>
+  }
+  function query(request: TaskGetQuery, scope: TaskScope): TaskGetResult
+  function query(request: TaskListQuery, scope: TaskScope): TaskListResult
+  function query(request: TaskStateQuery, scope: TaskScope): TaskSessionState
+  function query(request: TaskQuery, scope: TaskScope): TaskGetResult | TaskListResult | TaskSessionState
+  function query(request: TaskQuery, scope: TaskScope): TaskGetResult | TaskListResult | TaskSessionState {
     const visible = (task: Task) => 'taskId' in scope ? task.taskId === scope.taskId : true
-    const dir = request.cwd ? directory(request.cwd) : null
+    if (request.op === 'state') {
+      const task = tasks.get(request.sessionId ?? '')
+      if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
+      const resolvedDraft = task.status !== 'done'
+        ? (task.resultFromTerminal ? (terminalMessages.get(task.taskId) ?? null) : readOutput?.(task.taskId))
+        : null
+      const draft = typeof resolvedDraft === 'string'
+        ? resolvedDraft
+        : (resolvedDraft?.text ?? (task.status !== 'done' ? task.resultPreview : ''))
+      const pendingPermission = task.waitingFor === 'permission' ? (readPermission?.(task.taskId) ?? null) : null
+      return projectTaskSessionState({
+        task,
+        steps: readSteps?.(task.taskId) ?? [],
+        draft,
+        pendingPermission,
+        limit: request.limit,
+        beforeSeq: request.beforeSeq,
+        observedAt: now(),
+      })
+    }
     if (request.op === 'get') {
       const task = tasks.get(request.taskId ?? '')
       if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
@@ -218,6 +282,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
         ...(pendingQuestion ? { pendingQuestion } : {}),
         ...(request.includeRequest ? { request: task.request } : {}) } }
     }
+    const dir = request.cwd ? directory(request.cwd) : null
     const list = [...tasks.values()].filter(task => visible(task)
       && (!request.status || task.status === request.status)
       && (!dir || (Boolean(task.cwd) && directory(task.cwd) === dir)))
@@ -261,15 +326,46 @@ export type TaskRegistry = ReturnType<typeof createTaskRegistry>
 
 export function parseTaskQuery(value: unknown): TaskQuery {
   const raw = record(value)
+  if (raw.op === 'state') {
+    if (typeof raw.sessionId !== 'string' || !raw.sessionId.trim() || raw.sessionId.length > 200) {
+      throw new Error(t("main.task-registry.invalid", { key: 'sessionId' }))
+    }
+    if (raw.limit !== undefined && (!Number.isSafeInteger(raw.limit) || Number(raw.limit) < 1)) {
+      throw new Error(t("main.task-registry.invalid", { key: 'limit' }))
+    }
+    if (raw.beforeSeq !== undefined && (!Number.isSafeInteger(raw.beforeSeq) || Number(raw.beforeSeq) < 0)) {
+      throw new Error(t("main.task-registry.invalid", { key: 'beforeSeq' }))
+    }
+    return {
+      op: 'state',
+      sessionId: raw.sessionId.trim(),
+      limit: Math.min(Number(raw.limit ?? DEFAULT_STATE_STEPS), MAX_STATE_STEPS),
+      ...(raw.beforeSeq !== undefined ? { beforeSeq: Number(raw.beforeSeq) } : {}),
+    }
+  }
   if (raw.op !== 'list' && raw.op !== 'get') throw new Error(t("main.task-registry.unknown.task.query.operation"))
-  if (raw.op === 'get' && (typeof raw.taskId !== 'string' || !raw.taskId || raw.taskId.length > 200)) throw new Error(t("main.task-registry.invalid.taskid"))
+  if (raw.op === 'get') {
+    if (typeof raw.taskId !== 'string' || !raw.taskId || raw.taskId.length > 200) throw new Error(t("main.task-registry.invalid.taskid"))
+    for (const key of ['outputLimit', 'outputOffset'] as const) if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || Number(raw[key]) < (key === 'outputLimit' ? 1 : 0))) throw new Error(t("main.task-registry.invalid", { key: key }))
+    for (const key of ['includeRequest', 'includeOutput'] as const) if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error(t("main.task-registry.invalid", { key: key }))
+    return {
+      op: 'get',
+      taskId: raw.taskId,
+      includeRequest: raw.includeRequest === true,
+      includeOutput: raw.includeOutput === true,
+      ...(raw.outputOffset !== undefined ? { outputOffset: Number(raw.outputOffset) } : {}),
+      ...(raw.outputLimit !== undefined ? { outputLimit: Math.min(Number(raw.outputLimit), MAX_OUTPUT_LIMIT) } : {}),
+    }
+  }
   if (raw.status !== undefined && !statuses.has(text(raw.status))) throw new Error(t("main.task-registry.invalid.status"))
   if (raw.cwd !== undefined && (typeof raw.cwd !== 'string' || !raw.cwd.trim() || raw.cwd.length > 4096)) throw new Error(t("main.task-registry.invalid", { key: 'cwd' }))
   for (const key of ['limit', 'offset'] as const) if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || Number(raw[key]) < (key === 'limit' ? 1 : 0))) throw new Error(t("main.task-registry.invalid", { key: key }))
-  for (const key of ['outputLimit', 'outputOffset'] as const) if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || Number(raw[key]) < (key === 'outputLimit' ? 1 : 0))) throw new Error(t("main.task-registry.invalid", { key: key }))
   for (const key of ['includeRequest', 'includeOutput'] as const) if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error(t("main.task-registry.invalid", { key: key }))
-  return { op: raw.op, taskId: text(raw.taskId), status: raw.status as TaskStatus | undefined, ...(raw.cwd !== undefined ? { cwd: raw.cwd.trim() } : {}),
-    limit: Math.min(Number(raw.limit ?? 10), 30), offset: Number(raw.offset ?? 0), includeRequest: raw.includeRequest === true, includeOutput: raw.includeOutput === true,
-    ...(raw.outputOffset !== undefined ? { outputOffset: Number(raw.outputOffset) } : {}),
-    ...(raw.outputLimit !== undefined ? { outputLimit: Math.min(Number(raw.outputLimit), MAX_OUTPUT_LIMIT) } : {}) }
+  return {
+    op: 'list',
+    status: raw.status as TaskStatus | undefined,
+    ...(raw.cwd !== undefined ? { cwd: raw.cwd.trim() } : {}),
+    limit: Math.min(Number(raw.limit ?? 10), 30),
+    offset: Number(raw.offset ?? 0),
+  }
 }

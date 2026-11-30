@@ -16,7 +16,7 @@
 import { APP_OPERATIONS, parsePlan, type AppOperation } from '../../../src/shared/request-routing/protocol.ts'
 
 export const ROUTE_TOOL = 'commit_route'
-export const CONTEXT_TOOLS = Object.freeze(['search_conversations', 'read_conversation', 'memory_recall', 'memory_read', 'memory_node_search', 'list_background_tasks', 'get_background_task'] as const)
+export const CONTEXT_TOOLS = Object.freeze(['search_conversations', 'read_conversation', 'memory_recall', 'memory_read', 'memory_node_search', 'list_background_tasks', 'get_background_task', 'get_session_state'] as const)
 export const DIR_PEEK_TOOLS = Object.freeze(['glob'] as const)
 export const PEEK_TOOLS = Object.freeze(['read', 'grep', 'read_image'] as const)
 export const APP_QUERY_TOOLS = Object.freeze(['schedule_list', 'viva_mcp_list', 'viva_skill_list'] as const)

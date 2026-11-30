@@ -52,9 +52,10 @@ test('undecided requests are reminded at most twice, then left for the host to f
 
 test('the main agent\'s tools: route, context and app queries free; dir-peek once pre-route; peek gated on reply; app changes need a grant each; execution never', () => {
   assert.equal(layerOf('commit_route'), 'route')
-  for (const tool of ['memory_recall', 'memory_read', 'memory_node_search']) {
+  for (const tool of ['memory_recall', 'memory_read', 'memory_node_search', 'list_background_tasks', 'get_background_task', 'get_session_state']) {
     assert.equal(layerOf(tool), 'context')
     assert.ok(MAIN_SCOPE.includes(tool))
+    assert.equal(admit(INITIAL_TURN_GRANTS, tool, { hasPending: true }).allowed, true)
   }
   assert.equal(layerOf('glob'), 'dir-peek')
   assert.ok(MAIN_SCOPE.includes('glob'))

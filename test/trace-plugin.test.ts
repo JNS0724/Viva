@@ -70,3 +70,49 @@ test('inside dsh the plugin records each turn, and the app reads it without dsh 
   assert.equal(available, true, 'no dsh log was needed')
   assert.deepEqual(Object.values(trace.tools).map((tool) => [tool.title, tool.status]), [['commit_route', 'completed'], ['memory_recall', 'completed']])
 })
+
+test('viva-trace records live steps during an active turn before turn-stopping fires', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-live-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'trace.db')
+  const { apply } = await import('../plugins/trace/index.ts')
+
+  const handlers = new Map<string, (arg1: unknown, arg2?: unknown) => void>()
+  let cleanup: (() => void) | null = null
+  const fakeCtx = {
+    effect: (fn: () => () => void) => { cleanup = fn() },
+    on: (event: string, listener: (arg1: unknown, arg2?: unknown) => void) => { handlers.set(event, listener) },
+  }
+  apply(fakeCtx as never, { file }, {} as never)
+  t.after(() => cleanup?.())
+
+  type FakeEvent = { seq: number, time: number, type: string, data: Record<string, unknown> }
+  const history: FakeEvent[] = [
+    { seq: 0, time: 100, type: 'turn/start', data: { turn: 1 } },
+  ]
+  const session = {
+    id: 'bg-live',
+    eventAt: (seq: number) => history.find(item => item.seq === Number(seq)),
+  }
+  const emitEvent = (ev: FakeEvent) => {
+    history.push(ev)
+    handlers.get('session/event')!(session, ev)
+  }
+
+  emitEvent({ seq: 1, time: 101, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '先跑测试' }] } } })
+  emitEvent({ seq: 2, time: 102, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+
+  const reader = openTraceDb({ file })
+  t.after(() => reader.close())
+  // Even if DSH crashes right here without agent/turn-stopping, both steps are already committed in trace.db.
+  assert.deepEqual(reader.stepsOf('bg-live').map(step => [step.kind, step.seq, step.kind === 'tool' ? step.status : step.text]), [
+    ['thought', 1, '先跑测试'],
+    ['tool', 2, 'in_progress'],
+  ])
+
+  emitEvent({ seq: 3, time: 105, type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: 'ok' }] } } })
+  assert.deepEqual(reader.stepsOf('bg-live').map(step => step.kind === 'tool' ? [step.seq, step.status] : [step.seq, step.kind]), [
+    [1, 'thought'],
+    [2, 'completed'],
+  ])
+})
