@@ -239,6 +239,7 @@ export const testLevels = {
     'work-dir',
     'workdir-state',
     'workspace-files',
+    'worktree-guard',
     'trace-model-calls',
   ],
   integration: [
@@ -296,6 +297,7 @@ export const testLevels = {
     'stream-runtime',
     'tasks-routing-dsh',
     'trace-plugin',
+    'worktree-plugin',
   ],
   package: [
     'memory-package',
