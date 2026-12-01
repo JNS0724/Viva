@@ -1,6 +1,6 @@
-import type { ClientSideConnection, NewSessionResponse, ResumeSessionResponse, SessionConfigOption } from '@agentclientprotocol/sdk'
-import type { AcpOperations } from './acp-operations.ts'
+import type { DshOperations } from './dsh-operations.ts'
 import type { SteerResult } from '../shared/agent-info.ts'
+import type { HostConfigOption, HostPromptBlock } from '../shared/dsh-host-protocol.ts'
 import type { DispatchOrigin } from '../shared/request-routing/provenance.ts'
 import { emitDiagnosticFailure, withOperation } from '../diagnostics/node/context.ts'
 
@@ -12,33 +12,82 @@ export type TaskDispatchMeta = {
   hostDay?: string
 }
 
+export type TaskPromptImage = {
+  readonly id?: string
+  readonly path?: string
+  readonly data?: string
+  readonly mimeType: string
+}
+
+export interface DshTaskSessionConnection {
+  setSessionConfigOption(params: { sessionId: string, configId: string, value: string | boolean }): Promise<{ configOptions: readonly HostConfigOption[] }>
+  closeSession(params: { sessionId: string }): Promise<unknown>
+}
+
 type Choice = { id: string } & ({ type: 'select', currentValue: string } | { type: 'boolean', currentValue: boolean })
 interface Attachment { attached: boolean, unattended: boolean, resumed: boolean, config: readonly Choice[] | null }
 type Started = { ok: true, taskId: string } | { ok: false, reason: string }
 type Acquired = { ok: true, taskId: string, attachment: Attachment } | { ok: false, reason: string }
-const choices = (options: readonly SessionConfigOption[] | null | undefined): readonly Choice[] | null => options?.map(option => option.type === 'boolean'
+
+const choices = (options: readonly HostConfigOption[] | null | undefined): readonly Choice[] | null => options?.map(option => option.type === 'boolean'
   ? { id: option.id, type: 'boolean', currentValue: option.currentValue }
   : { id: option.id, type: 'select', currentValue: option.currentValue }) ?? null
 const resultOf = (result: Acquired): Started => result.ok ? { ok: true, taskId: result.taskId } : result
 
+function imageToBlock(image: TaskPromptImage): HostPromptBlock {
+  return {
+    type: 'image',
+    mimeType: image.mimeType,
+    ...(image.path ? { path: image.path } : {}),
+    ...(image.data ? { data: image.data } : {}),
+  }
+}
+
 /** Native attachment/request identities only. TaskRuntime owns admission, application runs, status and storage. */
-export function createAcpTaskSessions({ connection, acquire, foreground, canResume, prepareFresh, operations, permissions, questions, steer, emit, describeError, describeUnattendedError = describeError, goneMessage, stoppedMessage, preparePrompt = async (_id, text) => text, selectTaskModel, canSeeImages = () => true, noImagesMessage = () => 'Images are not supported' }: {
+export function createDshTaskSessions({
+  connection,
+  acquire,
+  foreground,
+  canResume,
+  prepareFresh,
+  operations,
+  permissions,
+  questions,
+  steer,
+  emit,
+  describeError,
+  describeUnattendedError = describeError,
+  goneMessage,
+  stoppedMessage,
+  preparePrompt = async (_id, text) => text,
+  selectTaskModel,
+  canSeeImages = () => true,
+  noImagesMessage = () => 'Images are not supported',
+}: {
   preparePrompt?: (id: string, text: string, meta?: TaskDispatchMeta) => Promise<string>
   selectTaskModel?: (request: { sessionId: string, prompt: string, resumed: boolean, hasImages?: boolean }) => Promise<void>
   canSeeImages?: () => boolean
   noImagesMessage?: () => string
-  connection: () => Pick<ClientSideConnection, 'setSessionConfigOption' | 'closeSession'>
-  acquire: { resume: (id: string, cwd: string) => Promise<ResumeSessionResponse>, fresh: (cwd: string) => Promise<NewSessionResponse> }
-  foreground: () => { sessionId: string | null, cwd: string, config: readonly SessionConfigOption[] | null }
-  canResume: () => boolean, prepareFresh: () => void
-  operations: Pick<AcpOperations, 'run' | 'cancelInTime' | 'count'>
+  connection: () => DshTaskSessionConnection
+  acquire: {
+    resume: (id: string, cwd: string) => Promise<{ configOptions?: readonly HostConfigOption[] }>
+    fresh: (cwd: string) => Promise<{ sessionId: string, configOptions?: readonly HostConfigOption[] }>
+  }
+  foreground: () => { sessionId: string | null, cwd: string, config: readonly HostConfigOption[] | null }
+  canResume: () => boolean
+  prepareFresh: () => void
+  operations: Pick<DshOperations, 'run' | 'cancelInTime' | 'count'>
   permissions: { pendingFor: (id: string) => readonly unknown[], waitingSessions: () => Set<string> }
   questions: { declineTask: (id: string) => void, pendingOf: (id: string) => readonly unknown[] }
   steer: (id: string, text: string, meta?: TaskDispatchMeta) => Promise<SteerResult>
   emit: (event: { type: string, [field: string]: unknown }) => void
-  describeError: (error: unknown) => string, describeUnattendedError?: (error: unknown) => string, goneMessage: () => string, stoppedMessage: () => string
+  describeError: (error: unknown) => string
+  describeUnattendedError?: (error: unknown) => string
+  goneMessage: () => string
+  stoppedMessage: () => string
 }) {
-  const sessions = new Map<string, Attachment>(), retiring = new Map<string, Promise<void>>()
+  const sessions = new Map<string, Attachment>()
+  const retiring = new Map<string, Promise<void>>()
   const preparingPrompts = new Map<string, { attachment: Attachment, cancelled: boolean, cancel: () => void }>()
   let acquiring = 0
   let disposed = false
@@ -59,14 +108,17 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
     void close.finally(() => { if (retiring.get(id) === close) retiring.delete(id) }).catch(() => {})
     return close
   }
+
   /** A stale request may release an unowned id, never an id now claimed by another request. */
   async function release(id: string, attachment: Attachment) {
     if (sessions.get(id) === attachment) sessions.delete(id)
     if (!sessions.has(id)) await closeNative(id)
   }
+
   async function resume({ taskId, cwd = foreground().cwd }: { taskId: string, cwd?: string }): Promise<Acquired> {
     if (disposed || !canResume()) return { ok: false, reason: 'unavailable' }
-    const previous = sessions.get(taskId), source = choices(foreground().config)
+    const previous = sessions.get(taskId)
+    const source = choices(foreground().config)
     const attachment: Attachment = { attached: previous?.attached ?? false, unattended: previous?.unattended ?? false, resumed: true, config: previous?.config ?? null }
     sessions.set(taskId, attachment)
     acquiring += 1
@@ -89,22 +141,26 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
       acquiring -= 1
     }
   }
+
   async function matchConfig(id: string, attachment: Attachment, source: readonly Choice[] | null): Promise<boolean> {
     for (const option of source ?? []) {
       if (!current(id, attachment)) return false
       if (attachment.config?.find(item => item.id === option.id)?.currentValue === option.currentValue) continue
-      const request = option.type === 'boolean'
-        ? { sessionId: id, configId: option.id, type: 'boolean' as const, value: option.currentValue }
-        : { sessionId: id, configId: option.id, value: option.currentValue }
-      const response = await connection().setSessionConfigOption(request)
+      const response = await connection().setSessionConfigOption({
+        sessionId: id,
+        configId: option.id,
+        value: option.currentValue,
+      })
       if (!current(id, attachment)) return false
       attachment.config = choices(response.configOptions) ?? attachment.config
     }
     return current(id, attachment)
   }
+
   /** A task's session, fresh (the agent hands it a brief), working where the conversation does unless told `cwd`. */
   async function start({ cwd }: { cwd?: string } = {}): Promise<Acquired> {
-    const origin = foreground(), source = choices(origin.config)
+    const origin = foreground()
+    const source = choices(origin.config)
     if (disposed || !origin.sessionId) return { ok: false, reason: 'missing' }
     let acquired: { id: string, attachment: Attachment } | null = null
     acquiring += 1
@@ -125,6 +181,7 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
       acquiring -= 1
     }
   }
+
   async function cancelTask(id: string) {
     const attachment = sessions.get(id)
     if (!attachment?.attached) return
@@ -137,18 +194,20 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
     }
     await operations.cancelInTime(id, () => { if (current(id, attachment)) emit({ type: 'task_end', taskId: id, stopReason: 'cancelled', message: stoppedMessage() }) })
   }
+
   async function closeTask(id: string) {
     const attachment = sessions.get(id)
     if (!attachment) return
     preparingPrompts.get(id)?.cancel()
-    sessions.delete(id) // Revoke pending resume/config/mark immediately, before any await.
+    sessions.delete(id)
     if (!attachment.attached) return
     await closeNative(id, async () => {
       await operations.cancelInTime(id, () => {})
       questions.declineTask(id)
     })
   }
-  /** A session nobody watches (a schedule's run): what it would ask the user is refused (acp-bridge.ts), not waited for. */
+
+  /** A session nobody watches (a schedule's run): what it would ask the user is refused (dsh-bridge.ts), not waited for. */
   async function startUnattendedTask({ cwd }: { cwd: string }): Promise<Started> {
     const started = await start({ cwd })
     if (!started.ok) return started
@@ -158,7 +217,7 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
     return { ok: true, taskId }
   }
 
-  async function promptTask(taskId: string, text: string, meta?: TaskDispatchMeta, images: ReadonlyArray<{ data: string, mimeType: string }> = []) {
+  async function promptTask(taskId: string, text: string, meta?: TaskDispatchMeta, images: readonly TaskPromptImage[] = []) {
     if (disposed) return
     const attachment = sessions.get(taskId)
     if (!attachment?.attached) { emit({ type: 'task_end', taskId, stopReason: 'error', message: goneMessage() }); return }
@@ -195,11 +254,13 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
     }
     if (prep.cancelled || !current(taskId, attachment)) return
     attachment.resumed = true
-    const prompt = images.length
-      ? [...images.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })), ...(text ? [{ type: 'text' as const, text }] : [])]
+    const prompt: readonly HostPromptBlock[] = images.length
+      ? [...images.map(imageToBlock), ...(text ? [{ type: 'text' as const, text }] : [])]
       : [{ type: 'text' as const, text }]
     await operations.run({
-      sessionId: taskId, prompt,
+      sessionId: taskId,
+      prompt,
+      role: attachment.unattended ? 'unattended' : 'task',
       onEnd: response => { if (current(taskId, attachment)) emit({ type: 'task_end', taskId, stopReason: response.stopReason }) },
       onError: error => {
         if (!disposed) emitDiagnosticFailure(errorDomain, error, { stage: 'sending', identities: { sessionId: taskId } })
@@ -207,8 +268,13 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
       },
     })
   }
+
   return {
-    has, startUnattendedTask, promptTask, cancelTask, closeTask,
+    has,
+    startUnattendedTask,
+    promptTask,
+    cancelTask,
+    closeTask,
     resumeTask: async (request: Parameters<typeof resume>[0]): Promise<Started> => resultOf(await resume(request)),
     startTask: async (): Promise<Started> => resultOf(await start()),
     taskOf: (id: string) => has(id) ? id : null,
@@ -243,4 +309,5 @@ export function createAcpTaskSessions({ connection, acquire, foreground, canResu
     },
   }
 }
-export type AcpTaskSessions = ReturnType<typeof createAcpTaskSessions>
+
+export type DshTaskSessions = ReturnType<typeof createDshTaskSessions>

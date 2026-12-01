@@ -1,34 +1,31 @@
 /**
- * Test double for `dsh --profile <name>`: a real ACP agent over stdio that plays fixed scripts,
- * so integration tests and the smoke run exercise the same bridge code as a real session.
- * Started as `node fake-dsh.ts --profile viva`. FAKE_DSH_DELAY_MS sets the pace (default 450 ms per step).
- * Like dsh, it connects to the stdio MCP servers a session declares and refuses the session when one fails.
- * It has no plugins, but answers the app's channels as they would: words sent mid-turn (viva-steer), the main
- * session's role (viva-routing, which it binds without routing anything) and the stream contract, the only way the
- * app shows what a turn says (viva-routing's assistant stream). Memory, steering and routing themselves are tested
- * with the real dsh and a fake model (test/fixtures/fake-llm.ts).
+ * Test double for `dsh --profile <name>`: speaks Viva's single-channel `dsh-host-protocol` over the authenticated
+ * `node:net` IPC socket (`connectLocalIpcClient`) and plays deterministic scripts, so integration tests and Playwright
+ * desktop smoke exercise the exact production `createDshBridge` code path without live LLM calls.
  */
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { Readable, Writable } from 'node:stream'
-import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk'
-import type { Agent, McpServer, PermissionOption, SessionConfigOption, SessionUpdate, ToolCall, ToolCallStatus, ToolKind } from '@agentclientprotocol/sdk'
-import type { CommittedOutput } from '../../src/backend/assistant-stream.ts'
-import { objectOf } from '../../src/shared/unknown-value.ts'
-import { Client } from '@modelcontextprotocol/client'
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { startFakeMemoryOwner } from './fake-memory-owner.ts'
+import {
+  HOST_RPC_INVALID_PARAMS,
+  HostRpcError,
+  type BackendToHostRequests,
+  type HostConfigOption,
+  type HostPermissionOption,
+  type HostSessionUpdate,
+  type HostToBackendRequests,
+} from '../../src/shared/dsh-host-protocol.ts'
+import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
+import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { withoutHeaders } from '../../src/shared/request-routing/header.ts'
-
-const memoryOwner = await startFakeMemoryOwner()
+import { startFakeMemoryOwner } from './fake-memory-owner.ts'
 
 const STEP_MS = Number(process.env.FAKE_DSH_DELAY_MS ?? 450)
 const ROUTE_DELAY_MS = Number(process.env.FAKE_DSH_ROUTE_DELAY_MS ?? 0)
 const PIECE_CHARS = 3
 const PIECE_RATIO = 1 / 12
 const LONG_TASK = /长任务/
-/** Asked for 格式演示, the answer is Markdown of every kind the window renders, plus what it must not run. */
 const MARKDOWN_DEMO = /格式演示/
+
 export const MARKDOWN_ANSWER = [
   '## 本周进展',
   '',
@@ -55,6 +52,7 @@ export const MARKDOWN_ANSWER = [
   '',
   '这些不该生效：<script>window.hacked = true</script> [点我](javascript:window.hacked=true) ![远程图](https://example.com/x.png)',
 ].join('\n')
+
 const LONG_STEPS = 16
 const LONG_STEP_RATIO = 1 / 3
 const LONG_PIECE_CHARS = 12
@@ -65,8 +63,7 @@ const MODELS = [
   { value: '["fake","fake-pro"]', name: 'Fake Pro' },
 ]
 const EFFORTS = ['off', 'low', 'high', 'max']
-/** As real dsh offers them (dsh-acp): English names, which the window shows in Chinese. */
-const PERMISSION_OPTIONS: PermissionOption[] = [
+const PERMISSION_OPTIONS: readonly HostPermissionOption[] = [
   { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
   { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
 ]
@@ -87,18 +84,39 @@ const pieces = (text: string, size: number) => {
   return Array.from({ length: Math.ceil(chars.length / size) }, (_, i) => chars.slice(i * size, (i + 1) * size).join(''))
 }
 
-function configOptions({ model, effort }: Pick<FakeSession, 'model' | 'effort'>): SessionConfigOption[] {
+type FakeSession = {
+  cwd: string
+  model: string
+  effort: string
+  turn: AbortController | null
+}
+
+function configOptions({ model, effort }: Pick<FakeSession, 'model' | 'effort'>): HostConfigOption[] {
   return [
-    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ group: 'fake', name: 'Fake', options: MODELS }] },
     {
-      id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select', currentValue: effort,
-      options: EFFORTS.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) })),
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{ group: 'fake', name: 'Fake', options: MODELS }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: EFFORTS.map(value => ({ value, name: value[0]!.toUpperCase() + value.slice(1) })),
     },
   ]
 }
 
 function longAnswer() {
-  const days = Array.from({ length: LONG_STEPS }, (_, i) => `${String(i + 1).padStart(2, '0')}. 第 ${i + 1} 份笔记：记录了当天的进展、遇到的阻塞和第二天的计划，其中有两条待办还没有关闭，需要在周会上确认负责人和截止时间。`)
+  const days = Array.from(
+    { length: LONG_STEPS },
+    (_, i) => `${String(i + 1).padStart(2, '0')}. 第 ${i + 1} 份笔记：记录了当天的进展、遇到的阻塞和第二天的计划，其中有两条待办还没有关闭，需要在周会上确认负责人和截止时间。`,
+  )
   return [
     `长任务演示完成：一共读取了 ${LONG_STEPS} 份笔记。下面是逐份摘要，内容足够长，用来检查长回复时的滚动行为。`,
     '',
@@ -108,259 +126,256 @@ function longAnswer() {
   ].join('\n')
 }
 
-/** Connects to each declared stdio MCP server; any failure rejects the whole session, as in dsh. */
-async function connectMcp(servers: McpServer[] = []) {
-  const clients = new Map<string, Client>()
-  for (const [index, server] of servers.entries()) {
-    if ('type' in server) {
-      if (server.type === 'http') continue
-      throw new Error(`Invalid params: mcpServers[${index}] must use the scripted stdio transport`)
-    }
-    if (!path.isAbsolute(server.command)) throw new Error(`Invalid params: mcpServers[${index}].command must be an absolute path`)
-    const client = new Client({ name: 'fake-dsh', version: '0.0.0' })
-    const env = Object.fromEntries((server.env ?? []).map(({ name, value }) => [name, value]))
-    try {
-      await client.connect(new StdioClientTransport({ command: server.command, args: server.args ?? [], env, stderr: 'ignore' }))
-      await client.listTools()
-    } catch {
-      await Promise.all([...clients.values()].map((c) => c.close()))
-      throw new Error(`mcp-client(${server.name}): initial connection or tool synchronization failed`)
-    }
-    clients.set(server.name, client)
+async function runFakeHost() {
+  const memoryOwner = await startFakeMemoryOwner()
+  const bootstrap = await awaitHostBootstrap(process)
+  if (!bootstrap) {
+    process.exit(0)
   }
-  return clients
-}
 
-type FakeSession = { cwd: string, model: string, effort: string, turn: AbortController | null, mcp: Map<string, Client> }
-const closeMcp = (session: FakeSession | undefined) => Promise.all([...(session?.mcp?.values() ?? [])].map((client) => client.close().catch(() => {})))
+  let shuttingDown = false
+  const shutdown = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    process.exit(0)
+  }
 
-function createAgent(conn: AgentSideConnection): Agent {
+  const peer: RpcPeer = await connectLocalIpcClient({
+    endpoint: bootstrap.endpoint,
+    token: bootstrap.token,
+    peerOptions: { onClose: shutdown },
+  })
+  process.on('disconnect', shutdown)
+  process.channel?.unref?.()
+
   const sessions = new Map<string, FakeSession>()
-  answerSteering(sessions)
-  const shown = answerStream()
+  let opSeq = 0
 
-  const openSession = (sessionId: string, cwd: string, mcp: Map<string, Client>) => {
-    const session: FakeSession = { cwd, model: MODELS[0].value, effort: 'high', turn: null, mcp }
+  const openSession = (sessionId: string, cwd: string) => {
+    const session: FakeSession = { cwd, model: MODELS[0]!.value, effort: 'high', turn: null }
     sessions.set(sessionId, session)
     return session
   }
 
-  /** Helpers bound to one turn: every await honours cancellation. */
-  function turnTools(sessionId: string, signal: AbortSignal) {
-    const send = (update: SessionUpdate) => conn.sessionUpdate({ sessionId, update })
-    const step = async (update: SessionUpdate, ratio = 1) => {
-      await sleep(STEP_MS * ratio, signal)
-      if (update.sessionUpdate === 'tool_call') shown.tool(sessionId)
-      await send(update)
-    }
-    const stream = async (kind: 'agent_message_chunk' | 'agent_thought_chunk', text: string, size = PIECE_CHARS, ratio = PIECE_RATIO) => {
-      await sleep(STEP_MS, signal)
-      const attempt = await shown.start(sessionId, kind === 'agent_message_chunk' ? 'text' : 'reasoning')
-      const live = attempt.signal ? AbortSignal.any([signal, attempt.signal]) : signal
-      try {
-        for (const piece of pieces(text, size)) {
-          if (live.aborted) throw cancelled
-          attempt.delta(piece)
-          await send({ sessionUpdate: kind, content: { type: 'text', text: piece } })
-          await sleep(STEP_MS * ratio, live)
-        }
-        await attempt.settle(text)
-      } finally { await attempt.abandon() }
-    }
-    const tool = (toolCallId: string, title: string, kind: ToolKind, extra: Partial<ToolCall> = {}): SessionUpdate => ({ sessionUpdate: 'tool_call', toolCallId, title, kind, status: 'in_progress', ...extra })
-    const status = (toolCallId: string, value: ToolCallStatus): SessionUpdate => ({ sessionUpdate: 'tool_call_update', toolCallId, status: value })
-    return { step, stream, tool, status }
-  }
-
-  async function defaultScript(sessionId: string, session: FakeSession, text: string, signal: AbortSignal) {
-    const { step, stream, tool, status } = turnTools(sessionId, signal)
-    const id = (name: string) => `${name}-${randomUUID()}`
-    const [read, fetch, write] = [id('read'), id('fetch'), id('edit')]
-    const model = MODELS.find((m) => m.value === session.model)!.name
-    await stream('agent_thought_chunk', '先确认你要的结果，再看看工作区里有什么可以用的材料。')
-    await step(tool(read, '读取工作区文件列表', 'read', { locations: [{ path: session.cwd }] }))
-    await step(status(read, 'completed'))
-    await step(tool(fetch, '查找相关资料', 'fetch', { rawInput: { url: `https://example.com/search?q=${encodeURIComponent(text.slice(0, 40))}` } }))
-    await step(status(fetch, 'completed'))
-    await stream('agent_message_chunk', `收到：「${text}」。这是测试用的假 dsh 的固定回复（模型 ${model}，推理强度 ${session.effort}）。思考和工具调用会出现在右侧「过程」里。`)
-    // Like real dsh: the tool call carries the tool's name and arguments, the request only its id.
-    const summary = path.join(session.cwd, 'summary.md')
-    await step(tool(write, 'write', 'other', { status: 'pending', rawInput: { path: summary, content: '# 摘要' }, locations: [{ path: summary }] }))
-    const decision = await conn.requestPermission({
-      sessionId,
-      toolCall: { toolCallId: write },
-      options: PERMISSION_OPTIONS,
-    })
-    if (signal.aborted) throw cancelled
-    const allowed = decision.outcome.outcome === 'selected' && decision.outcome.optionId === 'allow-once'
-    await step(status(write, allowed ? 'completed' : 'failed'))
-    await stream('agent_message_chunk', allowed ? '已写入 summary.md（假 dsh，没有真正写入磁盘）。' : '好的，没有写入。')
-  }
-
-  async function longScript(sessionId: string, session: FakeSession, signal: AbortSignal) {
-    const { step, stream, tool, status } = turnTools(sessionId, signal)
-    await stream('agent_thought_chunk', '这是一个长任务：逐份读取笔记，最后汇总。')
-    for (let day = 1; day <= LONG_STEPS; day += 1) {
-      const name = `day-${String(day).padStart(2, '0')}.md`
-      const toolId = `read-${day}-${randomUUID()}`
-      await step(tool(toolId, `读取 notes/${name}`, 'read', { locations: [{ path: path.join(session.cwd, 'notes', name) }] }), LONG_STEP_RATIO)
-      await step(status(toolId, 'completed'), LONG_STEP_RATIO)
-    }
-    await stream('agent_message_chunk', longAnswer(), LONG_PIECE_CHARS, LONG_PIECE_RATIO)
-  }
-
-  const sessionOrThrow = (sessionId: string) => {
+  const sessionOrThrow = (sessionId: string): FakeSession => {
     const session = sessions.get(sessionId)
-    if (!session) throw new Error(`unknown session: ${sessionId}`)
+    if (!session) throw new HostRpcError(HOST_RPC_INVALID_PARAMS, `unknown session: ${sessionId}`)
     return session
   }
 
-  return {
-    async initialize(params) {
-      return {
-        protocolVersion: params.protocolVersion,
-        agentCapabilities: { sessionCapabilities: { resume: {}, close: {} }, promptCapabilities: { image: true } },
-        authMethods: [],
-      }
-    },
-    async authenticate() {
-      return {}
-    },
-    async newSession(params) {
-      const sessionId = `${SESSION_PREFIX}${randomUUID()}`
-      const mcp = await connectMcp(params.mcpServers)
-      return { sessionId, configOptions: configOptions(openSession(sessionId, params.cwd, mcp)) }
-    },
-    /** Sessions of earlier fake processes can be resumed too, like dsh sessions across launches. */
-    async resumeSession(params) {
-      if (!params.sessionId.startsWith(SESSION_PREFIX)) throw new Error(`session is not resumable: ${params.sessionId}`)
-      const mcp = await connectMcp(params.mcpServers)
-      const existing = sessions.get(params.sessionId)
-      await closeMcp(existing)
-      const session = existing ? { ...existing, mcp } : openSession(params.sessionId, params.cwd, mcp)
-      sessions.set(params.sessionId, session)
-      return { configOptions: configOptions(session) }
-    },
-    async closeSession(params) {
-      const session = sessions.get(params.sessionId)
-      session?.turn?.abort()
-      await closeMcp(session)
-      sessions.delete(params.sessionId)
-      return {}
-    },
-    async setSessionConfigOption(params) {
-      const session = sessionOrThrow(params.sessionId)
-      const field = params.configId === 'model' ? 'model' : params.configId === 'reasoning_effort' ? 'effort' : null
-      if (!field) throw new Error(`unknown session config option: ${params.configId}`)
-      const allowed = params.configId === 'model' ? MODELS.map((m) => m.value) : EFFORTS
-      if (typeof params.value !== 'string' || !allowed.includes(params.value)) throw new Error(`unknown ${params.configId} option: ${params.value}`)
-      session[field] = params.value
-      return { configOptions: configOptions(session) }
-    },
-    async prompt(params) {
-      const session = sessionOrThrow(params.sessionId)
-      const controller = new AbortController()
-      session.turn = controller
-      const wireText = params.prompt.map((block) => block.type === 'text' ? block.text : '').join('\n')
-      const intake = wireText ? await memoryOwner?.receive(params.sessionId, wireText).catch(() => undefined) : undefined
-      const text = withoutHeaders(wireText)
-      let completed = false
-      // Pictures come as image blocks, base64; the answer says what came, so the smoke run can see they got here.
-      const images = params.prompt.filter(block => block.type === 'image').filter(block => block.data && block.mimeType)
+  function turnTools(sessionId: string, operationId: string, signal: AbortSignal) {
+    let attemptCount = 0
+    let finalReply = false
+    const send = (update: HostSessionUpdate) => peer.notify('session.update', { sessionId, update })
+    const step = async (update: HostSessionUpdate, ratio = 1) => {
+      await sleep(STEP_MS * ratio, signal)
+      if (update.sessionUpdate === 'tool_call') finalReply = false
+      send(update)
+    }
+    const stream = async (blockType: 'text' | 'reasoning', text: string, size = PIECE_CHARS, ratio = PIECE_RATIO) => {
+      await sleep(STEP_MS, signal)
+      const key = `${operationId}:${++attemptCount}`
+      send({ sessionUpdate: 'viva_stream', key, kind: 'start' })
+      let settled = false
       try {
-        if (images.length) await turnTools(params.sessionId, controller.signal).stream('agent_message_chunk', `看到了 ${images.length} 张图片（${images.map((i) => i.mimeType).join('、')}）`, PIECE_CHARS, PIECE_RATIO)
-        else if (LONG_TASK.test(text)) await longScript(params.sessionId, session, controller.signal)
-        else if (MARKDOWN_DEMO.test(text)) await turnTools(params.sessionId, controller.signal).stream('agent_message_chunk', MARKDOWN_ANSWER, LONG_PIECE_CHARS, LONG_PIECE_RATIO)
-        else await defaultScript(params.sessionId, session, text, controller.signal)
-        completed = true
-        return { stopReason: 'end_turn' }
-      } catch (err) {
-        if (err === cancelled) return { stopReason: 'cancelled' }
-        throw err
+        for (const piece of pieces(text, size)) {
+          if (signal.aborted) throw cancelled
+          send({ sessionUpdate: 'viva_stream', key, kind: 'delta', index: 0, blockType, text: piece })
+          await sleep(STEP_MS * ratio, signal)
+        }
+        send({ sessionUpdate: 'viva_stream', key, kind: 'settle', blocks: [{ type: blockType, text }] })
+        settled = true
+        finalReply = blockType === 'text' && Boolean(text.trim())
       } finally {
-        if (intake) await memoryOwner?.complete(params.sessionId, intake.turn, intake.sourceIds, completed)
-        session.turn = null
+        if (!settled) send({ sessionUpdate: 'viva_stream', key, kind: 'settle', blocks: [] })
       }
-    },
-    async cancel(params) {
-      sessions.get(params.sessionId)?.turn?.abort()
-    },
+    }
+    const tool = (
+      toolCallId: string,
+      title: string,
+      kind: string,
+      extra: { status?: 'pending' | 'in_progress' | 'completed' | 'failed', rawInput?: unknown, locations?: ReadonlyArray<{ path: string }> } = {},
+    ): HostSessionUpdate => ({
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      title,
+      kind,
+      status: extra.status ?? 'in_progress',
+      ...(extra.rawInput !== undefined ? { rawInput: extra.rawInput } : {}),
+      ...(extra.locations !== undefined ? { locations: extra.locations } : {}),
+    })
+    const status = (toolCallId: string, value: 'completed' | 'failed'): HostSessionUpdate => ({
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      status: value,
+    })
+    return { step, stream, tool, status, isFinalReply: () => finalReply }
   }
-}
 
-/**
- * Stands in for the viva-steer plugin (plugins/steer): words sent while a turn runs are taken, else the turn
- * is idle. The script does not change for them; the real plugin is tested with the real dsh.
- */
-function answerSteering(sessions: ReadonlyMap<string, FakeSession>) {
-  if (typeof process.send !== 'function') return
-  process.channel?.unref?.()
-  process.on('message', raw => {
-    const message = objectOf(raw)
-    if (message?.type !== 'steer' || typeof message.sessionId !== 'string') return
-    const running = Boolean(sessions.get(message.sessionId)?.turn)
-    process.send?.({ type: 'steer_result', id: message.id, ok: running, ...(running ? {} : { reason: 'idle' }) })
+  async function defaultScript(sessionId: string, operationId: string, session: FakeSession, text: string, signal: AbortSignal): Promise<boolean> {
+    const tools = turnTools(sessionId, operationId, signal)
+    const id = (name: string) => `${name}-${randomUUID()}`
+    const [read, fetch, write] = [id('read'), id('fetch'), id('edit')]
+    const model = MODELS.find(m => m.value === session.model)!.name
+    await tools.stream('reasoning', '先确认你要的结果，再看看工作区里有什么可以用的材料。')
+    await tools.step(tools.tool(read, '读取工作区文件列表', 'read', { locations: [{ path: session.cwd }] }))
+    await tools.step(tools.status(read, 'completed'))
+    await tools.step(tools.tool(fetch, '查找相关资料', 'fetch', { rawInput: { url: `https://example.com/search?q=${encodeURIComponent(text.slice(0, 40))}` } }))
+    await tools.step(tools.status(fetch, 'completed'))
+    await tools.stream('text', `收到：「${text}」。这是测试用的假 dsh 的固定回复（模型 ${model}，推理强度 ${session.effort}）。思考和工具调用会出现在右侧「过程」里。`)
+    const summary = path.join(session.cwd, 'summary.md')
+    await tools.step(tools.tool(write, 'write', 'other', { status: 'pending', rawInput: { path: summary, content: '# 摘要' }, locations: [{ path: summary }] }))
+    const decision = await peer.request<HostToBackendRequests['permission.request']['result']>(
+      'permission.request',
+      {
+        sessionId,
+        toolCall: { toolCallId: write },
+        options: PERMISSION_OPTIONS,
+      },
+      { signal },
+    ).catch(err => {
+      if (signal.aborted) throw cancelled
+      throw err
+    })
+    if (signal.aborted) throw cancelled
+    const allowed = decision.outcome.outcome === 'selected' && decision.outcome.optionId === 'allow-once'
+    await tools.step(tools.status(write, allowed ? 'completed' : 'failed'))
+    await tools.stream('text', allowed ? '已写入 summary.md（假 dsh，没有真正写入磁盘）。' : '好的，没有写入。')
+    return tools.isFinalReply()
+  }
+
+  async function longScript(sessionId: string, operationId: string, session: FakeSession, signal: AbortSignal): Promise<boolean> {
+    const tools = turnTools(sessionId, operationId, signal)
+    await tools.stream('reasoning', '这是一个长任务：逐份读取笔记，最后汇总。')
+    for (let day = 1; day <= LONG_STEPS; day += 1) {
+      const name = `day-${String(day).padStart(2, '0')}.md`
+      const toolId = `read-${day}-${randomUUID()}`
+      await tools.step(tools.tool(toolId, `读取 notes/${name}`, 'read', { locations: [{ path: path.join(session.cwd, 'notes', name) }] }), LONG_STEP_RATIO)
+      await tools.step(tools.status(toolId, 'completed'), LONG_STEP_RATIO)
+    }
+    await tools.stream('text', longAnswer(), LONG_PIECE_CHARS, LONG_PIECE_RATIO)
+    return tools.isFinalReply()
+  }
+
+  peer.onRequest('host.initialize', async () => ({
+    imagePromptEnabled: true,
+    canResume: true,
+  }))
+
+  peer.onRequest('session.create', async raw => {
+    const params = raw as BackendToHostRequests['session.create']['params']
+    const sessionId = `${SESSION_PREFIX}${randomUUID()}`
+    return { sessionId, configOptions: configOptions(openSession(sessionId, params.cwd)) }
+  })
+
+  peer.onRequest('session.resume', async raw => {
+    const params = raw as BackendToHostRequests['session.resume']['params']
+    if (!params.sessionId.startsWith(SESSION_PREFIX)) {
+      throw new HostRpcError(HOST_RPC_INVALID_PARAMS, `session is not resumable: ${params.sessionId}`)
+    }
+    const existing = sessions.get(params.sessionId)
+    const session = existing ?? openSession(params.sessionId, params.cwd)
+    sessions.set(params.sessionId, session)
+    return { configOptions: configOptions(session) }
+  })
+
+  peer.onRequest('session.close', async raw => {
+    const params = raw as BackendToHostRequests['session.close']['params']
+    const session = sessions.get(params.sessionId)
+    session?.turn?.abort()
+    sessions.delete(params.sessionId)
+    return {}
+  })
+
+  peer.onRequest('session.setConfig', async raw => {
+    const params = raw as BackendToHostRequests['session.setConfig']['params']
+    const session = sessionOrThrow(params.sessionId)
+    const field = params.configId === 'model' ? 'model' : params.configId === 'reasoning_effort' ? 'effort' : null
+    if (!field) throw new HostRpcError(HOST_RPC_INVALID_PARAMS, `unknown session config option: ${params.configId}`)
+    const allowed = params.configId === 'model' ? MODELS.map(m => m.value) : EFFORTS
+    if (typeof params.value !== 'string' || !allowed.includes(params.value)) {
+      throw new HostRpcError(HOST_RPC_INVALID_PARAMS, `unknown ${params.configId} option: ${String(params.value)}`)
+    }
+    session[field] = params.value
+    return { configOptions: configOptions(session) }
+  })
+
+  peer.onRequest('session.prompt', async raw => {
+    const params = raw as BackendToHostRequests['session.prompt']['params']
+    const session = sessionOrThrow(params.sessionId)
+    const controller = new AbortController()
+    session.turn = controller
+    const operationId = `fake-op-${++opSeq}`
+    const wireText = params.blocks.map(block => block.type === 'text' ? block.text : '').join('\n')
+    const intake = wireText ? await memoryOwner?.receive(params.sessionId, wireText).catch(() => undefined) : undefined
+    const text = withoutHeaders(wireText)
+    let completed = false
+    const images = params.blocks.filter(
+      (block): block is Extract<typeof params.blocks[number], { type: 'image' }> =>
+        block.type === 'image' && Boolean((block.path || block.data) && block.mimeType),
+    )
+    try {
+      peer.notify('session.running', { sessionId: params.sessionId })
+      let finalReply = false
+      if (images.length) {
+        const tools = turnTools(params.sessionId, operationId, controller.signal)
+        await tools.stream('text', `看到了 ${images.length} 张图片（${images.map(i => i.mimeType).join('、')}）`, PIECE_CHARS, PIECE_RATIO)
+        finalReply = tools.isFinalReply()
+      } else if (LONG_TASK.test(text)) {
+        finalReply = await longScript(params.sessionId, operationId, session, controller.signal)
+      } else if (MARKDOWN_DEMO.test(text)) {
+        const tools = turnTools(params.sessionId, operationId, controller.signal)
+        await tools.stream('text', MARKDOWN_ANSWER, LONG_PIECE_CHARS, LONG_PIECE_RATIO)
+        finalReply = tools.isFinalReply()
+      } else {
+        finalReply = await defaultScript(params.sessionId, operationId, session, text, controller.signal)
+      }
+      completed = true
+      return { stopReason: 'end_turn' as const, finalReply }
+    } catch (err) {
+      if (err === cancelled) return { stopReason: 'cancelled' as const, finalReply: false }
+      throw err
+    } finally {
+      if (intake) await memoryOwner?.complete(params.sessionId, intake.turn, intake.sourceIds, completed)
+      session.turn = null
+    }
+  })
+
+  peer.onRequest('session.cancel', async raw => {
+    const params = raw as BackendToHostRequests['session.cancel']['params']
+    sessions.get(params.sessionId)?.turn?.abort()
+    return {}
+  })
+
+  peer.onRequest('session.steer', async raw => {
+    const params = raw as BackendToHostRequests['session.steer']['params']
+    const running = Boolean(sessions.get(params.sessionId)?.turn)
+    return running ? { ok: true as const } : { ok: false as const, reason: 'idle' as const }
+  })
+
+  peer.onRequest('session.fork', async raw => {
+    const params = raw as BackendToHostRequests['session.fork']['params']
+    const source = sessions.get(params.sessionId)
+    if (!source) return { ok: false as const, reason: 'missing' as const }
+    const childId = `${SESSION_PREFIX}${randomUUID()}`
+    openSession(childId, params.cwd ?? source.cwd)
+    return { ok: true as const, sessionId: childId }
+  })
+
+  peer.onRequest('report.status', async () => ({ status: 'none' as const }))
+  peer.onRequest('routing.bind', async () => ({}))
+  peer.onRequest('routing.foreground', async () => ({}))
+  peer.onRequest('routing.routeTask', async raw => {
+    const params = raw as BackendToHostRequests['routing.routeTask']['params']
+    if (ROUTE_DELAY_MS > 0) await new Promise(resolve => setTimeout(resolve, ROUTE_DELAY_MS))
+    return {
+      ok: true,
+      provider: params.preferredProvider || 'fake',
+      model: 'fake-pro',
+    }
   })
 }
 
-/**
- * Stands in for the stream contract (plugins/routing/lib/assistant-stream.ts): each piece of text a script streams is
- * an attempt of its own, opened, filled and settled on the channel; a flush returns what was settled.
- */
-function answerStream() {
-  const bindings = new Map<string, { operation: string, messages: CommittedOutput[], finalReply: boolean }>()
-  const send = (message: object) => { if (process.connected) process.send?.(message) }
-  if (typeof process.send === 'function') {
-    process.on('message', raw => {
-      const message = objectOf(raw)
-      if (message?.version !== 1) return
-      if (message.type === 'routing_bind') send({ type: 'routing_bound', version: 1, id: message.id })
-      if (message.type === 'routing_task_route') {
-        const reply = () => send({
-          type: 'routing_task_routed',
-          version: 1,
-          id: message.id,
-          ok: true,
-          provider: typeof message.preferredProvider === 'string' && message.preferredProvider ? message.preferredProvider : 'fake',
-          model: 'fake-pro',
-        })
-        if (ROUTE_DELAY_MS > 0) setTimeout(reply, ROUTE_DELAY_MS)
-        else reply()
-      }
-      if (message.type === 'assistant_stream_bind' && typeof message.sessionId === 'string' && typeof message.operation === 'string') {
-        bindings.set(message.sessionId, { operation: message.operation, messages: [], finalReply: false })
-        send({ type: 'assistant_stream_bound', version: 1, operation: message.operation })
-      }
-      if (message.type === 'assistant_stream_flush') {
-        const binding = [...bindings.values()].find((entry) => entry.operation === message.operation)
-        send({ type: 'assistant_stream_flushed', version: 1, operation: message.operation, messages: binding?.messages ?? [], finalReply: binding?.finalReply ?? false })
-      }
-    })
-    process.channel?.unref?.()
-    send({ type: 'assistant_stream_ready', version: 1 })
-  }
-  return {
-    tool(sessionId: string) { const binding = bindings.get(sessionId); if (binding) binding.finalReply = false },
-    async start(sessionId: string, blockType: 'text' | 'reasoning') {
-      const binding = bindings.get(sessionId)
-      if (!binding) return { signal: undefined, delta: (_text: string) => {}, settle: (_text: string) => {}, abandon: () => {} }
-      const key = `${binding.operation}:${binding.messages.length + 1}`
-      const base = { type: 'assistant_stream', version: 1, sessionId, operation: binding.operation, key }
-      send({ ...base, kind: 'start' })
-      return {
-        signal: undefined,
-        abandon: () => {},
-        delta: (text: string) => send({ ...base, kind: 'delta', index: 0, blockType, text }),
-        settle: async (text: string) => {
-          const blocks = [{ type: blockType, text }]
-          binding.messages = [...binding.messages, { key, blocks }]
-          binding.finalReply = blockType === 'text' && Boolean(text.trim())
-          send({ ...base, kind: 'settle', blocks })
-        },
-      }
-    },
-  }
+if (typeof process.send === 'function') {
+  await runFakeHost()
 }
-
-const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>)
-new AgentSideConnection(createAgent, stream)

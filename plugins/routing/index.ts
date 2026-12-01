@@ -16,7 +16,6 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
-import { installAssistantStream } from './lib/assistant-stream.ts'
 import { COMMIT_DESCRIPTION, COMMIT_PARAMETERS, MAX_NOTICE_CHARS } from './lib/commit.ts'
 import {
   admitReport,
@@ -37,15 +36,15 @@ import {
   type Ledger,
 } from './lib/ledger.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE, ROUTE_TOOL, type TurnGrants } from './lib/policy.ts'
-import { createHostChannel } from './lib/host.ts'
 import { SUBAGENT_TOOLS } from '../../src/shared/subagent-tools.ts'
 import { stepNote, withIncoming } from './lib/recent-tasks.ts'
 import { routingModelHistory } from './lib/model-history.ts'
 import { createRuntimeModelPool } from './lib/runtime-pool.ts'
 import { enableMainToolBudgets, executeToolCall, isMemoryTool } from '../../src/shared/node/tool-call-budget.ts'
+import type {} from '../host/lib/service.ts'
 
 export const name = 'viva-routing'
-export const inject = ['agents', 'tools', 'llm']
+export const inject = ['agents', 'tools', 'llm', 'vivaHost']
 /** The main agent's persona (src/backend/app-plugins.ts ROUTING_PERSONA): it shadows the profile's, which tasks keep. */
 export const Config = z.object({ prefix: z.string().required(), suffix: z.string().default('') })
 
@@ -88,12 +87,11 @@ const NEXT = {
   unanswered: '提交已发出，但应用没有确认结果，可能已经办了：不要再为它提交 commit_route；请在下一步告诉用户这件事已提交、结果待确认，可以稍后在后台任务里查看。',
 } as const
 
-export function apply(ctx: Context, config: { prefix: string, suffix?: string }, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') return
-
+export function apply(ctx: Context, config: { prefix: string, suffix?: string }) {
   // ── State: which sessions are main, the ledger of each one's turn, and the grants its app_actions gave.
   const mains = new Set<string>()
   const narrowed = new WeakSet<Agent>()
+  const personaInstalled = new WeakSet<Agent>()
   const ledgers = new Map<string, Ledger>()
   const grants = new Map<string, TurnGrants>()
   /** The requests of each main session's turn that have had their note of recent tasks (lib/recent-tasks.ts). */
@@ -105,13 +103,18 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
   // the global tools there are (a plugin that did not load has none), and commit_route, its own, which tasks never see.
   function narrow(agent: Agent) {
     if (!mains.has(String(agent.session.id)) || narrowed.has(agent)) return
-    narrowed.add(agent)
     enableMainToolBudgets(agent, notice => {
-      if (port.connected) port.send?.(notice, () => {})
+      ctx.vivaHost.notifyBudget(notice as unknown as Readonly<Record<string, unknown>>)
     })
     agent.ctx.tools.restrict({ allow: MAIN_SCOPE.filter(tool => tool !== ROUTE_TOOL && ctx.tools.get(tool)) })
-    agent.ctx.tools.register(routeTool())
-    agent.ctx.plugin(persona, { prefix: config.prefix, suffix: config.suffix ?? '' })
+    if (!agent.ctx.tools.get(ROUTE_TOOL, agent)) {
+      agent.ctx.tools.register(routeTool())
+    }
+    if (!personaInstalled.has(agent)) {
+      agent.ctx.plugin(persona, { prefix: config.prefix, suffix: config.suffix ?? '' })
+      personaInstalled.add(agent)
+    }
+    narrowed.add(agent)
   }
   // A sub-agent gets read-only lookups only (shared/subagent-tools.ts): dsh 0.2.1 no longer filters its tools itself.
   const narrowSubagent = (agent: Agent) => {
@@ -123,20 +126,36 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
   })
   ctx.on('agent/created', ({ agent }) => { narrow(agent); narrowSubagent(agent); return undefined })
 
-  const host = createHostChannel(port, {
-    onBind: (sessionId) => {
-      mains.add(sessionId)
-      runtimePool.noteMainBound(sessionId)
-      const agent = ctx.agents.get(SessionId(sessionId))
-      if (agent) narrow(agent)
-    },
-    onForeground: (sessionId) => {
-      runtimePool.setForegroundSession(sessionId)
-    },
-    onRouteTask: (request) => runtimePool.routeTaskSession(request),
-  })
-  port.channel?.unref?.()
-  ctx.effect(() => () => { host.close() }, 'routing channel')
+  ctx.effect(() => {
+    const offHandlers = ctx.vivaHost.registerRoutingHandlers({
+      onBind: (sessionId) => {
+        mains.add(sessionId)
+        runtimePool.noteMainBound(sessionId)
+        const agent = ctx.agents.get(SessionId(sessionId))
+        if (agent) narrow(agent)
+        return Boolean(agent && narrowed.has(agent))
+      },
+      isBound: (agent) => mains.has(String(agent.session.id)) && narrowed.has(agent),
+      onUnbind: (sessionId) => {
+        mains.delete(sessionId)
+        ledgers.delete(sessionId)
+        grants.delete(sessionId)
+        noted.delete(sessionId)
+      },
+      onForeground: (sessionId) => {
+        runtimePool.setForegroundSession(sessionId)
+      },
+      onRouteTask: (request) => runtimePool.routeTaskSession(request),
+    })
+    const offGate = ctx.vivaHost.setStreamGate(
+      (sessionId, step) => !mains.has(sessionId) || mayShow(ledgerOf(sessionId), step),
+      sessionId => { if (mains.has(sessionId)) update(sessionId, settleSpoken) },
+    )
+    return () => {
+      offHandlers()
+      offGate()
+    }
+  }, 'viva-routing.host')
 
   // ── Ledger: queued next-step steering registers unseen; user/message marks seen; reports hold the turn open to speak.
   ctx.on('session/event', (session, event) => {
@@ -243,7 +262,7 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
         throw new Error('当前是后台任务结果汇报轮，没有待路由的用户【请求 ID】，无需调用 commit_route；请直接用一两句话向用户汇报任务结果')
       }
       const plan = { goals: args.goals, actions: args.actions }
-      const decided = await host.decide(id, requestId, plan, exec.signal)
+      const decided = await ctx.vivaHost.decideRoute(id, requestId, plan, exec.signal)
       // Sent and not answered: the host may have taken it, so it is not routed again; the agent says it is unconfirmed.
       if (decided.accepted === 'unanswered') {
         update(id, l => decide(l, requestId, 'answering'))
@@ -262,7 +281,7 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
       const notice = typeof args.notice === 'string' ? args.notice.trim().slice(0, MAX_NOTICE_CHARS) : ''
       const afterPlanned = decide(ledgerOf(id), requestId, planned)
       const ends = planned === 'handed' && !hasOpenWork(afterPlanned)
-      const told = ends && notice !== '' && stream.announce(id, notice, requestId)
+      const told = ends && notice !== '' && ctx.vivaHost.announce(id, notice, requestId)
       const status = ends && !told ? 'answering' : planned
       const ledger = update(id, l => decide(l, requestId, status))
       if (!hasOpenWork(ledger)) exec.concludeTurn()
@@ -285,12 +304,4 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     ledgers.set(id, plan.ledger)
     if (plan.retry.length) agent.steer(userNote(`【路由补交】以下请求还没有提交 commit_route：${plan.retry.join('、')}。先逐个提交有效路由再结束；不得直接用正文代替。`))
   })
-
-  // ── Output: a main session's text shows only when its ledger lets it speak.
-  const stream = installAssistantStream(
-    ctx,
-    port,
-    (sessionId, step) => !mains.has(sessionId) || mayShow(ledgerOf(sessionId), step),
-    sessionId => { if (mains.has(sessionId)) update(sessionId, settleSpoken) },
-  )
 }

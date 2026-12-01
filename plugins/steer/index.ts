@@ -10,12 +10,10 @@
  */
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, freezeMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
+import { freezeMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-tools'
-import { createSteerChannel, REASONS } from './lib/channel.ts'
-import { createReportDesk, REPORT_SOURCE, type ReportAgent, type ReportMessage } from './lib/reports.ts'
 import {
   liftProvenanceDraft,
   type SteerMessageSource,
@@ -77,14 +75,14 @@ function currentTurnHasUserPrompt(session: Session, openTurnStartSeq: number | u
 
 /** @param port the channel to the app (tests pass their own) */
 export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') {
+  if (!ctx.get('vivaHost') && typeof port.send !== 'function') {
     log('dsh was not started by the app: nothing to steer from')
     return
   }
 
   // Unwrap Viva transport provenance headers before commit and LLM send (docs/memory-runtime-decoupling.md §5.4).
   // Deliberately registered WITHOUT `{ prepend: true }` to respect Cordis waterfall onion ordering,
-  // and ONLY when launched by the Viva host (`typeof port.send === 'function'`).
+  // and ONLY when launched by the Viva host.
   ctx.on('agent/pre-step', async (_payload, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || decision.messages.length === 0) return decision
@@ -126,60 +124,4 @@ export function apply(ctx: Context, _config: object, port: NodeJS.Process = proc
       return ctx.agents.withInitiator(maskedAgent, () => next())
     })
   })
-  /** Only a running turn takes steering; an idle agent would start a turn of its own, outside the app's prompt. */
-  function steer(sessionId: string, text: string, source?: SteerMessageSource) {
-    const agent = ctx.agents.get(SessionId(sessionId))
-    if (!agent) return REASONS.missing
-    if (agent.status !== 'running') return REASONS.idle
-    agent.steer(createUserMessage({ content: [{ type: 'text', text }], source: source ?? { kind: 'user' } }))
-    return null
-  }
-  /** The main conversation's agent, as lib/reports.ts reads it. */
-  function reportAgent(sessionId: string): ReportAgent | null {
-    const agent = ctx.agents.get(SessionId(sessionId))
-    if (!agent) return null
-    return {
-      status: agent.status,
-      inbox: agent.inbox,
-      // A synchronous read of the live session, as plugins/fork does: a resumed session holds its whole stored log.
-      history: () => agent.session.snapshotEvents().filter((event) => event.type === 'user/message').map((event) => event.data as ReportMessage),
-      flush: () => ctx.sessions.flush(agent.session),
-    }
-  }
-  /** A session no agent holds now, as stored: its user messages; null when it is not stored at all. */
-  async function stored(sessionId: string): Promise<ReportMessage[] | null> {
-    let handle
-    try {
-      handle = await ctx.sessionPersistence.open(SessionId(sessionId), 'read')
-    } catch (err) {
-      if (err instanceof Error && err.name === 'SessionPersistenceNotFoundError') return null
-      throw err
-    }
-    try {
-      const messages: ReportMessage[] = []
-      for (let offset = 0; ; ) {
-        const { events } = await handle.read(offset, 512)
-        if (!events.length) return messages
-        for (const event of events) if (event.type === 'user/message') messages.push(event.data as ReportMessage)
-        offset += events.length
-      }
-    } finally {
-      await handle.close()
-    }
-  }
-  const reports = createReportDesk({ agentOf: reportAgent, stored, send: (message) => { port.send?.(message) }, log })
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'user/message') void reports.written(String(session.id), event.data as ReportMessage)
-  })
-  ctx.on('agent/inbox/claimed', ({ agent, message }) => reports.taken(String(agent.id), message as ReportMessage))
-  ctx.on('agent/inbox/discarded', ({ agent, message }) => reports.discarded(String(agent.id), message as ReportMessage))
-  ctx.on('agent/status', ({ agent, status }) => {
-    if (status === 'idle') reports.idle(String(agent.id))
-    else if (status === 'running') port.send?.({ type: 'steer_turn_running', sessionId: String(agent.id) })
-  })
-
-  const channel = createSteerChannel({ send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) }, steer, log, reports)
-  // The channel must not keep dsh running once its input closes.
-  port.channel?.unref?.()
-  ctx.effect(() => () => channel.close(), 'steer channel')
 }

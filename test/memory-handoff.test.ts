@@ -4,6 +4,7 @@ import { pauseOwnedProcess } from './fixtures/diagnostics-process-pause.ts'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { ChildProcess } from 'node:child_process'
+import { Socket } from 'node:net'
 import fs, { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -345,20 +346,13 @@ test('a human message dequeued after a report turn stays queued across routing b
   let waiting = false, release = () => {}
   let holdBind = false, bindSuspended = false
   const gate = new Promise<void>(resolve => { release = resolve })
-  const emit = ChildProcess.prototype.emit
-  t.mock.method(ChildProcess.prototype, 'emit', function(this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'spawn' && this.send) {
-      const send = this.send
-      t.mock.method(this, 'send', function(this: ChildProcess, message: unknown, ...rest: unknown[]) {
-        const frame = message as { type?: string }
-        if (holdBind && frame?.type === 'routing_bind') {
-          bindSuspended = true
-          return true
-        }
-        return Reflect.apply(send, this, [message, ...rest]) as boolean
-      })
+  const origSocketWrite = Socket.prototype.write
+  t.mock.method(Socket.prototype, 'write', function(this: Socket, chunk: unknown, ...rest: unknown[]) {
+    if (holdBind && typeof chunk === 'string' && chunk.includes('"method":"routing.bind"')) {
+      bindSuspended = true
+      return true
     }
-    return Reflect.apply(emit, this, [event, ...args]) as boolean
+    return Reflect.apply(origSocketWrite, this, [chunk, ...rest]) as boolean
   })
   const app = await setup(t, request => {
     if (!waiting && questionOf(request.messages).startsWith('【后台任务结束】')) {

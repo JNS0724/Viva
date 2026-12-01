@@ -24,7 +24,7 @@ import {
   questionAnswerSourceId,
 } from '../memory/node/question-answer-memory.ts'
 import type { HostMemoryApi, HostMemoryCaller, HostMemoryMethod } from '../memory/contracts/host.ts'
-import type { TaskDispatchMeta } from './acp-task-sessions.ts'
+import type { TaskDispatchMeta, TaskPromptImage } from './dsh-task-sessions.ts'
 import { resolveMemoryProject } from '../memory/node/project-scope.ts'
 import { registerRuntimeMemoryIpc } from './memory-ipc.ts'
 import { carriedRecords, type HistoryCarry } from './history-carry.ts'
@@ -34,7 +34,7 @@ import { registerLanguageIpc } from './language-ipc.ts'
 import { DEFAULT_PERMISSION, installedDshVersion, PERMISSION_LEVELS, PERSONA, resolvePlugins } from './app-plugins.ts'
 import { APP_ROOT, CODE_ROOT } from '../shared/node/app-roots.ts'
 import { DSH_PROFILE, resolveConfig } from './config.ts'
-import { createAcpBridge, switchingMessage } from './acp-bridge.ts'
+import { createDshBridge, switchingMessage } from './dsh-bridge.ts'
 import { importDshServers, userDshHome } from './dsh-mcp-import.ts'
 import { ensureDshProfile, vivaLayerFile } from './dsh-profile.ts'
 import { pnpmLauncher, refusingLauncher } from './pnpm-launcher.ts'
@@ -102,11 +102,9 @@ import type { HostCapabilities, HostEvent, Notice } from './host.ts'
  * island, the shortcut and the app's lifecycle.
  */
 const MAX_KEY_CHARS = 1_000
-/** dsh's stock ACP profile: used, without memory, when the app's own profile can't be written. */
-const FALLBACK_PROFILE = 'acp'
 
 type HistoryDb = ReturnType<typeof openHistoryDb>
-type Bridge = ReturnType<typeof createAcpBridge>
+type Bridge = ReturnType<typeof createDshBridge>
 type AgentInfo = import('../shared/agent-info.ts').AgentInfo
 
 /** The writes of the stores on the app database, each recorded with its event (journal.ts). */
@@ -429,9 +427,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     } catch (err: any) {
       emitDiagnosticFailure('plugin', err, { stage: 'unavailable' })
       pluginPnpm = null
-      // dsh's stock profile knows no company registry: its plugin manager would install from the public ones.
-      if (registry) refuse()
-      return { profile: FALLBACK_PROFILE, overlay: null, launch: launch() }
+      throw err
     }
   }
 
@@ -486,7 +482,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   /** Events from a replaced bridge are dropped so a restart can't leak into the new conversation. */
   function createBridge(config: Config, cwd: string, lifetime: DshLifetime): Bridge {
-    return createAcpBridge({
+    return createDshBridge({
       prewarmSessions: true,
       memoryStateChanged: () => {
         if (!lifetime.isCurrent()) return
@@ -1473,7 +1469,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       if (!agent || !source || sessions.isChanging()) return { ok: false, reason: 'unavailable' }
       return agent.startTask()
     },
-    promptTask: (taskId: string, text: string, meta?: TaskDispatchMeta, images?: ReadonlyArray<{ data: string, mimeType: string }>) =>
+    promptTask: (taskId: string, text: string, meta?: TaskDispatchMeta, images?: readonly TaskPromptImage[]) =>
       dsh.current?.promptTask(taskId, text, meta, images),
   }
 

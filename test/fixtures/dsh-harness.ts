@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { TestContext } from 'node:test'
-import { createAcpBridge } from '../../src/backend/acp-bridge.ts'
+import { createDshBridge } from '../../src/backend/dsh-bridge.ts'
 import { installedDshVersion, PERSONA, resolvePlugins } from '../../src/backend/app-plugins.ts'
 import { DSH_PROFILE } from '../../src/backend/config.ts'
 import { ensureDshProfile, vivaLayerFile } from '../../src/backend/dsh-profile.ts'
@@ -26,8 +26,8 @@ const DSH_BIN = path.join(ROOT, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'b
 /** The app's runtime: this test process is the app's Electron running as Node (or DSH_NODE). */
 const RUNTIME = dshRuntime({ env: process.env, execPath: process.execPath })
 export const DSH_TIMEOUT_MS = 60_000
-type Bridge = ReturnType<typeof createAcpBridge>
-type BridgeOptions = Parameters<typeof createAcpBridge>[0]
+type Bridge = ReturnType<typeof createDshBridge>
+type BridgeOptions = Parameters<typeof createDshBridge>[0]
 type Event = Parameters<BridgeOptions['emit']>[0]
 type Profile = Parameters<typeof ensureDshProfile>[0]
 type Options = {
@@ -82,7 +82,7 @@ export async function startHarness(t: TestContext, { mcpServers = [], prewarmSes
   const defer = (close: () => void) => { closers.push(close) }
   const events: Event[] = []
   function bridge(options: Partial<BridgeOptions> = {}) {
-    const created = createAcpBridge({
+    const created = createDshBridge({
       routing: requests,
       dshBin: DSH_BIN,
       nodeBin: RUNTIME.nodeBin,

@@ -24,9 +24,9 @@ test('discovery finds nested JS and TS tests without running type fixtures or fo
 })
 
 test('multiple groups deduplicate files, keep shared boundary checks and reject unknown or empty selections', () => {
-  const files = ['test/conversation-actions.test.ts', 'test/acp-operations.test.ts', 'test/task-load.test.ts', 'test/ipc-contract.test.ts', 'test/window-api.test.ts', 'test/markdown.test.js']
+  const files = ['test/conversation-actions.test.ts', 'test/dsh-operations.test.ts', 'test/task-load.test.ts', 'test/ipc-contract.test.ts', 'test/window-api.test.ts', 'test/markdown.test.js']
   const selected = selectTests(files, ['conversation', 'runtime', 'conversation'])
-  assert.deepEqual(selected, [files[1], files[0], files[3], files[4]])
+  assert.deepEqual(selected, [files[0], files[1], files[3], files[4]])
   assert.throws(() => selectTests(files, []), /at least one/)
   assert.throws(() => selectTests(files, ['conversaton']), /Unknown feature/)
   assert.throws(() => selectTests([], ['tasks']), /No tests/)
@@ -37,7 +37,7 @@ test('focused sets include the production event, lifecycle and proposal contract
   const files = discoverTests(path.resolve(import.meta.dirname, '..'))
   const examples = {
     conversation: ['state.test.js', 'secret-state.test.js', 'agent-events.test.ts', 'conversation-session.test.ts'],
-    runtime: ['acp-task-sessions.test.ts', 'dsh-lifecycle.test.ts', 'backend-keeper.test.ts', 'question-desk.test.ts'],
+    runtime: ['dsh-task-sessions.test.ts', 'dsh-lifecycle.test.ts', 'backend-keeper.test.ts', 'question-desk.test.ts'],
     tasks: ['task-runtime.test.ts', 'proposal-state.test.ts', 'agent-events.test.ts'],
   }
   for (const [feature, names] of Object.entries(examples)) {

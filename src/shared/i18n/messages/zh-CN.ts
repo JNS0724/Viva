@@ -151,7 +151,6 @@ export const zhCN = {
   "profile-panel.memory.scope.conversation": "会话",
   "profile-panel.memory.scope.task": "任务",
   "profile-panel.memory.scope.project": "项目",
-  "main.assistant-stream.output.not.confirmed": "结果确认通道不可用。已有内容已保留，可发送“继续”核对本轮结果。",
   "main.history-schema.invalid.message.key": "消息标识不正确",
   "main.requests.not.routed": "助手这次没能处理这条消息，请再发一次。",
   "main.requests.start.elsewhere": "这条消息所在的对话已经不在前台，后台任务没有开始。",

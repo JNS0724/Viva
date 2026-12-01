@@ -1,0 +1,294 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createDshOperations, type DshPromptResponse } from '../src/backend/dsh-operations.ts'
+import { STOP_GRACE_MS } from '../src/backend/stop-in-time.ts'
+import { installDiagnosticPort } from '../src/diagnostics/node/context.ts'
+import type { DiagnosticEvent } from '../src/diagnostics/contracts.ts'
+import { recordingDiagnosticPort } from './fixtures/diagnostic-port.ts'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+const fail = (value: unknown) => assert.fail(String(value))
+const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+const prompt = [{ type: 'text' as const, text: 'work' }]
+
+test('cancel deadline revokes one operation, and its late response/finally cannot end a newer operation of the same session', async t => {
+  const events: DiagnosticEvent[] = []
+  t.after(installDiagnosticPort(recordingDiagnosticPort(event => { events.push(event); return undefined })))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = deferred<DshPromptResponse>()
+  const second = deferred<DshPromptResponse>()
+  const ended: string[] = []
+  const cancelled: string[] = []
+  let requested = 0
+  let forced = 0
+  const operations = createDshOperations({
+    connection: () => ({ prompt: () => (++requested === 1 ? first.promise : second.promise), cancel: () => new Promise(() => {}) }),
+    cancelPermissions: id => { cancelled.push(id) },
+    streamUpdate: () => {},
+  })
+  const old = operations.run({ sessionId: 'same', prompt, context: { conversationId: 'old', sessionId: 'same' }, onEnd: () => { ended.push('old') }, onError: fail })
+  await flush()
+  await operations.cancelInTime('same', () => { forced++ })
+  t.mock.timers.tick(STOP_GRACE_MS)
+  assert.equal(forced, 1)
+  assert.equal(operations.isReleased('same'), true)
+  assert.equal(
+    events.filter(event => event.operation === 'conversation.send' && event.event === 'operation.end').length,
+    0,
+    'a forced UI cancellation is not actual prompt settlement',
+  )
+  const next = operations.run({ sessionId: 'same', prompt, context: { conversationId: 'new', sessionId: 'same' }, onEnd: () => { ended.push('new') }, onError: fail })
+  await flush()
+  first.resolve({ stopReason: 'end_turn' })
+  await old
+  assert.ok(events.some(event => event.operation === 'conversation.send' && event.outcome === 'late_completed'))
+  assert.equal(operations.has('same'), true)
+  assert.deepEqual(operations.context('same'), { conversationId: 'new', sessionId: 'same' })
+  t.mock.timers.tick(STOP_GRACE_MS)
+  assert.equal(forced, 1)
+  second.resolve({ stopReason: 'end_turn' })
+  await next
+  assert.deepEqual(ended, ['new'])
+  assert.deepEqual(cancelled, ['same'])
+  assert.equal(operations.has('same'), false)
+  operations.dispose()
+})
+
+test('prompt diagnostics record only the first response and preserve updates, results and errors with a broken sink', async t => {
+  const events: DiagnosticEvent[] = []
+  const restore = installDiagnosticPort(recordingDiagnosticPort(event => { events.push(event); return undefined }))
+  t.after(restore)
+  const result = deferred<DshPromptResponse>()
+  const updates: unknown[] = []
+  const errors: unknown[] = []
+  let recover = false
+  const failure = new Error('SECRET_NATIVE_ERROR')
+  let nextFails = false
+  const operations = createDshOperations({
+    cancelPermissions: () => {},
+    streamUpdate: (_id, update) => updates.push(update),
+    connection: () => ({
+      prompt: async () => {
+        if (nextFails) throw failure
+        if (recover) {
+          operations.forwardStream('s', {
+            sessionUpdate: 'viva_stream',
+            key: 'recovered',
+            kind: 'settle',
+            blocks: [{ type: 'text', text: 'SECRET_RECOVERY' }],
+          })
+          return { stopReason: 'end_turn', finalReply: true }
+        }
+        return result.promise
+      },
+      cancel: async () => {},
+    }),
+  })
+  t.after(() => operations.dispose())
+  let ended = 0
+  const run = () => operations.run({
+    sessionId: 's',
+    prompt: [{ type: 'text', text: 'SECRET_PROMPT_BODY' }],
+    onEnd: () => { ended++ },
+    onError: error => errors.push(error),
+  })
+  const pending = run()
+  await flush()
+  const strange = Object.defineProperty({}, 'sessionUpdate', { get() { throw new Error('diagnostic getter must never run') } })
+  operations.forwardStream('s', strange)
+  operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'start' })
+  operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'delta', index: 0, blockType: 'text', text: '' })
+  operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'delta', index: 0, blockType: 'tool', text: 'SECRET_TOOL_BODY' })
+  assert.equal(events.filter(event => event.stage === 'first-response').length, 0)
+  operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'delta', index: 0, blockType: 'reasoning', text: 'SECRET_THOUGHT' })
+  assert.equal(events.filter(event => event.stage === 'first-response').length, 1)
+  for (let index = 0; index < 500; index++) {
+    operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'delta', index: 1, blockType: 'text', text: 'SECRET_OUTPUT_BODY' })
+  }
+  operations.forwardStream('s', { sessionUpdate: 'viva_stream', key: 'assistant', kind: 'settle', blocks: [{ type: 'text', text: 'SECRET_OUTPUT_BODY' }] })
+  result.resolve({ stopReason: 'end_turn' })
+  await pending
+  assert.equal(updates.length, 505)
+  assert.equal(ended, 1)
+  assert.equal(events.filter(event => event.stage === 'first-response').length, 1)
+  assert.ok(events.length < 10)
+  recover = true
+  await run()
+  assert.equal(events.filter(event => event.stage === 'first-response').length, 2, 'a turn may first show committed output during stream recovery')
+  assert.doesNotMatch(JSON.stringify(events), /SECRET_/)
+  restore()
+  const broken = installDiagnosticPort({ emit() { throw new Error('broken sink') } })
+  try {
+    nextFails = true
+    await run()
+    assert.deepEqual(errors, [failure])
+    assert.equal(operations.has('s'), false)
+  } finally {
+    broken()
+  }
+})
+
+test('disposal while preparation waits cannot send a late native prompt or reopen the operation book', async () => {
+  const prep = deferred<void>()
+  let calls = 0
+  const operations = createDshOperations({
+    connection: () => ({ prompt: async () => { calls++; return { stopReason: 'end_turn' } }, cancel: async () => {} }),
+    cancelPermissions: () => {},
+    streamUpdate: () => {},
+  })
+  const run = () => operations.run({ sessionId: 's', prompt, prepare: () => prep.promise, onEnd: fail, onError: fail })
+  const pending = run()
+  await flush()
+  operations.dispose()
+  prep.resolve()
+  await pending
+  await run()
+  assert.equal(calls, 0)
+  assert.equal(operations.has('s'), false)
+})
+
+test('captured context cannot be changed by the caller or a reader, and completed operations reject unowned stream updates', async () => {
+  const result = deferred<DshPromptResponse>()
+  const events: unknown[] = []
+  const context = { conversationId: 'original', sessionId: 's' }
+  const operations = createDshOperations({
+    connection: () => ({ prompt: () => result.promise, cancel: async () => {} }),
+    cancelPermissions: () => {},
+    streamUpdate: (_id, _update, captured) => { events.push(captured) },
+  })
+  const pending = operations.run({ sessionId: 's', prompt, context, onEnd: () => {}, onError: fail })
+  await flush()
+  context.conversationId = 'changed'
+  operations.context('s')!.conversationId = 'also changed'
+  operations.forwardStream('s', { chunk: 'x' })
+  result.resolve({ stopReason: 'end_turn' })
+  await pending
+  operations.forwardStream('s', { chunk: 'late' })
+  assert.deepEqual(events, [{ conversationId: 'original', sessionId: 's' }])
+  operations.dispose()
+})
+
+test('cancelled preparation cannot start a late prompt or release a newer operation', async t => {
+  const events: DiagnosticEvent[] = []
+  t.after(installDiagnosticPort(recordingDiagnosticPort(e => { events.push(e); return undefined })))
+  const binding = deferred<void>()
+  const result = deferred<DshPromptResponse>()
+  let prompted = 0
+  let cancelled = 0
+  let finished = 0
+  const operations = createDshOperations({
+    cancelPermissions: () => {},
+    streamUpdate: () => {},
+    connection: () => ({ prompt: () => { prompted++; return result.promise }, cancel: async () => {} }),
+  })
+  const first = operations.run({ sessionId: 'session', prompt, prepare: () => binding.promise, onEnd: fail, onError: fail })
+  assert.equal(operations.has('session'), true)
+  assert.equal(operations.cancelPreparing('session', () => { cancelled++ }), true)
+  const next = operations.run({ sessionId: 'session', prompt, onEnd: () => { finished++ }, onError: fail })
+  await flush()
+  binding.resolve()
+  await first
+  assert.equal(prompted, 1, 'only the new request may prompt')
+  assert.equal(operations.has('session'), true)
+  assert.equal(cancelled, 1)
+  assert.deepEqual(events.filter(e => e.event === 'operation.end').map(e => e.outcome), ['cancelled'])
+  result.resolve({ stopReason: 'end_turn' })
+  await next
+  assert.equal(finished, 1)
+})
+
+test('a prompt failure settles once and closes any open stream key', async () => {
+  const failure = new Error('Native prompt failed')
+  const errors: unknown[] = []
+  const updates: unknown[] = []
+  const operations = createDshOperations({
+    cancelPermissions: () => {},
+    streamUpdate: (_id, update) => updates.push(update),
+    connection: () => ({
+      prompt: async () => {
+        operations.forwardStream('session', { sessionUpdate: 'viva_stream', key: 'open-1', kind: 'start' })
+        operations.forwardStream('session', { sessionUpdate: 'viva_stream', key: 'open-1', kind: 'delta', index: 0, blockType: 'text', text: 'partial' })
+        throw failure
+      },
+      cancel: async () => {},
+    }),
+  })
+  await operations.run({ sessionId: 'session', prompt, onEnd: fail, onError: error => errors.push(error) })
+  assert.deepEqual(errors, [failure])
+  assert.deepEqual(updates.at(-1), { sessionUpdate: 'viva_stream', key: 'open-1', kind: 'settle', blocks: [] })
+  assert.equal(operations.has('session'), false)
+})
+
+test('native cancellation and revoked unsent admission each settle once as cancelled', async t => {
+  const events: DiagnosticEvent[] = []
+  t.after(installDiagnosticPort(recordingDiagnosticPort(event => { events.push(event); return undefined })))
+  let sends = 0
+  const operations = createDshOperations({
+    cancelPermissions() {},
+    streamUpdate() {},
+    connection: () => ({ prompt: async () => { sends++; return { stopReason: 'cancelled' } }, cancel: async () => {} }),
+  })
+  t.after(() => operations.dispose())
+  for (const held of [false, true]) {
+    const results: string[] = []
+    await operations.run({ sessionId: 's', prompt, held: () => held, onEnd: r => results.push(r.stopReason), onError: fail })
+    assert.deepEqual(results, ['cancelled'])
+  }
+  assert.equal(sends, 1)
+  assert.deepEqual(events.filter(e => e.event === 'operation.end').map(e => e.outcome), ['cancelled', 'cancelled'])
+})
+
+test('beforeSend stays deferred across prepare, skips revoked admission, and runs right before prompt', async () => {
+  const prep = deferred<void>()
+  const trace: string[] = []
+  let allowHeld = true
+  const operations = createDshOperations({
+    connection: () => ({
+      prompt: async () => { trace.push('prompt'); return { stopReason: 'end_turn', finalReply: true } },
+      cancel: async () => {},
+    }),
+    cancelPermissions() {},
+    streamUpdate() {},
+  })
+
+  const first = operations.run({
+    sessionId: 's',
+    prompt,
+    prepare: async () => { trace.push('prepare:start'); await prep.promise; trace.push('prepare:done') },
+    held: () => allowHeld,
+    beforeSend: () => trace.push('beforeSend'),
+    onStart: () => trace.push('onStart'),
+    onEnd: r => trace.push(`end:${r.stopReason}`),
+    onError: fail,
+  })
+  await flush()
+  assert.deepEqual(trace, ['prepare:start'], 'beforeSend does not fire while prepare is pending')
+  allowHeld = false
+  prep.resolve()
+  await first
+  assert.deepEqual(
+    trace,
+    ['prepare:start', 'prepare:done', 'end:cancelled'],
+    'revoked admission before prompt never calls beforeSend or prompt',
+  )
+
+  trace.length = 0
+  allowHeld = true
+  await operations.run({
+    sessionId: 's',
+    prompt,
+    prepare: async () => { trace.push('prepare') },
+    held: () => allowHeld,
+    beforeSend: () => trace.push('beforeSend'),
+    onStart: () => trace.push('onStart'),
+    onEnd: (r, finalReply) => trace.push(`end:${r.stopReason}:${String(finalReply)}`),
+    onError: fail,
+  })
+  assert.deepEqual(trace, ['prepare', 'beforeSend', 'prompt', 'onStart', 'end:end_turn:true'])
+  operations.dispose()
+})

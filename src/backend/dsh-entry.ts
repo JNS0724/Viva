@@ -1,10 +1,11 @@
 import { LAUNCH_WAIT_MS, packageManagerOf, type PnpmInvocation } from './dsh-launch.ts'
+import { parseHostIpcBootstrap, stashHostBootstrap } from '../shared/node/dsh-host-bootstrap.ts'
 
 /**
  * dsh as the app starts it (config.ts): dsh's own command line (runCli of @deepseek-ai/dsh/lib/bin.js, which dsh
  * exports for "the installation" to call), given first what the app hands it over IPC (dsh-launch.ts): the pnpm its
- * plugin manager installs with, and the variables only that pnpm gets. Started without the app (no IPC channel), or
- * with no launch in time, dsh boots as it would on its own.
+ * plugin manager installs with, the variables only that pnpm gets, and the one-shot `viva-host` IPC bootstrap.
+ * Started without the app (no IPC channel), or with no launch in time, dsh boots as it would on its own.
  */
 /** dsh's own entry, typed by its declarations (lib/types), which its exports map does not point at. */
 const DSH_BIN = '@deepseek-ai/dsh/lib/bin.js'
@@ -19,8 +20,10 @@ function launched(): Promise<PnpmInvocation | undefined> {
       resolve(value)
     }
     const receive = (message: unknown) => {
+      const hostIpc = parseHostIpcBootstrap(message)
+      if (hostIpc) stashHostBootstrap(hostIpc)
       const found = packageManagerOf(message)
-      if (found) done(found)
+      if (found || hostIpc) done(found)
     }
     const timer = setTimeout(() => done(undefined), LAUNCH_WAIT_MS)
     process.on('message', receive)

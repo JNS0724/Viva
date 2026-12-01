@@ -31,6 +31,7 @@ test('the plugins shipped with the app all pass, each with its data file under u
   const { plugins, problems } = resolvePlugins({ codeRoot: ROOT, userData: '/data', dshVersion: installedDshVersion(ROOT) })
   assert.deepEqual(problems, [])
   assert.deepEqual(plugins.map((plugin) => [plugin.name, plugin.config]), [
+    ['viva-host', {}],
     ['viva-tasks', {}],
     ['viva-history', {}],
     ['viva-routing', { ...ROUTING_PERSONA }],
@@ -39,7 +40,6 @@ test('the plugins shipped with the app all pass, each with its data file under u
     ['viva-questions', {}],
     ['viva-config', {}],
     ['viva-steer', {}],
-    ['viva-fork', {}],
     ['viva-plugins', {}],
     ['viva-mcp', {}],
     ['viva-permission', { preset: 'workspace-write' }],
@@ -101,4 +101,16 @@ test('memory.db records its contract version and refuses incompatible databases'
     raw.exec(`PRAGMA user_version = ${MEMORY_CONTRACT + 1}`)
   } finally { raw.close() }
   assert.throws(() => openMemoryStore(file), /incompatible contract version/)
+})
+
+test('dsh-closure ships dsh-base and viva-host peers without dsh-acp-app or dsh-acp', async () => {
+  const { createRequire } = await import('node:module')
+  const requireCjs = createRequire(import.meta.url)
+  const { shippedPackages } = requireCjs('../scripts/dsh-closure.cjs') as { shippedPackages: (dir: string) => { keep: string[], roots: number } }
+  const { keep } = shippedPackages(ROOT)
+  assert.ok(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-base')))
+  assert.ok(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-agent')))
+  assert.ok(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-hmr')))
+  assert.equal(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-acp-app')), false)
+  assert.equal(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-acp')), false)
 })

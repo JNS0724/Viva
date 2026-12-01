@@ -151,7 +151,6 @@ export const en = {
   "profile-panel.memory.scope.conversation": "Conversation",
   "profile-panel.memory.scope.task": "Task",
   "profile-panel.memory.scope.project": "Project",
-  "main.assistant-stream.output.not.confirmed": "The output channel could not confirm this turn. Existing content is kept. Send “Continue” to check the result.",
   "main.history-schema.invalid.message.key": "Invalid message identity",
   "main.requests.not.routed": "The assistant didn’t get to handle this message. Send it again.",
   "main.requests.start.elsewhere": "The conversation this message came from is no longer open, so the background task wasn’t started.",

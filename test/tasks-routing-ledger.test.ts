@@ -1,8 +1,7 @@
-import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { Context } from '@deepseek-ai/cordis'
-import { installAssistantStream } from '../plugins/routing/lib/assistant-stream.ts'
+import { createSessionTurnStream, type StreamableEventLike } from '../plugins/host/lib/turn-stream.ts'
+import type { HostVivaStreamUpdate } from '../src/shared/dsh-host-protocol.ts'
 import {
   admitReport,
   atStep,
@@ -221,32 +220,43 @@ test('classifyMainUserMessage separates human prompts/steers from background rep
   assert.equal(classifyMainUserMessage({ kind: 'viva-unattended' }, '定时运行'), 'other')
 })
 
-test('assistant stream latches per-attempt gate visibility across mid-stream next-step steering and orders handover notices chronologically', () => {
-  const committedEvents: Array<{ type: string, seq: number, surfaceOp: string, data: object }> = []
-  const sentFrames: Array<Record<string, unknown>> = []
-  const session = { id: 's-main', seq: 0, snapshotEvents: () => committedEvents }
-  const agent = { session }
-  const ctxBus = Object.assign(new EventEmitter(), { agents: { get: () => agent }, effect() {} })
-  const portBus = Object.assign(new EventEmitter(), { connected: true, send: (frame: Record<string, unknown>) => { sentFrames.push(frame); return true } })
+test('turn stream latches per-attempt gate visibility across mid-stream next-step steering and orders handover notices chronologically', () => {
+  const committedEvents: StreamableEventLike[] = []
+  const updates: HostVivaStreamUpdate[] = []
+  let seq = 0
   let streamLedger = decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'answering')
-  const stream = installAssistantStream(ctxBus as unknown as Context, portBus as unknown as NodeJS.Process, (_sid, step) => mayShow(streamLedger, step), () => { streamLedger = settleSpoken(streamLedger) })
-  portBus.emit('message', { type: 'assistant_stream_bind', version: 1, operation: 'op-1', sessionId: 's-main' })
+  const sessionStream = createSessionTurnStream({
+    sessionId: 's-main',
+    emit: update => updates.push(update),
+    getGate: () => ({
+      gate: (_sid, step) => mayShow(streamLedger, step),
+      onFinalTextShown: () => { streamLedger = settleSpoken(streamLedger) },
+    }),
+  })
+  const turn = sessionStream.beginTurn(0)
 
   // Step 2 starts streaming r-1's answer, and mid-stream r-2 enters `inbox.nextStep` (`enqueue`):
   streamLedger = atStep(streamLedger, 2)
-  ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'start', turn: 1, step: 2, attemptId: 2 } })
+  turn.onAssistantStream({ type: 'start', turn: 1, step: 2, attemptId: 2 })
   streamLedger = enqueue(streamLedger, 'r-2')
-  const ev2 = { type: 'assistant/message', seq: session.seq++, surfaceOp: 'append', data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: '第一件事的完整回答' }] } } }
+  const ev2: StreamableEventLike = {
+    type: 'assistant/message',
+    seq: seq++,
+    surfaceOp: 'append',
+    data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: '第一件事的完整回答' }] } },
+  }
   committedEvents.push(ev2)
-  ctxBus.emit('session/event', session, ev2)
-  ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'end', turn: 1, step: 2, attemptId: 2, outcome: { kind: 'committed', seq: ev2.seq, eventType: ev2.type } } })
+  turn.onAssistantEvent(ev2)
+  turn.onAssistantStream({ type: 'end', turn: 1, step: 2, attemptId: 2, outcome: { kind: 'committed', seq: ev2.seq, eventType: ev2.type } })
 
   // Step 3 routes r-2 as `start` with a `notice`:
   streamLedger = decide(register(atStep(streamLedger, 3), 'r-2'), 'r-2', 'handed')
-  stream.announce('s-main', '第二件事已交给后台任务处理。', 'r-2')
+  assert.equal(turn.announce('第二件事已交给后台任务处理。', seq, 'r-2'), true)
 
-  portBus.emit('message', { type: 'assistant_stream_flush', version: 1, operation: 'op-1' })
-  const flushed = sentFrames.at(-1) as { messages?: Array<{ blocks: Array<{ text: string }> }>, finalReply?: boolean }
-  assert.deepEqual(flushed.messages?.map(m => m.blocks.map(b => b.text).join('')), ['第一件事的完整回答', '第二件事已交给后台任务处理。'])
-  assert.equal(flushed.finalReply, true)
+  const finalReply = turn.reconcile(committedEvents)
+  assert.equal(finalReply, true)
+  const settledTexts = updates
+    .filter((u): u is Extract<HostVivaStreamUpdate, { kind: 'settle' }> => u.kind === 'settle' && u.blocks.length > 0)
+    .map(u => u.blocks.map(b => b.text).join(''))
+  assert.deepEqual(settledTexts, ['第一件事的完整回答', '第二件事已交给后台任务处理。'])
 })

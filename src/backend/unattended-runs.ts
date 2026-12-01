@@ -1,5 +1,5 @@
 import { t } from '../shared/i18n/translate.ts'
-import type { TaskDispatchMeta } from './acp-task-sessions.ts'
+import type { TaskDispatchMeta } from './dsh-task-sessions.ts'
 import { ended, updated, type Transcript } from './task-transcript.ts'
 
 /**

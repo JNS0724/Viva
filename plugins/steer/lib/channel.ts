@@ -23,14 +23,14 @@ export const REASONS = Object.freeze({
 })
 const MAX_ID_CHARS = 128
 const MAX_TEXT_CHARS = 20_000
-const MAX_STEER_WIRE_CHARS = MAX_TEXT_CHARS * 2
+export const MAX_STEER_WIRE_CHARS = MAX_TEXT_CHARS * 2
 
 export type SteerReason = (typeof REASONS)[keyof typeof REASONS]
 type Incoming = any
 
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
 
-function parseSteerSource(raw: unknown, wireText: string): SteerMessageSource | undefined | null {
+export function parseSteerSource(raw: unknown, wireText: string): SteerMessageSource | undefined | null {
   if (raw === undefined) return undefined
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>

@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n/translate.ts'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -16,8 +17,10 @@ import { pathToFileURL } from 'node:url'
  */
 /** The app's plugins are all named like this, so ones dropped from the list can be told apart and removed. */
 export const APP_PLUGIN_PREFIX = 'viva-'
-/** Same bundles as dsh's own `acp` template (`dsh --from-default-profile acp`). */
-const BUNDLES = Object.freeze(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app'])
+/** Base bundle for Viva's DSH composition (`viva-host` replaces `@deepseek-ai/dsh-acp-app`). */
+const BUNDLES = Object.freeze(['@deepseek-ai/dsh-base'])
+/** Legacy ACP bundle stripped idempotently when upgrading an existing user profile. */
+const RETIRED_BUNDLES = new Set(['@deepseek-ai/dsh-acp-app'])
 /** The app's layer, written on every launch (vivaLayerFile). */
 export const VIVA_LAYER_MARK = '# Written by Viva on every launch; edits here are replaced.'
 /** The user's layer when there is nothing in it yet: dsh refuses an empty or comment-only patch file. */
@@ -137,13 +140,18 @@ const jsonEntry = (id: string, config: object) => [`- id: ${id}`, `  config: ${J
 
 /**
  * Which models dsh offers: the user's providers as `llm-pi-ai` routes, DeepSeek only with a key, and the
- * model new sessions start with (the `acp` entry's own default otherwise).
+ * model new sessions start with (`viva-host` + `agent-default-model`).
  */
+const DEFAULT_HOST_MODEL = Object.freeze({ provider: 'deepseek-official', model: 'deepseek-v4-flash' })
+
 function modelLines({ providers, deepseek, defaultModel }: ProfileModels) {
+  const selection = defaultModel
+    ? { provider: defaultModel.provider, model: defaultModel.model }
+    : DEFAULT_HOST_MODEL
   return [
     ...(Object.keys(providers).length ? jsonEntry('llm-pi-ai', { providers }) : []),
     ...(deepseek ? [] : DEEPSEEK_ENTRIES.flatMap((id) => [`- id: ${id}`, '  disabled: true'])),
-    ...(defaultModel ? jsonEntry('acp', { provider: defaultModel.provider, model: defaultModel.model }) : []),
+    ...jsonEntry('agent-default-model', selection),
   ]
 }
 
@@ -158,6 +166,8 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
   webSearch?: boolean, dshHome?: string,
 }) {
   const lines = [VIVA_LAYER_MARK]
+  // Viva generates its own conversation titles locally; keep dsh-base's background LLM title generator off.
+  lines.push('- id: session-title-llm', '  disabled: true')
   if (!webSearch) lines.push(...WEB_SEARCH_OFF)
   if (persona) {
     lines.push('- id: system-prompt', '  config:', `    personaPrefix: ${yamlString(persona.prefix)}`, `    personaSuffix: ${yamlString(persona.suffix)}`)
@@ -170,7 +180,12 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
     lines.push('- insert:')
     // By file URL: the plugins stay where the app keeps them (inside app.asar when installed), so their imports
     // resolve among the app's packages, and the profile's package manager never sees them.
-    for (const plugin of plugins) lines.push(`    - id: ${plugin.name}`, `      name: ${yamlString(pathToFileURL(pluginEntry(plugin.dir)).href)}`, ...configLines(plugin.config, '      '))
+    for (const plugin of plugins) {
+      const mergedConfig = plugin.name === 'viva-host' && models?.defaultModel
+        ? { ...plugin.config, provider: models.defaultModel.provider, model: models.defaultModel.model }
+        : plugin.config
+      lines.push(`    - id: ${plugin.name}`, `      name: ${yamlString(pathToFileURL(pluginEntry(plugin.dir)).href)}`, ...configLines(mergedConfig, '      '))
+    }
     for (const entry of plugins.flatMap((plugin) => plugin.stock ?? [])) lines.push(`    - id: ${entry.id}`, `      name: ${yamlString(entry.name)}`)
   }
   // Client diagnostics stay local, including feedback. No OTLP backend is constructed.
@@ -191,10 +206,18 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
   return `${lines.join('\n')}\n${SAFETY_ROWS}`
 }
 
-/** Writes `text` unless the file already says exactly that. */
+/** Writes `text` atomically unless `file` already has exact `text`. */
 function writeIfChanged(file: string, text: string) {
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return
-  fs.writeFileSync(file, text)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tmp, text)
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }) } catch { /* ignore cleanup failure */ }
+    throw err
+  }
 }
 
 function readManifest(file: string): Manifest {
@@ -209,11 +232,14 @@ function readManifest(file: string): Manifest {
 const isOurs = (name: string) => name.startsWith(APP_PLUGIN_PREFIX)
 
 /**
- * Keeps whatever else the manifest declares (the plugins the user installed, their bundles); the app's own plugins
- * are no dependencies (they load by file URL).
+ * Keeps whatever else the manifest declares (the plugins the user installed, their bundles) while idempotently
+ * stripping retired ACP bundles on upgrade; the app's own plugins are no dependencies (they load by file URL).
  */
 function manifestFor(current: Manifest) {
-  const bundles = current.dsh?.profile?.bundles?.length ? current.dsh.profile.bundles : BUNDLES
+  const existing = (current.dsh?.profile?.bundles ?? []).filter(bundle => !RETIRED_BUNDLES.has(bundle))
+  const bundles = existing.length
+    ? (existing.includes('@deepseek-ai/dsh-base') ? existing : ['@deepseek-ai/dsh-base', ...existing])
+    : BUNDLES
   return {
     name: 'dsh-profile-viva',
     ...current,
