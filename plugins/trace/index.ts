@@ -8,11 +8,12 @@ import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ModelCallStatus, ModelCallSummary, ModelRequest } from '../../src/shared/trace.ts'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { stepsFrom } from './lib/steps.ts'
 import { callArgStateMeta, openTraceDb, type LiveStepOp } from './lib/store.ts'
 
 export const name = 'viva-trace'
-export const inject = ['agents']
+export const inject = ['agents', 'vivaHost']
 export const Config = z.object({ file: z.string() })
 
 const MAX_THOUGHT_CHARS = 4000
@@ -78,11 +79,14 @@ function requestOf(session: Session): ModelRequest {
   }
 }
 
-export function apply(ctx: Context, config: { file: string }, port: NodeJS.Process = process) {
+export function apply(ctx: Context, config: { file: string }, port?: HostPluginPort | NodeJS.Process) {
   if (!config?.file) throw new Error(`${name}: config.file (the trace.db path) is required`)
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
   const db = openTraceDb({ file: config.file })
   const publish = (call: ModelCallSummary) => {
-    if (typeof port.send === 'function') port.send({ type: 'trace_model_call', version: 1, sessionId: call.sessionId, call })
+    if (channelPort && typeof channelPort.send === 'function') {
+      channelPort.send({ type: 'trace_model_call', version: 1, sessionId: call.sessionId, call })
+    }
   }
 
   const callSeqBySession = new Map<string, Map<string, TrackedCall>>()

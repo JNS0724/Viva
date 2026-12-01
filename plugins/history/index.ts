@@ -1,15 +1,17 @@
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { createHistoryChannel } from './lib/channel.ts'
 export const name = 'viva-history'
-export const inject = ['tools']
+export const inject = ['tools', 'vivaHost']
 export const Config = z.object({})
 /** search_conversations: what was said in Viva's timeline before, asked of the app (src/backend/history-channel.ts). */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') return
-  const channel = createHistoryChannel({ send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) })
-  port.channel?.unref?.()
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') return
+  const channel = createHistoryChannel({ send: channelPort.send.bind(channelPort), on: channelPort.on.bind(channelPort), off: channelPort.off.bind(channelPort) })
+  channelPort.channel?.unref?.()
   ctx.effect(() => () => channel.close(), 'history channel')
   const output = {
     schema: { type: 'object' as const, additionalProperties: false, properties: { text: { type: 'string' as const, required: true as const } } },

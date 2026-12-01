@@ -84,19 +84,19 @@ sequenceDiagram
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/shared/request-routing/header.ts`、`protocol.ts`、`channel.ts` | 宿主和插件共用的部分：请求头、路由协议与回执、路由通道的消息 |
+| `src/shared/request-routing/header.ts`、`protocol.ts`、`channel.ts` | 宿主和插件共用的部分：请求头、路由协议与回执、模态与决策结果类型 |
+| `src/shared/dsh-host-protocol.ts`、`src/shared/node/dsh-ipc-transport.ts` | 宿主与 `viva-host` 的单通道 JSON-RPC 2.0 协议与本机鉴权传输（含 `routing.bind`、`routing.decide`、`viva_stream` 帧与背压增量合并） |
 | `src/backend/request-store.ts`、`request-runtime.ts` | `app.db` 里的请求、决策和动作；接收请求、接受决策、执行任务动作并逐个留下回执、结束一轮的请求、启动时恢复 |
-| `src/backend/routing-channel.ts` | 宿主一侧的通道：带确认的角色绑定；把决策交给请求运行时，再把结果答复给插件 |
 | `src/backend/main-session-coordinator.ts` | 主会话单点调度器：隔离用户轮与汇报轮、保证排队的用户消息优先于后台回报、管理轮次身份与停止恢复 |
-| `src/backend/acp-bridge.ts` | 主会话每次 prompt 前先绑定；原话和插话都带上各自的请求头；用户停止、离开会话时按 `turnId` 结束这一轮的请求 |
+| `src/backend/dsh-bridge.ts` | 主会话每次 prompt 前先经单通道绑定角色；原话和插话都带上各自的请求头；把 `routing.decide` 交给请求运行时；用户停止、离开会话时按 `turnId` 结束这一轮的请求 |
 | `src/backend/app-plugins.ts` | 由同一组段落拼成的两份人设：profile 的给任务和定时运行；主会话的由 `viva-routing` 换上，不叠加 |
+| `plugins/host/index.ts`、`plugins/host/lib/turn-stream.ts`、`plugins/host/lib/service.ts` | 单通道宿主适配器：统一驱动 `@deepseek-ai/dsh-agent` 会话生命周期，并在同一有序流上执行输出门控与流式结算 |
 | `plugins/routing/lib/ledger.ts` | 本轮的三阶段请求账本（`enqueue` → `register` → `decide`），纯函数，不可变 |
 | `plugins/routing/lib/policy.ts` | 工具分层，以及应用变更的放行 |
-| `plugins/routing/lib/commit.ts`、`host.ts` | 模型看到的 `commit_route`；插件一侧的通道 |
-| `plugins/routing/lib/assistant-stream.ts` | 带输出门控的 stream 契约，回答到达应用的唯一途径 |
-| `plugins/routing/index.ts` | 把 DSH 的事件接到以上模块 |
+| `plugins/routing/lib/commit.ts` | 模型看到的 `commit_route` 参数与说明 |
+| `plugins/routing/index.ts` | 把 DSH 的事件与门控规则接到 `ctx.vivaHost` 和以上模块 |
 
-插件不导入应用的组装入口；宿主和插件共用的契约只放在 `src/shared/request-routing`；模块之间没有循环依赖。这三条由模块边界测试检查。
+插件不导入应用的组装入口；宿主和插件共用的契约只放在 `src/shared`；模块之间没有循环依赖。这三条由模块边界测试检查。
 
 ## 4 请求
 
@@ -216,7 +216,7 @@ goals 和 actions 对不上时，按下表补：
 
 只有拿到回答许可、并且在许可之后的步骤，才显示文字；还有已吸收进本轮步骤的请求在等主 agent 决策时，这一步不显示。仍在 `next-step` 队列里等待下一步吸收的插话不挡住当前步骤正在流式输出的回答。是否显示在每次流式输出开始时决定，开始之后到达的插话不会截断它。独立的后台结果汇报轮（不含用户请求）照常显示，且汇报轮拒绝 `commit_route` 以防把 `<task-output>` 误路由为新动作。没有许可的步骤，流式输出保留开始和结束，只清空内容。
 
-应用不显示 ACP 送来的那一份文字。插件没有确认输出的调用，撤回已显示的内容，并以错误结束。界面和会话库里不会出现请求头、路由 JSON 或调度说明。
+`viva-host` 是模型文字与工具事件送往应用的唯一单通道出口，不存在第二份旁路文本副本。门控在中途失效或未完成结算的调用会撤回已显示的临时内容，并以错误结束。界面和会话库里不会出现请求头、路由 JSON 或调度说明。
 
 ## 9 插话与轮次隔离
 

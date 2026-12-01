@@ -252,6 +252,11 @@ export interface HostToBackendRequests {
   }
 }
 
+/** Ordered notifications pushed from Viva Backend to DSH (`plugins/host` plugin multiplexer). */
+export interface BackendToHostNotifications {
+  'plugin.message': unknown
+}
+
 /** Ordered notifications pushed from DSH (`plugins/host` / `plugins/routing`) to Viva Backend. */
 export interface HostToBackendNotifications {
   'session.update': {
@@ -263,6 +268,7 @@ export interface HostToBackendNotifications {
   }
   'report.event': HostReportEvent
   'routing.budgetNotice': Readonly<Record<string, unknown>>
+  'plugin.message': unknown
 }
 
 export class HostRpcError extends Error {

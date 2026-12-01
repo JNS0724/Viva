@@ -4,6 +4,7 @@ import { createRpcPeer, type LocalIpcServer, type RpcPeer } from '../../src/shar
 
 export interface FakeHostChild extends EventEmitter {
   readonly stderr: PassThrough
+  readonly sentMessages: unknown[]
   pid: number
   connected: boolean
   killed: boolean
@@ -17,7 +18,8 @@ export interface FakeHostChild extends EventEmitter {
 }
 
 export function createInMemoryHostIpc(): {
-  readonly ipcFactory: () => Promise<LocalIpcServer>
+  readonly ipcFactory: (options?: { onPeer?: (peer: RpcPeer) => void }) => Promise<LocalIpcServer>
+  readonly backendPeer: RpcPeer
   readonly hostPeer: RpcPeer
   readonly closePair: () => void
 } {
@@ -41,30 +43,37 @@ export function createInMemoryHostIpc(): {
     hostPeer.close()
   }
   return {
+    backendPeer,
     hostPeer,
     closePair,
-    ipcFactory: async () => ({
-      endpoint: '/in-memory/host.sock',
-      token: '0'.repeat(64),
-      waitForPeer: async () => backendPeer,
-      close: async () => { closePair() },
-    }),
+    ipcFactory: async options => {
+      options?.onPeer?.(backendPeer)
+      return {
+        endpoint: '/in-memory/host.sock',
+        token: '0'.repeat(64),
+        waitForPeer: async () => backendPeer,
+        close: async () => { closePair() },
+      }
+    },
   }
 }
 
 export function createFakeHostChild({ pid = 4321 }: { pid?: number } = {}): FakeHostChild {
   const emitter = new EventEmitter()
   const stderr = new PassThrough()
+  const sentMessages: unknown[] = []
   const signals: Array<NodeJS.Signals | number | undefined> = []
   const child = Object.assign(emitter, {
     stderr,
+    sentMessages,
     pid,
     connected: true,
     killed: false,
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
     signals,
-    send(_message: unknown, callback?: (err: Error | null) => void) {
+    send(message: unknown, callback?: (err: Error | null) => void) {
+      sentMessages.push(message)
       callback?.(null)
       return true
     },

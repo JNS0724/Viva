@@ -6,7 +6,7 @@
 
 ## 1. 概述
 
-Viva 是一个桌面 AI 助手：Electron 应用，对话由内嵌的 dsh（DeepSeek Harness）通过 ACP 驱动。2026-11 的重构把它拆成两个进程，让后端可以单独演进，将来迁到云上。
+Viva 是一个桌面 AI 助手：Electron 应用，对话由内嵌的 dsh（DeepSeek Harness）经单通道本地宿主协议驱动。2026-11 的重构把它拆成两个进程，让后端可以单独演进，将来迁到云上。
 
 这次重构要达到四个目标：
 
@@ -19,7 +19,7 @@ Viva 是一个桌面 AI 助手：Electron 应用，对话由内嵌的 dsh（Deep
 
 ## 2. 总体结构
 
-Viva 由四部分组成，每一部分只和相邻的部分说话。页面只通过 IPC 找外壳，外壳只经回环协议找后端，后端只经 ACP 和插件通道找 dsh。
+Viva 由四部分组成，每一部分只和相邻的部分说话。页面只通过 IPC 找外壳，外壳只经回环协议找后端，后端只经一条双向鉴权的本机 `node:net` 单通道协议找 dsh（子进程 IPC 仅用于一次性启动引导）。
 
 ```mermaid
 flowchart TB
@@ -33,23 +33,23 @@ flowchart TB
     b1["<b>事件内核</b><br/>信号 → 路由 → apply<br/>改动和事件同一事务写入"]
     b2["<b>对话与后台任务</b><br/>conversation-session：屏幕上的话题<br/>TaskRuntime：任务的唯一写者<br/>历史、设置、模型、记忆客户端"]
     b3["<b>定时与副作用队列</b><br/>schedule-runs、无人值守的运行<br/>副作用队列"]
-    b4["<b>dsh 与 ACP</b><br/>dsh-lifecycle 启动和重启 dsh<br/>acp-bridge、acp-operations、acp-task-sessions"]
+    b4["<b>dsh 宿主桥接</b><br/>dsh-lifecycle 启动和重启 dsh<br/>dsh-bridge、dsh-operations、dsh-task-sessions"]
   end
   subgraph dsh["dsh 进程（后端的子进程）"]
-    d1["<b>Viva 自带插件</b><br/>12 个 viva-*，按约定通信<br/>记忆插件持有 owner，过程插件写过程库"]
+    d1["<b>Viva 自带插件</b><br/>13 个 viva-*，经 viva-host 单通道通信<br/>记忆插件持有 owner，过程插件写过程库"]
     d2["<b>用户插件</b><br/>经插件管理器安装<br/>运行中即可启停"]
     d3["<b>工具与沙箱</b><br/>dsh 的档位与沙箱<br/>需要时经用户授权"]
   end
   pages -- "IPC：每个调用按契约校验" --> shell
   shell -- "回环 HTTP（令牌、序号）<br/>rpc · control · blob · image" --> backend
   backend -- "SSE（编号、mark）<br/>宿主调用 · 断线补发" --> shell
-  backend <-->|"ACP（stdio）+ 插件的 IPC 通道"| dsh
+  backend <-->|"单通道本机 IPC（node:net JSON-RPC 2.0）"| dsh
 ```
 
 - **页面**（`src/renderer`）：主窗口和桌面岛，跑在沙箱里，没有 Node。只负责显示和交互，状态由后端推送。
 - **外壳**（`src/shell`，Electron 主进程）：应用的生命周期、窗口、托盘、桌面岛、快捷键、通知、对话框和系统钥匙串。它把页面的调用校验后转给后端，并执行后端要桌面做的事。
-- **后端**（`src/backend`，Electron 以 Node 身份运行的子进程）：负责事件内核、历史、任务、定时、设置、模型、插件管理，以及记忆客户端和 worker 监管，不持有在线记忆 owner。`dsh-lifecycle.ts` 启动和重启 dsh，`acp-bridge.ts` 管进程、MCP 和屏幕上的会话，`acp-operations.ts` 管进行中的 prompt，`acp-task-sessions.ts` 管任务的会话。这些模块的创建、连线和关闭由 `compose.ts` 负责；它自己仍协调一部分功能（设置、MCP 变更、定时）。它运行时不导入 `electron`，桌面能力只通过 `HostCapabilities`（`src/backend/host.ts`）拿到。
-- **dsh**（后端的子进程）：真正跑对话的 agent，加载 12 个 Viva 自带插件和用户装的插件。`viva-memory` 在这里观察会话事件并查询独立记忆 worker；独立 DSH 和 DSH Web 使用同一插件与记忆核心，无须 Viva 后端。
+- **后端**（`src/backend`，Electron 以 Node 身份运行的子进程）：负责事件内核、历史、任务、定时、设置、模型、插件管理，以及记忆客户端和 worker 监管，不持有在线记忆 owner。`dsh-lifecycle.ts` 启动和重启 dsh，`dsh-bridge.ts` 管进程、MCP 和屏幕上的会话，`dsh-operations.ts` 管进行中的 prompt，`dsh-task-sessions.ts` 管任务的会话。这些模块的创建、连线和关闭由 `compose.ts` 负责；它自己仍协调一部分功能（设置、MCP 变更、定时）。它运行时不导入 `electron`，桌面能力只通过 `HostCapabilities`（`src/backend/host.ts`）拿到。
+- **dsh**（后端的子进程）：真正跑对话的 agent，基于 `@deepseek-ai/dsh-base` 加载 13 个 Viva 自带插件和用户装的插件。`viva-host` 直接驱动 `@deepseek-ai/dsh-agent` 并承载统一本地 IPC 通道；`viva-memory` 在这里观察会话事件并查询独立记忆 worker；独立 DSH 和 DSH Web 使用同一插件与记忆核心，无须 Viva 后端。
 
 这样划分的好处是，后端没有任何按桌面写死的代码。以后把它搬到云上，只需要换掉两端之间的传输和鉴权，见第 10 节。
 
@@ -137,26 +137,27 @@ flowchart TB
 
 Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进程，用应用自己的 Electron 运行，home 在应用数据目录的 `dsh/` 下；用户自己的 `~/.dsh` 平时不读不写，只有用户主动导入时才读。
 
-**启动入口。** dsh 由应用自己的入口 `src/backend/dsh-entry.ts` 启动，它调用 dsh 导出给安装方的 `runCli`（`@deepseek-ai/dsh/lib/bin.js`）。启动前，后端经 IPC 通道发一条 `viva_launch`（`src/backend/dsh-launch.ts`），内容是插件管理器用的 pnpm、它带的参数（把 pnpm 知道的每个 scope 都指到公司源）和只给这个 pnpm 的环境变量（dsh 的 `packageManager`）。公司插件源的令牌就走这条路，不放进 dsh 的环境变量：同一用户的其他程序能读到 dsh 的环境，代理执行的命令也会继承它。入口 10 秒内没收到这条消息，就按 dsh 自己的方式启动。设置了 `DSH_BIN` 时直接运行它，不经这个入口。
+**启动入口。** dsh 由应用自己的入口 `src/backend/dsh-entry.ts` 启动，它调用 dsh 导出给安装方的 `runCli`（`@deepseek-ai/dsh/lib/bin.js`）。启动前，后端经子进程 IPC 发一条一次性引导消息 `viva_launch`（`src/backend/dsh-launch.ts`），内容是插件管理器用的 pnpm、它带的参数（把 pnpm 知道的每个 scope 都指到公司源）、只给这个 pnpm 的环境变量（dsh 的 `packageManager`），以及 `viva-host` 连接本机单通道 socket 所需的端点和随机鉴权令牌（收到后 `dsh-entry.ts` 立即 `unref` 父子进程 IPC，运行期消息全部走 `node:net` 单通道，子进程 `stdin` / `stdout` 保持空闲）。公司插件源的令牌就走这条路，不放进 dsh 的环境变量：同一用户的其他程序能读到 dsh 的环境，代理执行的命令也会继承它。入口 10 秒内没收到这条消息，就按 dsh 自己的方式启动。设置了 `DSH_BIN` 时直接运行它，不经这个入口。
 
-**自带插件。** 12 个 `viva-*` 插件随应用发布（清单在 `src/backend/app-plugins.ts`）。每个插件声明一个带版本的约定，应用启动时检查版本对不对：
+**自带插件。** 13 个 `viva-*` 插件随应用发布（清单在 `src/backend/app-plugins.ts`）。每个插件声明一个带版本的约定，应用启动时检查版本对不对：
 
 | 约定 | 插件做什么 |
 | --- | --- |
+| `host` | `viva-host`：单通道宿主桥接插件，直接驱动 `@deepseek-ai/dsh-agent` 会话生命周期（新建、恢复、关闭、模型切换、提问、取消、插话 `session.steer`、回退分叉 `session.fork`）、门控后的流式事件与工具状态、权限审批、后台回报落盘核实（`report.status` / `report.event`），并为其它自带插件提供复用的 `plugin.message` 端口 |
 | `memory` | 独立 owner、会话摄取、文件写入/遗忘/检索、daily/dream、有时限的上下文检索；宿主通道供 Viva 客户端访问 |
 | `trace` | 把每轮的工具调用、思考和模型请求记进 `trace.db` |
-| `tasks` | 后台任务的查询工具（`list_background_tasks`、`get_background_task`）和定时的工具（`schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete`）；范围由后端按会话限定（主会话可跨工作目录查询全部后台任务并按可选 `cwd` 过滤，后台任务只能查询自身；定时任务仍限定在当前项目）。开始、停止任务和给任务发话不是工具，由主会话的路由决定交给后端去做（§11.1） |
+| `tasks` | 后台任务的查询工具（`list_background_tasks`、`get_background_task`、`get_session_state`、`answer_background_task`）和定时的工具（`schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete`）；范围由后端按会话限定（主会话可跨工作目录查询全部后台任务并按可选 `cwd` 过滤，后台任务只能查询自身；定时任务仍限定在当前项目）。开始、停止任务和给任务发话不是工具，由主会话的路由决定交给后端去做（§11.1） |
 | `history` | 让模型查以前的对话 |
-| `stream` | `viva-routing`：主会话的请求路由（[路由设计](agent-routing-design.zh-CN.md)）。把主会话收窄到路由、上下文和应用设置的工具，并换上主会话的人设；`commit_route` 的决定交给后端（`request-runtime.ts`）接受和执行；只显示获准回答的文字。它同时是回答流式内容交给应用的唯一途径 |
-| `questions` | 模型向用户提问的卡片（后台任务用；主会话用 `clarify` 在文字里提问） |
-| `steer` | 一轮进行中用户插话：原话带上请求头、前加「【插话】」送进去（`steer-channel.ts`），作为一条单独的请求路由。后台结果也走这条路插进正在跑的一轮（§11.5） |
-| `fork` | 回到早先某一点重新来过 |
+| `stream` | `viva-routing`：主会话的请求路由（[路由设计](agent-routing-design.zh-CN.md)）。把主会话收窄到路由、上下文和应用设置的工具，并换上主会话的人设；`commit_route` 的决定经 `viva-host` 交给后端（`request-runtime.ts`）接受和执行；向 `viva-host` 注册输出门控，只显示获准回答的文字 |
+| `questions` | 模型向用户提问的卡片（后台任务与澄清工具共用） |
+| `steer` | `viva-steer`：在每步发送前将传输层 `【Viva 元数据：…】` 剥离写入 `UserMessage.source`，并在非用户轮隔离 `web_search` 的历史提问上下文（插话和后台回报核实由 `viva-host` 直接承载） |
 | `config` | 模型在对话里接入 MCP 服务器、新建或安装 skill，经用户批准 |
 | `permission` | 用户选的权限档位（完全、自动、工作区修改、仅可查看），用到 dsh 打开的每个会话；各档位允许什么完全由 dsh 的沙箱和审批预设决定，应用不另加规则 |
 | `plugins` | dsh 插件管理器的入口，供「能力 · 插件」使用 |
-| `mcp` | `viva-mcp`：用户的 MCP 服务器交给 dsh 的 MCP 管理器（`dsh-mcp-manager`），整个 dsh 只连一次、各会话共用，而不是每个会话各连一遍。应用在插件启动时和每次改动时把整组服务器经 IPC 发过去（`mcp-desk.ts`），密钥只在内存里；插件逐个注册，状态变化报回应用，「能力 · MCP」显示并能「重试」 |
+| `mcp` | `viva-mcp`：用户的 MCP 服务器交给 dsh 的 MCP 管理器（`dsh-mcp-manager`），整个 dsh 只连一次、各会话共用，而不是每个会话各连一遍。应用在插件启动时和每次改动时把整组服务器经单通道发过去（`mcp-desk.ts`），密钥只在内存里；插件逐个注册，状态变化报回应用，「能力 · MCP」显示并能「重试」 |
+| `worktree` | `viva-worktree`：为并发后台会话在 `.agents/worktrees/` 下分配隔离 Git 工作树，并拦截跨工作树的写入 |
 
-插件和应用之间走 dsh 启动时打开的 IPC 通道，每个约定各有自己的消息格式（如 `plugins/tasks/lib/channel.ts`）。
+各插件与应用之间的调用与通知统一复用 `viva-host` 建立的双向鉴权本机 `node:net` JSON-RPC 2.0 单通道（`src/shared/dsh-host-protocol.ts`、`src/shared/node/dsh-ipc-transport.ts`），按各自约定的消息格式通信（如 `plugins/tasks/lib/channel.ts`），共享同一条有序流与写缓冲背压。
 
 **两层配置。** 应用每次启动都重写 `$DSH_HOME/viva.patch.yml`，用 `--patch` 叠在最上面。里面是人设、自带插件（按入口文件的 file URL 加载，不进 profile 的依赖列表）、插件配置，以及原样重述的 dsh-base 安全行。profile 自己的 `cordis.patch.yml` 留给用户和 dsh 的插件管理器，应用只在它不存在时写一个空的 `[]`。所以组合包和用户层都改不掉应用的安全行。
 
@@ -172,7 +173,7 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 
 **升级 dsh 时要复查。**
 
-- `viva-routing` 依赖 dsh 的内部事件，不是通用的 ACP 扩展。dsh 固定在 `0.2.2-rc.2`，它的 ACP 适配器只转发完整的块。升级后用真实 dsh 和延迟 SSE 重跑 `test/stream-runtime.test.ts`：第一段文字要先于回答完成到达，取消要保留已提交的部分；再跑 `test/tasks-routing-dsh.test.ts`：第一步组装前已经收窄。流式通道中途失败时，撤回这次调用的临时内容，这次调用以错误结束；ACP 的文字从不直接显示，否则路由步骤的文字会漏出来。
+- `viva-host` 与 `viva-routing` 依赖 dsh 的内部事件，直接驱动 `@deepseek-ai/dsh-agent`（dsh 固定在 `0.2.2-rc.2`）。升级后用真实 dsh 和延迟 SSE 重跑 `test/stream-runtime.test.ts`：第一段文字要先于回答完成到达，取消要保留已提交的部分；再跑 `test/tasks-routing-dsh.test.ts`：第一步组装前已经收窄。门控撤销或流式通道中途失败时，撤回这次调用的临时内容，这次调用以错误结束，避免路由步骤的文字漏出。
 - 升级 DSH 后检查记忆通道。确认删除的文件不会在新检索中出现，已有聊天仍可恢复，记忆 worker 离线时聊天照常运行。
 
 **几项定下来的取舍。**
@@ -242,11 +243,11 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 | 目录 | 放什么 | 规则 |
 | --- | --- | --- |
 | `src/shell` | 外壳模块：入口 `main.ts`、窗口、托盘、桌面岛、快捷键、后端的客户端和 keeper、数据密钥、图片协议的注册 | 运行时只引用后端的 `wire.ts` 和 `envelope.ts`；其它后端模块只引类型 |
-| `src/backend` | 后端的入口 `server.ts`、组装 `compose.ts`、事件内核、各存储和通道、acp-bridge 等 | 运行时不导入 `electron`，不加载 `src/shell` |
-| `src/shared` | 两个进程和页面都用的代码：IPC 契约、i18n、图片 id、重启退避 | 不用 Node，页面也能跑 |
-| `src/shared/node` | 两个进程共用、要用 Node 的代码，现在只有应用根目录的计算 | 页面的 tsconfig 不包含它 |
+| `src/backend` | 后端的入口 `server.ts`、组装 `compose.ts`、事件内核、各存储和通道、`dsh-bridge` 等 | 运行时不导入 `electron`，不加载 `src/shell` |
+| `src/shared` | 两个进程和页面都用的代码：IPC 契约、单通道宿主协议、i18n、图片 id、重启退避 | 不用 Node，页面也能跑 |
+| `src/shared/node` | 两个进程和宿主插件共用的 Node 代码：应用根目录计算、单通道 JSON-RPC 传输与鉴权引导 | 页面的 tsconfig 不包含它 |
 | `src/renderer`、`src/preload` | 页面和预加载脚本 | 后端推来的东西只从一处进：`agent-event-decoder.ts` 把它解成封闭的 `AgentEvent` 联合，不认识的帧直接拒掉；action 也是封闭联合。状态在 `*-state.ts`（纯函数），IPC 在 `*-actions.ts`，DOM 用 `h()` 搭，不写 `innerHTML` |
-| `plugins/*` | 12 个自带 dsh 插件 | 按各自的约定和应用通信 |
+| `plugins/*` | 13 个自带 dsh 插件 | 按各自的约定经单通道和应用通信 |
 
 守住这些边界的测试：
 
@@ -297,7 +298,7 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 | --- | --- |
 | `start(title, brief)` | 在请求所在对话的工作目录里开一个全新的 dsh 会话，交代就是它的第一条消息，`title` 是卡片标题；屏幕上已换成别的对话时不开，回执记为失败 |
 | `stop(taskId)` | 停下它这一轮；任务还在，之后还能再发消息 |
-| `message(taskId, text)` | 正在跑的任务，这句话插进它这一轮；已经做完、停下或失败的，作为它的下一个问题；上次 Viva 退出时没做完（已中断）的，先按 id 用 ACP 的 `session/resume` 接回来 |
+| `message(taskId, text)` | 正在跑的任务，这句话插进它这一轮；已经做完、停下或失败的，作为它的下一个问题；上次 Viva 退出时没做完（已中断）的，先按 id 用 `viva-host` 的 `session.resume` 接回来 |
 
 - 交代要能独立成立：目标、所需的背景、文件路径、报错信息、限制条件和输出语言。卡片把交代显示为任务的第一条消息；标题取决策里的任务名，没有任务名时取对应的目标。
 - 同时最多 5 个在跑，接着问和接着做也算。满了时回执写明"已满"，主 agent 如实告诉用户，不排队。只有请求所在工作目录里的任务能被停止或发话。任务的会话不能开始、停止其他任务，也不能给它们发消息，它的查询只看得到自己。
@@ -336,10 +337,10 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 主对话管着所有后台任务，不管屏幕上是哪个话题，它的人设也这样说明：每个结果都由它告诉用户，并先说清是哪件任务。
 
 1. 一次运行结束：TaskRuntime 在同一个事务里存下它怎样结束、记下 `task.ended`，并按这次运行排一个 `report`（`reportId`：`taskId` 加 `runId`）。回报送出前任务被接着问，这份回报就取消。
-2. 回报立刻执行；差不多同时结束的几次运行合在一起（`src/backend/task-reports.ts`）。主对话正有一轮在跑：结果插进这一轮（`viva-steer`），标明不是用户说的话，并附上任务的背景（它被要求做什么、来自哪个话题、何时由谁开始）。否则单独开一轮，带上说明。现在送不了（dsh 正在重启、会话正在切换）：稍后再送。
-3. **送达不等于读到。** 回报的消息写进会话历史、并且会话已落盘（`sessions.flush` 返回 true）之后，才算完成，这时 `viva-steer` 报 `read`。从收件箱里被丢掉的报 `dropped`，会再送一次。每次送达之前，`viva-steer` 先在会话里查这份回报（按它的 `viva-report` 来源，或 Viva 给这个会话登记过的凭据，从不按正文里的字）：在历史里找到了，就确认；在等候中找到了，就不再送。回报送去哪里，在送出之前就存下；切换话题后，先回到那里核对。
+2. 回报在主对话空闲且没有排队的用户消息时以独立的汇报轮执行；差不多同时结束的几次运行合在一起（`src/backend/task-reports.ts`），标明不是用户说的话，并附上任务的背景（它被要求做什么、来自哪个话题、何时由谁开始）。现在送不了（用户轮正在进行、dsh 正在重启、会话正在切换）：等空闲后再送。
+3. **送达不等于读到。** 回报的消息写进会话历史、并且会话已落盘（`sessions.flush` 返回 true）之后，才算完成，这时 `viva-host` 报 `read`。从收件箱里被丢掉的报 `dropped`，会再送一次。每次送达之前，`viva-host` 先在会话里查这份回报（按历史遗留的 `viva-report` 来源，或 Viva 给这个会话登记过的凭据，从不按正文里的字）：在历史里找到了，就确认；在等候中找到了，就不再送。回报送去哪里，在送出之前就存下；切换话题后，先回到那里核对。
 4. 重启之后，未完成的回报在主会话连上后送达，不论过了多久，也不论用户有没有在后台页打开过这个任务。
-5. **记录。** 对话里，送达的结果显示为一条可折叠的记录，展开是模型拿到的原文（`src/renderer/view/report-record.ts`）。记录不是消息：它只有后端一个写入者，存在单独的表里（`report_records`）。回报读到时，记录写给它实际投递的那个会话所在的对话，连同当时这个对话已存的消息条数（即它的位置），和回报完成在同一个事务里（`src/backend/report-records.ts`）。窗口只负责画（`src/renderer/report-state.ts`）：实时显示时，`viva-steer` 一说说明已写进历史（`report_written`）就画出来；重新载入时，画在它之前那些消息之后。空白话题会随第一条记录一起存下；回退、或切回折叠的路径时，两条路径共有那一段的记录跟着继续的路径走。同一份回报只记一次。重新载入时，一条在回答还在流式输出时到达的记录，会画在那条回答上方。
+5. **记录。** 对话里，送达的结果显示为一条可折叠的记录，展开是模型拿到的原文（`src/renderer/view/report-record.ts`）。记录不是消息：它只有后端一个写入者，存在单独的表里（`report_records`）。回报读到时，记录写给它实际投递的那个会话所在的对话，连同当时这个对话已存的消息条数（即它的位置），和回报完成在同一个事务里（`src/backend/report-records.ts`）。窗口只负责画（`src/renderer/report-state.ts`）：实时显示时，`viva-host` 一说说明已写进历史（`report_written`）就画出来；重新载入时，画在它之前那些消息之后。空白话题会随第一条记录一起存下；回退、或切回折叠的路径时，两条路径共有那一段的记录跟着继续的路径走。同一份回报只记一次。重新载入时，一条在回答还在流式输出时到达的记录，会画在那条回答上方。
 
 ### 11.6 界面
 
@@ -370,7 +371,7 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 两种故障分开：
 
 - **后端重启。** shell 会重载窗口（`src/shell/main.ts` 的 `backendUp`），窗口按首次加载打开（§11.3）。旧窗口的状态、以及它还在途的调用，一概不保留。已完成。
-- **推送通道断开、后端仍在（同一代次）。** shell 重新订阅（`listenTo`）：`stored` 回调推进游标，它执行过的最后一个宿主调用之后的调用先补发（`after`，`src/backend/remote-host.ts`），所以窗口按顺序收到每条推送，不需要恢复，也不重载。只有错过的调用超过后端保留的数量（调用编号出现缺口，`src/shell/backend-client.ts` 的 `lost`），shell 才重载窗口，窗口在同一个后端和 dsh 上按首次加载打开（§11.3）。页面先订阅实时通道、再做读取，所以加载期间推送的内容都由读取覆盖：历史、它的任务（§11.3）、agent 信息，以及屏幕上的对话在等用户的事（`agent:waits`：dsh 仍在等的批准、问题和密钥，来自 `src/backend/acp-bridge.ts` 的 `sessionWaits`），可以批准、拒绝、回答或填写。后端把这些放在实时通道上发（`waits`），不放在调用的应答里：应答之后才发出的推送可能先到页面，但推送之间保持顺序，所以 `waits` 就落在推送序列里它该在的位置，反映那一刻的状态。在它之前提出或关闭的，它里面相应地有或没有；在它之后的随后到达（`src/renderer/waits-state.ts`）。已经显示着的、或者在本页已回答而 dsh 还没收到答复的，不会再问。批准的 id 带上本次 dsh 启动自己的标记（`permission-broker.ts`），重启后的 dsh 发来的请求不会被当成旧的。只有这条路径有限制：缺口开始时屏幕上的对话正在流式输出、还没存下的内容不会再显示（进行中的一轮没有来源），仍在进行的一轮从重载起显示。已完成。
+- **推送通道断开、后端仍在（同一代次）。** shell 重新订阅（`listenTo`）：`stored` 回调推进游标，它执行过的最后一个宿主调用之后的调用先补发（`after`，`src/backend/remote-host.ts`），所以窗口按顺序收到每条推送，不需要恢复，也不重载。只有错过的调用超过后端保留的数量（调用编号出现缺口，`src/shell/backend-client.ts` 的 `lost`），shell 才重载窗口，窗口在同一个后端和 dsh 上按首次加载打开（§11.3）。页面先订阅实时通道、再做读取，所以加载期间推送的内容都由读取覆盖：历史、它的任务（§11.3）、agent 信息，以及屏幕上的对话在等用户的事（`agent:waits`：dsh 仍在等的批准、问题和密钥，来自 `src/backend/dsh-bridge.ts` 的 `sessionWaits`），可以批准、拒绝、回答或填写。后端把这些放在实时通道上发（`waits`），不放在调用的应答里：应答之后才发出的推送可能先到页面，但推送之间保持顺序，所以 `waits` 就落在推送序列里它该在的位置，反映那一刻的状态。在它之前提出或关闭的，它里面相应地有或没有；在它之后的随后到达（`src/renderer/waits-state.ts`）。已经显示着的、或者在本页已回答而 dsh 还没收到答复的，不会再问。批准的 id 带上本次 dsh 启动自己的标记（`permission-broker.ts`），重启后的 dsh 发来的请求不会被当成旧的。只有这条路径有限制：缺口开始时屏幕上的对话正在流式输出、还没存下的内容不会再显示（进行中的一轮没有来源），仍在进行的一轮从重载起显示。已完成。
 
 ### 12.2 定时任务
 
@@ -378,7 +379,7 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 
 - **只有一种定时：时间加一段提示词。** 模型根据对话写好提示词，用卡片提出（什么时候、做什么），用户同意才保存。时间可以是一次（`at`）、每天、每周或 cron，复用 `dsh-schedule` 的记录格式和到期计算（含时区与夏令时规则）。
 - **以自然语言为中心。** 定时的建立、修改、暂停、删除都靠对话（`schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete`），新建仍必须由用户在卡片上同意。
-- **无人值守执行。** 到点时，提示词在创建时的工作目录里单开一个标为「无人值守」的会话运行，按用户选的权限档位执行；按那个档位本该询问用户的一律拒绝，因为没人在场回答（`acp-bridge.ts` 对无人值守会话的授权请求直接取消）。这个会话不是后台任务：它的事件只交给这次运行（`unattended-runs.ts`），这一轮结束就关掉。
+- **无人值守执行。** 到点时，提示词在创建时的工作目录里单开一个标为「无人值守」的会话运行，按用户选的权限档位执行；按那个档位本该询问用户的一律拒绝，因为没人在场回答（`dsh-bridge.ts` 对无人值守会话的授权请求直接取消）。这个会话不是后台任务：它的事件只交给这次运行（`unattended-runs.ts`），这一轮结束就关掉。
 - **可靠运行与直投主对话。** 到点的实例在同一个事务里从 `schedules` 取出并存进 `schedule_runs`，没跑完的下次启动接着补跑，错过的按到点逐次补齐。失败的运行最多重试三次，仍未成功则产出失败说明；开始前已暂停或删除的直接放弃；回答拿到了但投递尚未入队的，按递增间隔重试落盘，不再重复调用模型（`schedule-runs.ts`）。在 `schedule.ran` 的事务里，`compose.ts` 同时往 `effects` 排入一条 `report`（`taskId` 为 `schedule:<scheduleId>`，`by: 'schedule'`）和一条 `schedule-notice` 桌面通知。结果沿 `task-reports.ts` 与 `report_records` 同一条管线送回主对话（§11.5），点击桌面通知直接唤起 Viva 主窗口。
 - **界面归属。** 已保存的定时集中在 Hub 的独立子页面「定时任务」（`src/renderer/view/schedules-page.ts`）中管理，与「后台」分开，左侧按「接下来 / 已暂停」分组，右侧详情支持暂停、恢复和删除；对话里的定时结果记录卡片可一键跳到对应的定时详情。首页的「今天」卡片统计今天尚未到点的定时数，点击进入「定时任务」页选中下一项定时。独立的「动态」（`feed`）页、`feed_items` 表及插件数据源（`feed-source`）已剥离删除，不再设第二个收件箱。
 

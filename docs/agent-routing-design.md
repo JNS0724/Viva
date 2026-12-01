@@ -84,19 +84,19 @@ sequenceDiagram
 
 | Location | Contents |
 | --- | --- |
-| `src/shared/request-routing/header.ts`, `protocol.ts`, `channel.ts` | What the host and the plugin share: the request header, the routing protocol and receipts, the routing channel's messages |
+| `src/shared/request-routing/header.ts`, `protocol.ts`, `channel.ts` | What the host and the plugin share: the request header, the routing protocol and receipts, modality and decision types |
+| `src/shared/dsh-host-protocol.ts`, `src/shared/node/dsh-ipc-transport.ts` | Single-channel JSON-RPC 2.0 protocol and authenticated local transport between backend and `viva-host` (`routing.bind`, `routing.decide`, `viva_stream` frames, and backpressure-aware delta coalescing) |
 | `src/backend/request-store.ts`, `request-runtime.ts` | Requests, decisions, and actions in `app.db`; receiving requests, accepting decisions, carrying out task actions with a receipt each, ending a turn's requests, recovering at launch |
-| `src/backend/routing-channel.ts` | The host side of the channel: role binding with confirmation; decisions passed to the request runtime and answered |
 | `src/backend/main-session-coordinator.ts` | Single scheduler for the main session: isolates human turns and report turns, prioritizes queued human prompts ahead of background reports, and owns turn identity and stop recovery |
-| `src/backend/acp-bridge.ts` | Binds the main session before every prompt; puts each request header on the user's words and on interjections; ends a turn's requests by `turnId` when the user stops it or the session is left |
+| `src/backend/dsh-bridge.ts` | Binds the main session over the single channel before every prompt; puts each request header on the user's words and on interjections; forwards `routing.decide` to the request runtime; ends a turn's requests by `turnId` when the user stops it or the session is left |
 | `src/backend/app-plugins.ts` | Two personas built from the same parts: the profile's, for tasks and scheduled runs; the main session's, swapped in by `viva-routing` rather than layered on top |
+| `plugins/host/index.ts`, `plugins/host/lib/turn-stream.ts`, `plugins/host/lib/service.ts` | Thin single-channel host adapter: drives `@deepseek-ai/dsh-agent` session lifecycles directly and enforces the output gate and stream settlement on one ordered wire |
 | `plugins/routing/lib/ledger.ts` | The turn's three-stage request ledger (`enqueue` → `register` → `decide`), pure and immutable |
 | `plugins/routing/lib/policy.ts` | Tool layers and the grants for app changes |
-| `plugins/routing/lib/commit.ts`, `host.ts` | `commit_route` as the model sees it; the plugin side of the channel |
-| `plugins/routing/lib/assistant-stream.ts` | The stream contract with the output gate, the only way an answer reaches the app |
-| `plugins/routing/index.ts` | Wires DSH events to the modules above |
+| `plugins/routing/lib/commit.ts` | `commit_route` parameters and description as the model sees them |
+| `plugins/routing/index.ts` | Wires DSH events and output-gate rules into `ctx.vivaHost` and the modules above |
 
-The plugin does not import the app's composition root; contracts shared by the host and the plugin live only in `src/shared/request-routing`; modules have no import cycles. The module boundary tests check all three.
+The plugin does not import the app's composition root; contracts shared by the host and the plugin live only in `src/shared`; modules have no import cycles. The module boundary tests check all three.
 
 ## 4 Requests
 
@@ -216,7 +216,7 @@ When a handover fails (for example, all 5 task slots are taken), the turn does n
 
 Text shows only for steps after permission to answer was given, and a step shows nothing while any request already absorbed into the turn waits for the main agent's decision. An interjection still queued in `next-step` for the upcoming step does not hold back the current step's streaming answer. Whether a streaming attempt shows is decided when it starts, so an interjection that arrives later does not cut it off. A dedicated background report turn (which carries no user requests) shows as usual and refuses `commit_route` so `<task-output>` cannot be misrouted into new actions. For a step without permission, a streaming attempt keeps its start and end and only its content is emptied.
 
-The app never shows ACP's copy of the text. A call whose output the plugin did not confirm withdraws what it showed and ends in an error. Request headers, routing JSON, and dispatch notices never appear in the window or in the conversation database.
+`viva-host` is the single wire carrying model text and tool updates to the app, with no duplicate sideband copy. A call whose gate is revoked mid-turn or that fails to settle withdraws its provisional content and ends in an error. Request headers, routing JSON, and dispatch notices never appear in the window or in the conversation database.
 
 ## 9 Interjections and turn isolation
 

@@ -132,8 +132,8 @@ export function createDiagnosticChild({ component, send, observe, timeoutMs = DI
     })
     pending = { requestId, key, operation, promise, finish, expired: false }
     try { send(message, error => {
-      if (error && pending?.requestId === requestId) { pending.expired = true; finish({ ok: false, reason: 'closed' }) }
-    }) } catch { pending.expired = true; finish({ ok: false, reason: 'closed' }) }
+      if (error && pending?.requestId === requestId) { pending = undefined; finish({ ok: false, reason: 'closed' }) }
+    }) } catch { if (pending?.requestId === requestId) pending = undefined; finish({ ok: false, reason: 'closed' }) }
     return promise
   }
   function receive(raw: unknown): boolean {

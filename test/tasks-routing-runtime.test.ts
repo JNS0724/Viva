@@ -7,7 +7,9 @@ import { openAppDb } from '../src/backend/app-db.ts'
 import { createEventCore } from '../src/backend/event-core.ts'
 import { createRequestStore } from '../src/backend/request-store.ts'
 import { createRequestRuntime, type RequestTasks } from '../src/backend/request-runtime.ts'
-import { createRoutingDesk } from '../src/backend/routing-channel.ts'
+import { createDshBridge } from '../src/backend/dsh-bridge.ts'
+import { HOST_RPC_INTERNAL_ERROR, HostRpcError } from '../src/shared/dsh-host-protocol.ts'
+import { createFakeHostChild, createInMemoryHostIpc } from './fixtures/in-memory-host-ipc.ts'
 import { testRequests } from './fixtures/request-routing.ts'
 
 const reply = { goals: [{ goal: '解释', disposition: 'answer' }], actions: [{ kind: 'reply', scope: '解释' }] }
@@ -146,21 +148,61 @@ test('in the app database each change has its event, ids and kinds only; a relau
   second.app.close()
 })
 
-test('the app binds a main session and waits for the plugin; decisions go to the runtime and are answered', async () => {
-  const sent: Array<Record<string, unknown>> = []
+test('dsh-bridge binds main sessions over single-channel RPC, refuses prompts when bind fails, and answers routing.decide', async t => {
   const requests = testRequests()
-  const desk = createRoutingDesk({ send: message => sent.push(message as Record<string, unknown>), handlers: requests, timeoutMs: 20 })
-  const bound = desk.bind('s1')
-  desk.receive({ type: 'routing_bound', version: 1, id: sent[0]!.id })
-  await bound
-  await assert.rejects(desk.bind('s1'), /准备好|ready/, 'no plugin answering: the prompt does not go unnarrowed')
+  const { ipcFactory, hostPeer } = createInMemoryHostIpc()
+  let bindFails = false
+  let promptedCount = 0
+  const boundSessions: string[] = []
+  const bridgeEvents: Array<Record<string, unknown>> = []
+  hostPeer.onRequest('host.initialize', async () => ({ imagePromptEnabled: false, canResume: true }))
+  hostPeer.onRequest('session.create', async () => ({
+    sessionId: 's1',
+    configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'm', options: [] }],
+  }))
+  hostPeer.onRequest('routing.foreground', async () => ({}))
+  hostPeer.onRequest('routing.bind', async raw => {
+    if (bindFails) throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, 'viva-routing is not ready')
+    boundSessions.push((raw as { sessionId: string }).sessionId)
+    return {}
+  })
+  hostPeer.onRequest('session.prompt', async () => {
+    promptedCount += 1
+    return { stopReason: 'end_turn', finalReply: false }
+  })
+
+  let child: ReturnType<typeof createFakeHostChild> | undefined
+  const bridge = createDshBridge({
+    routing: requests,
+    dshBin: '/fake/dsh',
+    profile: 'viva',
+    overlay: '/fake/viva.patch.yml',
+    cwd: '/work',
+    ipcFactory,
+    spawnFn: (() => {
+      child = createFakeHostChild()
+      return child
+    }) as never,
+    emit: ev => bridgeEvents.push(ev),
+  })
+  t.after(async () => {
+    child?.exit(0)
+    await bridge.dispose()
+  })
+
+  await bridge.start()
+  await bridge.prompt('解释灰度发布')
+  assert.deepEqual(boundSessions, ['s1'])
+  assert.equal(promptedCount, 1)
+
+  bindFails = true
+  await bridge.prompt('再来一次')
+  assert.equal(promptedCount, 1, 'when routing.bind fails, session.prompt is never called unnarrowed')
+  assert.match(String(bridgeEvents.find(ev => ev.type === 'error')?.message ?? ''), /准备好|ready/)
+
   const id = requests.receive({ ...where, kind: 'prompt' })
-  desk.receive({ type: 'routing_decide', version: 1, id: 'd1', sessionId: 's1', requestId: id, plan: reply })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(sent.at(-1), { type: 'routing_decided', version: 1, id: 'd1', accepted: true, receipts: [{ kind: 'reply', ok: true }] })
-  const pending = desk.bind('s1')
-  desk.close()
-  await assert.rejects(pending)
+  const decided = await hostPeer.request('routing.decide', { sessionId: 's1', requestId: id, plan: reply })
+  assert.deepEqual(decided, { accepted: true, receipts: [{ kind: 'reply', ok: true }] })
 })
 
 test('request images persist on the request record without leaking into events and accompany start and message actions', async (t) => {

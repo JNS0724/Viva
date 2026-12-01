@@ -1,16 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { parse } from 'yaml'
-import { attachHostMemoryRelay } from '../../plugins/memory/lib/host-relay.ts'
+import { attachHostMemoryRelay, type HostRelayPort } from '../../plugins/memory/lib/host-relay.ts'
 import { openPluginOwner } from '../../plugins/memory/lib/standalone-owner.ts'
 import { createRemoteMemoryOwner } from '../../plugins/memory/lib/remote-owner.ts'
 import { objectOf } from '../../src/memory/contracts/unknown-value.ts'
 import { memoryOwnerChange, memoryOwnerContextUsed, memoryOwnerState } from '../../src/memory/contracts/host.ts'
 
-/** Core-window smoke uses a scripted ACP driver, but the real Viva memory owner/RPC. */
-export async function startFakeMemoryOwner() {
+/** Core-window smoke uses a scripted host driver, paired with the real Viva memory owner/RPC over the single channel. */
+export async function startFakeMemoryOwner(port: HostRelayPort = process) {
   const at = process.argv.indexOf('--patch')
-  if (!process.send || at < 0 || !process.argv[at + 1]) return null
+  if (typeof port.send !== 'function' || at < 0 || !process.argv[at + 1]) return null
   function dataRoot(value: unknown): string | undefined {
     if (Array.isArray(value)) return value.map(dataRoot).find(root => root !== undefined)
     const item = objectOf(value)
@@ -22,11 +22,11 @@ export async function startFakeMemoryOwner() {
   const root = dataRoot(parse(readFileSync(process.argv[at + 1]!, 'utf8')))
   if (!root) return null
   const lifetime = new AbortController()
-  const connection = openPluginOwner({ root, hostNamespace: 'viva' }, process)
+  const connection = openPluginOwner({ root, hostNamespace: 'viva' }, port)
   const owner = createRemoteMemoryOwner(connection)
   const relay = attachHostMemoryRelay({
     connection,
-    port: process,
+    port,
     signal: lifetime.signal,
     getEpoch: () => owner.epoch,
     enabled: true,

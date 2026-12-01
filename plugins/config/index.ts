@@ -8,24 +8,26 @@
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { createConfigChannel } from './lib/channel.ts'
 import { CONFIG_TOOLS } from './lib/tools.ts'
 
 export const name = 'viva-config'
-export const inject = ['tools']
+export const inject = ['tools', 'vivaHost']
 export const Config = z.object({})
 
 const log = (message: string) => process.stderr.write(`[${name}] ${message}\n`)
 
-/** @param port the channel to the app (tests pass their own) */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') {
+/** @param port the channel to the app (tests pass their own; production uses vivaHost's single channel) */
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') {
     log('dsh was not started by the app: the config tools are left out')
     return
   }
-  const channel = createConfigChannel({ send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) }, log)
+  const channel = createConfigChannel({ send: channelPort.send.bind(channelPort), on: channelPort.on.bind(channelPort), off: channelPort.off.bind(channelPort) }, log)
   // The channel must not keep dsh running once its input closes.
-  port.channel?.unref?.()
+  channelPort.channel?.unref?.()
   ctx.effect(() => () => channel.close(), 'config channel')
 
   const byName = new Map(CONFIG_TOOLS.map((tool) => [tool.name, tool]))

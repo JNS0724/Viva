@@ -34,7 +34,7 @@ import { createManagedDiagnostics } from '../../../src/diagnostics/node/managed.
 import { createDiagnosticHub } from '../../../src/diagnostics/node/hub.ts'
 import { emitDiagnostic, emitDiagnosticFailure, installDiagnosticPort } from '../../../src/diagnostics/node/context.ts'
 import type { MemoryPluginConfig } from './config.ts'
-import { attachHostMemoryRelay } from './host-relay.ts'
+import { attachHostMemoryRelay, type HostRelayPort } from './host-relay.ts'
 import { openPluginOwner } from './standalone-owner.ts'
 import { createRemoteMemoryOwner } from './remote-owner.ts'
 import { createSessionIngestion, extractRecallQueries, readPersistedSessionRange } from './ingestion.ts'
@@ -48,8 +48,99 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 const MAX_SOFT_YIELD_MS = 30_000
 const SOFT_YIELD_DEFER_MS = 3_000
 
-export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}, port = process) {
+type AmbientHostService = { createPluginPort?: () => HostRelayPort | null }
+
+function createAmbientHostPort(ctx: Context, signal: AbortSignal): HostRelayPort {
+  let backing: HostRelayPort | null = null
+  let disconnected = false
+  const listeners = new Set<(message: unknown) => void>()
+  const pending: Array<{ message: object, callback?: (error: Error | null) => void }> = []
+
+  const forward = (raw: unknown) => {
+    for (const listener of [...listeners]) listener(raw)
+  }
+  const failPending = (reason: Error) => {
+    disconnected = true
+    for (const item of pending.splice(0, pending.length)) {
+      if (item.callback) queueMicrotask(() => item.callback?.(reason))
+    }
+  }
+
+  signal.addEventListener('abort', () => {
+    backing?.off('message', forward)
+    backing = null
+    failPending(new Error('Memory host adapter closed'))
+  }, { once: true })
+
+  ;(ctx as unknown as {
+    inject: (deps: readonly string[], fn: (scoped: Context) => void) => void
+  }).inject(['vivaHost'], scoped => {
+    if (signal.aborted) return
+    const host = (scoped as unknown as { get?: (key: string) => AmbientHostService | undefined }).get?.('vivaHost')
+    const port = host?.createPluginPort?.() ?? null
+    if (!port) {
+      failPending(new Error('Viva host channel unavailable'))
+      return
+    }
+    disconnected = false
+    backing = port
+    port.on('message', forward)
+    for (const item of pending.splice(0, pending.length)) {
+      if (port.connected && typeof port.send === 'function') {
+        if (item.callback) port.send(item.message, item.callback)
+        else port.send(item.message)
+      } else if (item.callback) {
+        queueMicrotask(() => item.callback?.(new Error('Viva host channel disconnected')))
+      }
+    }
+    scoped.effect(() => () => {
+      port.off('message', forward)
+      if (backing === port) {
+        backing = null
+        failPending(new Error('Viva host channel detached'))
+      }
+    }, 'viva-memory host port')
+  })
+
+  const proxy: HostRelayPort = {
+    get connected() {
+      if (signal.aborted || disconnected) return false
+      return backing ? Boolean(backing.connected) : true
+    },
+    send(message: object, callback?: (error: Error | null) => void) {
+      if (signal.aborted || disconnected) {
+        if (callback) queueMicrotask(() => callback(new Error('Viva host channel disconnected')))
+        return false
+      }
+      if (!backing) {
+        if (pending.length >= 256) {
+          if (callback) queueMicrotask(() => callback(new Error('Viva host startup buffer full')))
+          return false
+        }
+        pending.push({ message, ...(callback ? { callback } : {}) })
+        return true
+      }
+      if (!backing.connected || typeof backing.send !== 'function') {
+        if (callback) queueMicrotask(() => callback(new Error('Viva host channel disconnected')))
+        return false
+      }
+      return callback ? backing.send(message, callback) : backing.send(message)
+    },
+    on(event: 'message', listener: (message: unknown) => void) {
+      if (event === 'message') listeners.add(listener)
+      return proxy
+    },
+    off(event: 'message', listener: (message: unknown) => void) {
+      if (event === 'message') listeners.delete(listener)
+      return proxy
+    },
+  }
+  return proxy
+}
+
+export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}, port?: HostRelayPort) {
   const lifetime = new AbortController()
+  const resolvedPort: HostRelayPort = port ?? (config.host ? createAmbientHostPort(ctx, lifetime.signal) : process)
   const root = path.resolve(config.dataRoot ?? path.join(process.env.DSH_HOME ?? path.join(homedir(), '.dsh'), 'memory'))
   const diagnostics = createManagedDiagnostics({
     directory: typeof config.diagnosticsRoot === 'string' && path.isAbsolute(config.diagnosticsRoot)
@@ -60,11 +151,11 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   const restoreDiagnostics = installDiagnosticPort(diagnostics)
   const diagnosticHub = createDiagnosticHub({ component: 'dsh', writers: [{ component: 'dsh', writer: diagnostics }],
     ...(config.host ? { send: (message: object, settled: (error?: Error | null) => void) => {
-      if (port.connected && port.send) port.send(message, settled)
+      if (resolvedPort.connected && resolvedPort.send) resolvedPort.send(message, settled)
       else settled(new Error('Diagnostic parent disconnected'))
     } } : {}) })
   const receiveDiagnostic = (raw: unknown) => { diagnosticHub.receive(raw) }
-  if (config.host) port.on('message', receiveDiagnostic)
+  if (config.host) resolvedPort.on('message', receiveDiagnostic)
   observeDshDiagnostics(ctx)
   emitDiagnostic({ event: 'process.start', operation: 'startup' })
 
@@ -133,7 +224,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
         })
       },
     },
-  }, port)
+  }, resolvedPort)
   const owner = createRemoteMemoryOwner(connection)
   const available = () => !lifetime.signal.aborted && owner.ready()
   const intake = createSessionIngestion(owner, ctx.sessions, () => sessionPersistence, { host: Boolean(config.host), onError: report })
@@ -147,7 +238,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
 
   const hostRelay = attachHostMemoryRelay({
     connection,
-    port,
+    port: resolvedPort,
     signal: lifetime.signal,
     getEpoch: () => owner.epoch,
     enabled: Boolean(config.host),
@@ -477,7 +568,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   })
   ctx.effect(() => async () => {
     if (config.host) {
-      port.off('message', receiveDiagnostic)
+      resolvedPort.off('message', receiveDiagnostic)
     }
     lifetime.abort()
     hostRelay.close()

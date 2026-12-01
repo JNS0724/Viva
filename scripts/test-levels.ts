@@ -197,7 +197,6 @@ export const testLevels = {
     'source-report-registration',
     'stars',
     'state',
-    'steer-channel',
     'steer-reports',
     'stop-in-time',
     'task-actions',

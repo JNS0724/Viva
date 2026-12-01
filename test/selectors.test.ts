@@ -1,16 +1,24 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { initialState, reduce } from '../src/renderer/state.ts'
+import type { ConversationTool } from '../src/renderer/conversation-types.ts'
+
+type Action = Parameters<typeof reduce>[1]
 import {
   catMood,
-  fileItems, formatElapsed, greeting, historyMessages, modeLine, permissionDetail, receiptLine, restoredNote, setupView, statusView,
+  fileItems, formatElapsed, greeting, historyMessages, permissionDetail, receiptLine, restoredNote, setupView, statusView,
   toolDetail, traceItems, truncate, usageLabel, workspaceName,
 } from '../src/renderer/selectors.ts'
 
 const T0 = new Date(2026, 9, 18, 14, 20, 0).getTime()
-const live = { type: 'ready', info: { mode: 'live', model: 'DeepSeek V4 Flash', cwd: '/Users/me/work', reason: '' } }
-const run = (actions) => actions.reduce(reduce, initialState)
-const toolCall = (toolCallId, fields) => ({ type: 'acp_update', at: T0, update: { sessionUpdate: 'tool_call', toolCallId, ...fields } })
+const liveInfo: AgentInfo = { mode: 'live', model: 'DeepSeek V4 Flash', cwd: '/Users/me/work', reason: '' }
+const live: Action = { type: 'ready', info: liveInfo }
+const run = (actions: readonly Action[]) => actions.reduce(reduce, initialState)
+const toolCall = (toolCallId: string, fields: Omit<ConversationTool, 'id' | 'at' | 'rawOutput'>): Action => ({
+  type: 'acp_update',
+  at: T0,
+  update: { sessionUpdate: 'tool_call', toolCallId, ...fields },
+})
 
 test('status: connecting, idle with model, done after a turn, stopped after cancel', () => {
   assert.deepEqual(statusView(initialState, T0), { tone: 'pending', label: '连接中', event: 'DEEPSEEK HARNESS' })
@@ -83,12 +91,12 @@ test('file items dedupe by path with the last action winning; web items list fet
 })
 
 test('tool detail falls back from path to url to compact JSON', () => {
-  assert.equal(toolDetail({ kind: 'fetch', rawInput: { query: 'deepseek' } }), 'fetch · deepseek')
-  assert.equal(toolDetail({ kind: 'execute', rawInput: { command: 'ls' } }), 'execute · {"command":"ls"}')
-  assert.equal(toolDetail({ kind: 'other' }), 'other')
-  const cyclic = {}
+  assert.equal(toolDetail({ title: 'x', kind: 'fetch', rawInput: { query: 'deepseek' } }), 'fetch · deepseek')
+  assert.equal(toolDetail({ title: 'x', kind: 'execute', rawInput: { command: 'ls' } }), 'execute · {"command":"ls"}')
+  assert.equal(toolDetail({ title: 'x', kind: 'other' }), 'other')
+  const cyclic: Record<string, unknown> = {}
   cyclic.self = cyclic
-  assert.equal(toolDetail({ kind: 'other', rawInput: cyclic }), 'other · [无法显示的参数]')
+  assert.equal(toolDetail({ title: 'x', kind: 'other', rawInput: cyclic }), 'other · [无法显示的参数]')
 })
 
 test('permission detail pretty-prints arguments', () => {
@@ -106,17 +114,18 @@ test('formatting helpers', () => {
   assert.equal(workspaceName(''), '—')
   assert.equal(usageLabel({ used: 25, size: 100 }), '上下文已用 25%')
   assert.equal(usageLabel(null), '')
-  assert.equal(modeLine({ mode: 'setup', problem: 'no-key' }), '未连接')
-  assert.equal(modeLine({ mode: 'live' }), 'DeepSeek Harness · ACP')
-  assert.equal(modeLine({ mode: 'connecting' }), '连接中…')
 })
 
 test('greeting follows the hour', () => {
-  const at = (hour) => greeting(new Date(2026, 0, 1, hour))
+  const at = (hour: number) => greeting(new Date(2026, 0, 1, hour))
   assert.deepEqual([at(2), at(8), at(12), at(15), at(21)], ['夜深了', '早上好', '中午好', '下午好', '晚上好'])
 })
 
-const messageChunk = (text) => ({ type: 'acp_update', at: T0, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+const messageChunk = (text: string): Action => ({
+  type: 'acp_update',
+  at: T0,
+  update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+})
 
 test('historyMessages keeps only finished messages, without UI-only fields', () => {
   const state = run([live, { type: 'user_prompt', text: '问', at: T0 }, messageChunk('答一半')])
@@ -130,19 +139,19 @@ test('historyMessages keeps only finished messages, without UI-only fields', () 
 })
 
 test('restoredNote says when the conversation is from and whether the agent still remembers it', () => {
-  const saved = [{ role: 'user', text: '旧问题', receipt: null }]
-  const loaded = (info, savedAt) => run([{ type: 'ready', info }, { type: 'history_loaded', messages: saved, savedAt }])
+  const saved = [{ id: 'm1', role: 'user', text: '旧问题', receipt: null }]
+  const loaded = (info: AgentInfo, savedAt: number) => run([{ type: 'ready', info }, { type: 'history_loaded', messages: saved, savedAt }])
   const today = new Date(2026, 9, 18, 9, 5).getTime()
   const earlier = new Date(2026, 9, 3, 23, 40).getTime()
 
   assert.equal(restoredNote(run([live]), T0), null)
-  assert.deepEqual(restoredNote(loaded({ ...live.info, remembersHistory: true }, today), T0), {
+  assert.deepEqual(restoredNote(loaded({ ...liveInfo, remembersHistory: true }, today), T0), {
     when: '今天 09:05', memory: '助手记得这些内容，可以接着聊',
   })
-  assert.deepEqual(restoredNote(loaded({ ...live.info, remembersHistory: false }, earlier), T0), {
+  assert.deepEqual(restoredNote(loaded({ ...liveInfo, remembersHistory: false }, earlier), T0), {
     when: '10月3日 23:40', memory: '上次的会话没能恢复，助手已不记得这些内容',
   })
-  assert.equal(restoredNote(loaded({ mode: 'connecting' }, today), T0).memory, '')
+  assert.equal(restoredNote(loaded({ mode: 'connecting', model: '', cwd: '/Users/me/work' }, today), T0)?.memory, '')
 })
 
 test('setup state: the island says not connected, and the home card says what to do', () => {
@@ -157,8 +166,8 @@ test('setup state: the island says not connected, and the home card says what to
     action: '去设置',
     placeholder: '先配置模型才能发送…',
   })
-  assert.equal(setupView(noDsh.info).action, null)
-  assert.equal(setupView(live.info), null)
+  assert.equal(setupView(noDsh.info)?.action, null)
+  assert.equal(setupView(liveInfo), null)
 })
 
 test('the cat\'s mood follows the agent: thinking, typing, a sign while it waits on the user, pleased, worried', () => {

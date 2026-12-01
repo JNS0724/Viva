@@ -17,6 +17,7 @@ import {
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { withoutHeaders } from '../../src/shared/request-routing/header.ts'
+import type { HostRelayPort } from '../../plugins/memory/lib/host-relay.ts'
 import { startFakeMemoryOwner } from './fake-memory-owner.ts'
 
 const STEP_MS = Number(process.env.FAKE_DSH_DELAY_MS ?? 450)
@@ -127,11 +128,11 @@ function longAnswer() {
 }
 
 async function runFakeHost() {
-  const memoryOwner = await startFakeMemoryOwner()
   const bootstrap = await awaitHostBootstrap(process)
   if (!bootstrap) {
     process.exit(0)
   }
+  process.channel?.unref?.()
 
   let shuttingDown = false
   const shutdown = () => {
@@ -140,13 +141,36 @@ async function runFakeHost() {
     process.exit(0)
   }
 
+  const pluginListeners = new Set<(raw: unknown) => void>()
   const peer: RpcPeer = await connectLocalIpcClient({
     endpoint: bootstrap.endpoint,
     token: bootstrap.token,
     peerOptions: { onClose: shutdown },
+    onPeer: attached => {
+      attached.onNotification('plugin.message', raw => {
+        for (const listener of [...pluginListeners]) listener(raw)
+      })
+    },
   })
   process.on('disconnect', shutdown)
-  process.channel?.unref?.()
+
+  const pluginPort: HostRelayPort = {
+    get connected() {
+      return peer.isConnected()
+    },
+    send(message: object, callback?: (error: Error | null) => void) {
+      return peer.notify('plugin.message', message, callback ? err => callback(err ?? null) : undefined)
+    },
+    on(event: string, listener: (...args: any[]) => void) {
+      if (event === 'message') pluginListeners.add(listener as (raw: unknown) => void)
+      return pluginPort as NodeJS.Process
+    },
+    off(event: string, listener: (...args: any[]) => void) {
+      if (event === 'message') pluginListeners.delete(listener as (raw: unknown) => void)
+      return pluginPort as NodeJS.Process
+    },
+  }
+  const memoryOwnerPromise = startFakeMemoryOwner(pluginPort)
 
   const sessions = new Map<string, FakeSession>()
   let opSeq = 0
@@ -257,10 +281,13 @@ async function runFakeHost() {
     return tools.isFinalReply()
   }
 
-  peer.onRequest('host.initialize', async () => ({
-    imagePromptEnabled: true,
-    canResume: true,
-  }))
+  peer.onRequest('host.initialize', async () => {
+    await memoryOwnerPromise
+    return {
+      imagePromptEnabled: true,
+      canResume: true,
+    }
+  })
 
   peer.onRequest('session.create', async raw => {
     const params = raw as BackendToHostRequests['session.create']['params']
@@ -306,6 +333,7 @@ async function runFakeHost() {
     const controller = new AbortController()
     session.turn = controller
     const operationId = `fake-op-${++opSeq}`
+    const memoryOwner = await memoryOwnerPromise
     const wireText = params.blocks.map(block => block.type === 'text' ? block.text : '').join('\n')
     const intake = wireText ? await memoryOwner?.receive(params.sessionId, wireText).catch(() => undefined) : undefined
     const text = withoutHeaders(wireText)

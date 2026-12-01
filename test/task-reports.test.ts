@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Effect, Outcome } from '../src/backend/effects.ts'
-import type { ReportState } from '../src/backend/steer-channel.ts'
+import type { ReportState } from '../src/shared/steer.ts'
 import { boundScheduleRecordOutput, createTaskReports, MAX_REPORTS_PER_TURN, MAX_TURN_NOTE_CHARS, modelSafeScheduleFailure, noteFor, recordedNote, REPORT_OUTPUT_HEAD_CHARS, REPORT_OUTPUT_TAIL_CHARS, reportId, SCHEDULE_RECORD_MAX_CHARS, TYPING_DEFER_MS, windowReportOutput, type ReportPayload } from '../src/backend/task-reports.ts'
 import { earlierRows, historyMessages } from '../src/renderer/selectors.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'

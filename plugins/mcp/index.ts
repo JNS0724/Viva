@@ -11,10 +11,11 @@
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import type { McpManagedServerStatus } from '@deepseek-ai/dsh-mcp-manager'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { appToMcpOf, type McpServerEntry, type McpServerState } from '../../src/shared/mcp-channel.ts'
 
 export const name = 'viva-mcp'
-export const inject = ['mcpManager']
+export const inject = ['mcpManager', 'vivaHost']
 export const Config = z.object({})
 
 const log = (message: string) => process.stderr.write(`[${name}] ${message}\n`)
@@ -32,13 +33,14 @@ export function stateOf(status: McpManagedServerStatus): Omit<McpServerState, 'n
   }
 }
 
-/** @param port the channel to the app (tests pass their own) */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') {
+/** @param port the channel to the app (tests pass their own; production uses vivaHost's single channel) */
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') {
     log('dsh was not started by the app: no MCP servers are registered')
     return
   }
-  const send = (message: object) => { if (port.connected !== false) port.send!(message, () => {}) }
+  const send = (message: object) => { if (channelPort.connected !== false) channelPort.send!(message, () => {}) }
   /** What is registered now, by name: the entry as sent (to tell a change) and how to take it back. */
   const registered = new Map<string, { key: string, release: () => void }>()
   /** Servers the manager refused to take, with why. */
@@ -81,12 +83,12 @@ export function apply(ctx: Context, _config: object, port: NodeJS.Process = proc
     if (!registered.has(message.name)) return
     ctx.mcpManager.restart(message.name).catch((err: unknown) => log(`server "${message.name}" could not restart: ${messageOf(err)}`))
   }
-  port.on('message', receive)
+  channelPort.on('message', receive)
   // The channel must not keep dsh running once its input closes.
-  port.channel?.unref?.()
+  channelPort.channel?.unref?.()
   ctx.on('mcp-manager/status', (server: string) => { if (registered.has(server)) report() })
   ctx.effect(() => () => {
-    port.off('message', receive)
+    channelPort.off('message', receive)
     for (const held of registered.values()) held.release()
     registered.clear()
   }, 'mcp registrations')

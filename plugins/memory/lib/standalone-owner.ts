@@ -120,7 +120,7 @@ export function registerStandaloneOwner(dataRoot: string) {
   }
 }
 
-export function openPluginOwner(options: OwnerOptions, _port?: typeof process): MemoryOwnerConnection {
+export function openPluginOwner(options: OwnerOptions, _port?: unknown): MemoryOwnerConnection {
   const entry = byRoot.get(path.resolve(options.root))
   if (entry) return entry.attach(options)
   // Both Viva desktop (config.host === true) and standalone DSH run through the same single

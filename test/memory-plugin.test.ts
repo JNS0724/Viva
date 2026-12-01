@@ -11,9 +11,13 @@ import { pauseOwnedProcess } from './fixtures/diagnostics-process-pause.ts'
 import { memoryOwnerContextUsed } from '../src/memory/contracts/host.ts'
 
 /** The real DSH adapter and the separate storage owner communicate through the backend relay. */
-async function setupMemory(t: TestContext, options?: Parameters<typeof setup>[1]) {
+async function setupMemory(
+  t: TestContext,
+  options?: Parameters<typeof setup>[1],
+  bridgeOptions?: Parameters<Awaited<ReturnType<typeof setup>>['bridge']>[0],
+) {
   const harness = await setup(t, options)
-  const agent = harness.bridge()
+  const agent = harness.bridge(bridgeOptions)
   let session = (await agent.start()).sessionId!
   assert.ok(await eventually(() => agent.memory.ready()), 'independent memory owner becomes ready')
   const call = agent.memory.call
@@ -152,27 +156,33 @@ test('the actual remember tool accepts a precise fragment from a natural request
 
 test('Phase 1 L1/L2/L3 split preserves prior turn recall in history (Option A) and confirms memory_context exactly once per committed turn including tool continuation (R2 P2-7, R3 P2-7)', { timeout: DSH_TIMEOUT_MS }, async t => {
   let toolCallIssued = false
-  const { llm, call, ask, agent } = await setupMemory(t, {
-    decideFirst: routeFixtureTools((request: ModelRequest) => {
-      const text = questionOf(request.messages)
-      if (!toolCallIssued && text.includes('月报') && !JSON.stringify(request.messages.at(-1)).includes('tool_result')) {
-        toolCallIssued = true
-        return { tool: { name: 'memory_node_search', input: { query: '月报' } } }
-      }
-      return null
-    }),
-  })
+  const contextUsedReports: Array<{ turn: number, pushed: Array<{ text: string, names: string[] }> }> = []
+  const { llm, call, ask, agent } = await setupMemory(
+    t,
+    {
+      decideFirst: routeFixtureTools((request: ModelRequest) => {
+        const text = questionOf(request.messages)
+        if (!toolCallIssued && text.includes('月报') && !JSON.stringify(request.messages.at(-1)).includes('tool_result')) {
+          toolCallIssued = true
+          return { tool: { name: 'memory_node_search', input: { query: '月报' } } }
+        }
+        return null
+      }),
+    },
+    {
+      memoryContextUsed: notice => {
+        contextUsedReports.push({ turn: notice.turn, pushed: notice.pushed })
+      },
+    },
+  )
   await call('createFile', { args: [{ operationId: randomUUID(), text: '周报每周五下午五点发给产品组。' }] })
   await call('createFile', { args: [{ operationId: randomUUID(), text: '月报每月底最后一天发给运营组。' }] })
 
   const pid = agent.pid(), emit = ChildProcess.prototype.emit
-  const contextUsedReports: Array<{ turn: number, pushed: Array<{ text: string, names: string[] }> }> = []
+  let legacyProcessMessages = 0
   t.mock.method(ChildProcess.prototype, 'emit', function (this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'message' && this.pid === pid) {
-      const parsed = memoryOwnerContextUsed.safeParse(args[0])
-      if (parsed.success) {
-        contextUsedReports.push({ turn: parsed.data.turn, pushed: parsed.data.pushed })
-      }
+    if (event === 'message' && this.pid === pid && memoryOwnerContextUsed.safeParse(args[0]).success) {
+      legacyProcessMessages += 1
     }
     return Reflect.apply(emit, this, [event, ...args]) as boolean
   })
@@ -203,4 +213,5 @@ test('Phase 1 L1/L2/L3 split preserves prior turn recall in history (Option A) a
   await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(contextUsedReports.filter(r => r.turn === 2).length, 1, 'committed multi-step tool continuation turn must emit exactly 1 memory_context report')
   assert.equal(contextUsedReports.length, 2, 'normal 2-turn commit (including multi-step tool continuation) must emit exactly 2 memory_context reports')
+  assert.equal(legacyProcessMessages, 0, 'memory_owner_context_used travels exclusively over viva-host single channel, never child process.send')
 })

@@ -1,12 +1,8 @@
 /**
- * viva-steer: what the user says while the agent works reaches the turn that is running, at its next step,
- * instead of waiting for it to end. dsh's agents take such steering (`agent.steer`), but its ACP front end
- * runs one prompt at a time and refuses a second; so the app hands the words to this plugin over the IPC
- * channel it opened when it started dsh (lib/channel.ts), and the plugin gives them to the session's agent.
- * Loaded by the app's dsh profile (src/backend/dsh-profile.ts).
- *
- * It also carries background tasks' results into the main conversation, at most once and confirmed read
- * (lib/reports.ts): it watches the session's history, the inbox and the agent's status for them.
+ * viva-steer: unwraps Viva transport provenance headers before commit/LLM send and isolates `web_search`
+ * context on non-human turns (`viva-task-brief`, `viva-report-batch`, `viva-unattended`).
+ * Live mid-turn `session.steer` and durable `report.status` / `report.event` tracking live directly on
+ * `viva-host`'s single RPC channel (`plugins/host/index.ts`, `plugins/host/lib/reports.ts`).
  */
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
@@ -14,6 +10,7 @@ import { freezeMessage, type ContextFormed, type UserMessage } from '@deepseek-a
 import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-tools'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import {
   liftProvenanceDraft,
   type SteerMessageSource,
@@ -50,7 +47,7 @@ export function liftProvenance(message: UserMessage): UserMessage {
 }
 
 export const name = 'viva-steer'
-export const inject = ['agents', 'sessions', 'sessionPersistence']
+export const inject = ['agents', 'sessions', 'sessionPersistence', 'vivaHost']
 export const Config = z.object({})
 
 const log = (message: string) => process.stderr.write(`[${name}] ${message}\n`)
@@ -73,9 +70,10 @@ function currentTurnHasUserPrompt(session: Session, openTurnStartSeq: number | u
   return false
 }
 
-/** @param port the channel to the app (tests pass their own) */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (!ctx.get('vivaHost') && typeof port.send !== 'function') {
+/** @param port the channel to the app (tests pass their own; production uses vivaHost) */
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') {
     log('dsh was not started by the app: nothing to steer from')
     return
   }

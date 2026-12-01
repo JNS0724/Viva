@@ -1,10 +1,10 @@
-// The packages the built app needs: dsh as the app runs it (the ACP composition), not dsh as installed.
+// The packages the built app needs: dsh as the app runs it (the dsh-base + viva-host composition), not dsh as installed.
 //
 // @deepseek-ai/dsh depends on everything any profile might boot (the web app, the TUI, Office conversion
-// with LibreOffice, voice input, ...). Viva only boots the ACP composition, so the closure starts from what
-// that composition enables (asked of dsh itself, `--dump-config`), what dsh's entry imports, the app's own
-// dependencies and the plugins' peers, and follows dependencies, peers and optional dependencies from
-// there. Everything else stays out of the build.
+// with LibreOffice, voice input, ...). Viva only boots its dsh-base + viva-host composition, so the closure
+// starts from what that composition enables (asked of dsh itself, `--dump-config`), what dsh's entry imports,
+// the app's own dependencies and the plugins' peers, and follows dependencies, peers and optional dependencies
+// from there. Everything else stays out of the build.
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')

@@ -318,3 +318,41 @@ test('client hello sends role-separated HMAC proof and never exposes raw bootstr
   assert.equal(capturedWire.includes(deriveHandshakeProof(rawToken, 'dsh')), true, 'client sends only role-separated HMAC proof')
   assert.equal(capturedWire.includes(deriveHandshakeProof(rawToken, 'backend')), false)
 })
+
+test('notify with onFlushed settles callback for both ordinary frames and delta frames including backpressure', async () => {
+  const pair = createControllablePair()
+  const sender = createRpcPeer(pair.a)
+  const receiver = createRpcPeer(pair.b)
+  const seen: string[] = []
+  receiver.onNotification('session.update', raw => {
+    const update = (raw as { update: { kind: string, text?: string } }).update
+    seen.push(`${update.kind}:${update.text ?? ''}`)
+  })
+
+  pair.pauseAtoB()
+  let deltaFlushed = false
+  sender.notify('session.update', {
+    sessionId: 's1',
+    update: { sessionUpdate: 'viva_stream', key: 'k1', kind: 'delta', index: 0, blockType: 'text', text: 'A' },
+  })
+  sender.notify(
+    'session.update',
+    {
+      sessionId: 's1',
+      update: { sessionUpdate: 'viva_stream', key: 'k1', kind: 'delta', index: 0, blockType: 'text', text: 'B' },
+    },
+    err => {
+      assert.equal(err, null)
+      deltaFlushed = true
+    },
+  )
+  assert.equal(deltaFlushed, false)
+
+  pair.resumeAtoB()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(deltaFlushed, true)
+  assert.deepEqual(seen, ['delta:A', 'delta:B'])
+
+  sender.close()
+  receiver.close()
+})
