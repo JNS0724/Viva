@@ -294,7 +294,7 @@ function retryHintFor(reason: string): string {
     case 'dream-edit-not-unique':
       return 'Each REFINE edits[].oldText must match exactly once in the existing digest body; fix oldText or supply body instead.'
     case 'dream-ungrounded-link':
-      return 'Only link paths from dailyPaths, inspected digests from node_search/read, or prior links already in the target digest.'
+      return 'Only link [[daily/...md]] from dailyPaths, existing [[digest/...md]] already inspected via node_search/read, prior links already in the REFINE target, or an acyclic sibling target in operations[] (never form mutual A<->B link cycles or link uninspected paths outside this batch).'
     case 'dream-profile-reserved-heading':
       return 'Do NOT include "## 用户确认", "## User Confirmed", "## 自动整理", or "## Auto Summary" headings in the profile body. Return only concise auto-summary lines.'
     case 'dream-profile-empty-auto':
@@ -302,7 +302,7 @@ function retryHintFor(reason: string): string {
     case 'dream-profile-action-mismatch':
       return 'Use the exact action requested by actionMode ("CREATE" or "REFINE"), or return {"action":"NOOP"}.'
     case 'dream-author-not-allowed':
-      return 'digest/personal/* and digest/procedure/* operations may only cite canonical user, answer, or user-authored manual sourceIds (never agent, assistant, or selection sources); use digest/wiki/* for task/reference material or omit non-user sourceIds.'
+      return 'digest/personal/* and digest/procedure/* require: (1) every cited dailyPath has blocksPersonalAndProcedure=false, (2) every selected sourceId has allowsPersonalOrProcedure=true, and (3) any REFINE target or linked digest carries only pure-user history. Cite only eligible inputs when an independent user claim stands on its own, or use digest/wiki/* only when the material is genuinely durable project, architecture, decision-precedent, or reference knowledge (never turn one-off option selections or transient task steps into standing rules under wiki/*).'
     default:
       return 'The prior JSON had an invalid shape, target path, budget, or source reference. Correct it using only the supplied inputs.'
   }
@@ -1340,6 +1340,7 @@ export function createMemoryDreamJobs({ notes, documents, effects, store, identi
         const canonicalSources: Array<{
           sourceId: string, author: MemorySource['author'], sourceKind: MemorySource['sourceKind'], text: string,
           question: string | null, questionUnavailable: boolean, at: number, timezone: string,
+          allowsPersonalOrProcedure: boolean,
         }> = []
         for (const ref of batchSourceMap.values()) {
           const original = source(ref.id)
@@ -1351,6 +1352,9 @@ export function createMemoryDreamJobs({ notes, documents, effects, store, identi
             && allowsText(original.question!, original)
             && context.refs.every(dep => { const item = source(dep.id); return Boolean(item?.text && allowsText(item.text, item)) })
           if (questionAllowed) questionContexts.set(ref.id, context.refs)
+          const expandedQuestionRefs = questionContexts.get(ref.id) ?? []
+          const allowsPersonalOrProcedure = isAllowedPersonalOrProcedureSource(original.id)
+            && expandedQuestionRefs.every(dep => isAllowedPersonalOrProcedureSource(dep.id))
           canonicalSources.push({
             sourceId: original.id, author: original.author,
             sourceKind: original.sourceKind ?? null,
@@ -1358,6 +1362,7 @@ export function createMemoryDreamJobs({ notes, documents, effects, store, identi
             question: questionAllowed ? original.question! : null,
             questionUnavailable: (original.author === 'answer' || original.author === 'selection' || Boolean(original.question)) && !questionAllowed,
             at: original.at, timezone: original.timezone,
+            allowsPersonalOrProcedure,
           })
         }
 
@@ -1441,11 +1446,16 @@ export function createMemoryDreamJobs({ notes, documents, effects, store, identi
               const snapshot = seen[index]!
               const name = parseMemoryDocument(snapshot.markdown).metadata.name
               const chars = [...snapshot.markdown]
+              const fileRef = fileRefs[index]!
+              const blocksPersonalAndProcedure = fileRef.sources
+                .filter(ref => ref.dependencyOnly)
+                .some(ref => !isAllowedPersonalOrProcedureSource(ref.id))
               return {
                 path: note.path,
                 title: typeof name === 'string' ? name : '',
                 markdown: chars.slice(0, defaults.dreamFileChars).join('') + (chars.length > defaults.dreamFileChars ? '\n\n[truncated]' : ''),
-                sourceIds: fileRefs[index]!.sources.filter(ref => !ref.dependencyOnly).map(ref => ref.id),
+                sourceIds: fileRef.sources.filter(ref => !ref.dependencyOnly).map(ref => ref.id),
+                blocksPersonalAndProcedure,
               }
             }),
             canonicalSources,
@@ -1529,7 +1539,42 @@ export function createMemoryDreamJobs({ notes, documents, effects, store, identi
                 }
               }
               const plan = parseDreamPlan(planInput, changedPaths, allowedSourceIds, remainingAtStart)
-              const retainedOperations: DreamOperation[] = plan.operations
+              const retainedOperations: DreamOperation[] = (() => {
+                const ops = plan.operations
+                if (ops.length < 2) return ops
+                const indexByPath = new Map(ops.map((op, idx) => [op.path, idx]))
+                const dependents = ops.map(() => [] as number[])
+                const indegree = ops.map(() => 0)
+                for (const [idx, op] of ops.entries()) {
+                  const before = op.action === 'REFINE' ? (tools.observed(op.path) ?? null) : null
+                  let finalMarkdown = ''
+                  try {
+                    finalMarkdown = formatDigestMarkdown(op, before)
+                  } catch {
+                    return ops
+                  }
+                  const links = memoryDocumentLinks(finalMarkdown)
+                  const seenDeps = new Set<number>()
+                  for (const link of links) {
+                    const targetIdx = indexByPath.get(link.split('#')[0]!)
+                    if (targetIdx !== undefined && targetIdx !== idx && !seenDeps.has(targetIdx)) {
+                      seenDeps.add(targetIdx)
+                      dependents[targetIdx]!.push(idx)
+                      indegree[idx]!++
+                    }
+                  }
+                }
+                const ordered: DreamOperation[] = []
+                const placed = new Set<number>()
+                while (ordered.length < ops.length) {
+                  const next = ops.findIndex((_, idx) => !placed.has(idx) && indegree[idx] === 0)
+                  if (next < 0) return ops
+                  placed.add(next)
+                  ordered.push(ops[next]!)
+                  for (const depIdx of dependents[next]!) indegree[depIdx]!--
+                }
+                return ordered
+              })()
               const effectiveHasMore = plan.hasMore && retainedOperations.length > 0
 
               const validated: PreparedOperation[] = []
