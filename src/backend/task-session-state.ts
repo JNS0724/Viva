@@ -21,6 +21,7 @@ const MAX_WORKTREES = 10
 const MAX_FILES = 50
 const MAX_SESSION_STATE_JSON_CHARS = 38_000
 const PATCH_FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm
+const PARTIAL_MOVE_DEST = /^  destination (.+) was written; source .+ remains$/
 
 export type ProjectedStepStatus = 'completed' | 'failed' | 'in_progress' | 'stopped' | 'interrupted'
 
@@ -92,11 +93,18 @@ function patchPaths(input: unknown): string[] {
 
 function committedPatchPaths(rendered: string): string[] {
   const paths: string[] = []
+  let inCompleted = true
   for (const line of rendered.split('\n')) {
-    if (line === 'Failed:' || line === 'Outcome unknown:' || line === 'Not executed:') break
-    if (line.startsWith('A ') || line.startsWith('M ') || line.startsWith('D ')) {
+    if (line === 'Failed:' || line === 'Outcome unknown:' || line === 'Not executed:') {
+      inCompleted = false
+      continue
+    }
+    if (inCompleted && (line.startsWith('A ') || line.startsWith('M ') || line.startsWith('D '))) {
       const file = line.slice(2).trim()
       if (file) paths.push(file)
+    } else if (!inCompleted) {
+      const moved = PARTIAL_MOVE_DEST.exec(line)?.[1]?.trim()
+      if (moved) paths.push(moved)
     }
   }
   return paths
@@ -134,10 +142,14 @@ function safeStepError(step: ToolStep): string {
   const err = step.result?.error
   if (typeof err === 'string' && err.trim()) return clip(err, MAX_ERROR_CHARS)
   if (err && typeof err === 'object') {
-    const message = (err as { message?: unknown }).message
-    if (typeof message === 'string' && message.trim()) return clip(message, MAX_ERROR_CHARS)
-    const code = (err as { code?: unknown }).code
-    if (typeof code === 'string' || typeof code === 'number') return clip(code, 64)
+    const rec = err as { reason?: unknown, message?: unknown, code?: unknown }
+    if (typeof rec.reason === 'string' && rec.reason.trim()) return clip(rec.reason, MAX_ERROR_CHARS)
+    if (typeof rec.message === 'string' && rec.message.trim()) return clip(rec.message, MAX_ERROR_CHARS)
+    if (step.name !== 'read' && step.name !== 'read_image') {
+      const text = clip(contentText(step.result), MAX_ERROR_CHARS)
+      if (text) return text
+    }
+    if (typeof rec.code === 'string' || typeof rec.code === 'number') return clip(rec.code, 64)
   }
   if (step.name === 'read' || step.name === 'read_image') return ''
   return clip(contentText(step.result), MAX_ERROR_CHARS)
@@ -228,7 +240,9 @@ export function summarizeToolStep(step: ToolStep): string {
 }
 
 function abortCode(step: ToolStep): string {
-  const info = recordOf(recordOf(step.result?.error).info)
+  const err = recordOf(step.result?.error)
+  if (typeof err.code === 'string') return err.code
+  const info = recordOf(err.info)
   return typeof info.code === 'string' ? info.code : ''
 }
 

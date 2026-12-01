@@ -93,7 +93,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
   apply(fakeCtx as never, { file }, {} as never)
   t.after(() => cleanup?.())
 
-  type FakeEvent = { seq: number, time: number, type: string, data: Record<string, unknown> }
+  type FakeEvent = { seq: number, time: number, type: string, data: Record<string, unknown>, surfaceOp?: unknown }
   const history: FakeEvent[] = [
     { seq: 0, time: 100, type: 'turn/start', data: { turn: 1 } },
   ]
@@ -106,7 +106,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
     handlers.get('session/event')!(session, ev)
   }
 
-  emitEvent({ seq: 1, time: 101, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '先跑测试' }] } } })
+  emitEvent({ seq: 1, time: 101, type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '先跑测试' }] } } })
   emitEvent({ seq: 2, time: 102, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
 
   const reader = openTraceDb({ file })
@@ -117,9 +117,29 @@ test('viva-trace records live steps during an active turn before turn-stopping f
     ['tool', 2, 'in_progress'],
   ])
 
-  emitEvent({ seq: 3, time: 105, type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: 'ok' }] } } })
+  const fullOutput = `HEAD_LINE\n${'MIDDLE_DIAGNOSTIC_'.repeat(300)}\nTAIL_LINE`
+  emitEvent({ seq: 3, time: 105, type: 'tool/result', surfaceOp: 'append', data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: fullOutput }] } } })
   assert.deepEqual(reader.stepsOf('bg-live').map(step => step.kind === 'tool' ? [step.seq, step.status] : [step.seq, step.kind]), [
     [1, 'thought'],
     [2, 'completed'],
   ])
+
+  // Later-turn DSH context compaction emits surface replacement events referencing the earlier turn/toolCallId;
+  // viva-trace must keep the original user-inspectable tool result and thoughts intact.
+  emitEvent({ seq: 4, time: 200, type: 'turn/start', data: { turn: 2 } })
+  emitEvent({
+    seq: 5, time: 201, type: 'tool/result',
+    surfaceOp: { op: 'replace', startSeq: 3, endSeq: 3 },
+    data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: 'HEAD_LINE\n...[trimmed]...\nTAIL_LINE' }] } },
+  })
+  emitEvent({
+    seq: 6, time: 202, type: 'assistant/message',
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
+    data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '被压缩摘要不应新增步骤' }] } },
+  })
+  const afterCompaction = reader.stepsOf('bg-live')
+  assert.equal(afterCompaction.length, 2, 'replacement surface events never add duplicate steps')
+  const toolStep = afterCompaction[1]
+  assert.ok(toolStep?.kind === 'tool')
+  assert.deepEqual(toolStep.result?.content, [{ type: 'text', text: fullOutput }], 'compaction replacement never overwrites original full tool result')
 })

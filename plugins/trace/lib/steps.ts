@@ -31,11 +31,11 @@ export interface ToolStepWindow {
 }
 
 /** @param events oldest first */
-export function stepsFrom(events: Array<{ type: string, seq: number, time: number, data: any }>): Step[] {
+export function stepsFrom(events: Array<{ type: string, seq: number, time: number, data: any, surfaceOp?: unknown }>): Step[] {
   const steps: Step[] = []
   const toolAt = new Map<unknown, number>()
-  for (const { type, seq, time, data } of events) {
-    if (!data) continue
+  for (const { type, seq, time, data, surfaceOp } of events) {
+    if (!data || (surfaceOp !== undefined && surfaceOp !== 'append')) continue
     if (type === 'assistant/message') {
       const text = reasoningOf(data.message)
       if (text) steps.push({ seq, at: time, kind: 'thought', text: clip(text, MAX_TEXT_CHARS) })

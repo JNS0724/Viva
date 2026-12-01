@@ -144,7 +144,7 @@ function bindTraceDb(db: DatabaseSync) {
       ORDER BY seq DESC LIMIT 500`),
     latestUnsettledStep: db.prepare(`SELECT ${boundedStepColumns} FROM steps
       WHERE session_id = ? AND kind = 'tool' AND at >= ?
-        AND (status = 'in_progress' OR (status = 'failed' AND json_valid(result) AND json_extract(result, '$.error.info.code') IN ('ABORTED', 'APPROVAL_CANCELLED')))
+        AND (status = 'in_progress' OR (status = 'failed' AND json_valid(result) AND COALESCE(json_extract(result, '$.error.code'), json_extract(result, '$.error.info.code')) IN ('ABORTED', 'APPROVAL_CANCELLED')))
       ORDER BY seq DESC LIMIT 1`),
     hasSession: db.prepare('SELECT 1 AS found FROM steps WHERE session_id = ? LIMIT 1'),
     newest: db.prepare('SELECT MAX(rowid) AS id FROM steps'),

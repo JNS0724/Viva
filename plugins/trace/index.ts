@@ -28,6 +28,7 @@ function turnEvents(agent: Agent, turn: number) {
 }
 
 function eventSteps(session: Session, event: SessionEvent) {
+  if ('surfaceOp' in event && event.surfaceOp !== undefined && event.surfaceOp !== 'append') return []
   if (event.type === 'assistant/message' || event.type === 'tool/call') return stepsFrom([event])
   if (event.type !== 'tool/result') return []
   const callId = event.data.message?.toolCallId

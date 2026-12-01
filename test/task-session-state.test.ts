@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Step } from '../plugins/trace/lib/steps.ts'
+import { stepsFrom } from '../plugins/trace/lib/steps.ts'
 import { createTaskRegistry, parseTaskQuery } from '../src/backend/task-registry.ts'
 import { createTaskRuntime } from '../src/backend/task-runtime.ts'
 import { createTaskStore } from '../src/backend/task-store.ts'
@@ -348,7 +349,7 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
     {
       seq: 2, at: 120, kind: 'tool', callId: 'ap-partial', name: 'apply_patch',
       args: {
-        input: '*** Begin Patch\n*** Add File: src/committed.ts\n+ok\n*** Update File: src/failed.ts\n@@\n-x\n+y\n*** Add File: src/skipped.ts\n+no\n*** End Patch',
+        input: '*** Begin Patch\n*** Add File: src/committed.ts\n+ok\n*** Update File: src/old.ts\n*** Move to: src/moved-dest.ts\n@@\n-x\n+y\n*** Add File: src/skipped.ts\n+no\n*** End Patch',
       },
       status: 'completed',
       result: {
@@ -359,7 +360,8 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
             'Completed:',
             'A src/committed.ts',
             'Failed:',
-            '- operation 2 (update src/failed.ts, patch line 4): context mismatch',
+            '- operation 2 (move src/old.ts -> src/moved-dest.ts, patch line 4): EACCES unlink src/old.ts',
+            '  destination src/moved-dest.ts was written; source src/old.ts remains',
             'Not executed:',
             '- operation 3 (add src/skipped.ts)',
           ].join('\n'),
@@ -375,24 +377,36 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
         meta: { diffs: [{ path: 'src/huge-patch.ts', oldText: '', newText: 'D'.repeat(80_000) }] },
       },
     },
-    {
-      seq: 10, at: 150, kind: 'tool', callId: 'run-aborted', name: 'bash',
-      args: { command: 'npm run smoke', description: '跑冒烟测试' },
-      status: 'failed',
-      result: {
-        content: [{ type: 'text', text: '[ToolError] Operation cancelled by user' }],
-        error: { message: 'Operation cancelled by user', info: { code: 'ABORTED' } },
+    // Derive tool failures and cancellations directly from authentic DSH 0.2.2-rc.2 session events (`error: { name, code }`).
+    ...stepsFrom([
+      { seq: 8, time: 140, type: 'tool/call', data: { turn: 1, step: 2, callId: 'ed-fail', name: 'edit', arguments: '{"file_path":"src/bad.ts","old_string":"a","new_string":"b"}' } },
+      {
+        seq: 9, time: 141, type: 'tool/result', surfaceOp: 'append',
+        data: {
+          turn: 1, step: 2,
+          message: { role: 'tool', toolCallId: 'ed-fail', isError: true, content: [{ type: 'text', text: '[FsError: EDIT_NOT_FOUND] old_string not found in src/bad.ts' }] },
+          error: { name: 'FsError', code: 'EDIT_NOT_FOUND' },
+        },
       },
-    },
-    {
-      seq: 11, at: 151, kind: 'tool', callId: 'queued-aborted', name: 'read',
-      args: { file_path: 'README.md' },
-      status: 'failed',
-      result: {
-        content: [{ type: 'text', text: '[ToolError] Cancelled before execution' }],
-        error: { message: 'Cancelled before execution', info: { code: 'ABORTED_BEFORE_DISPATCH' } },
+      { seq: 10, time: 150, type: 'tool/call', data: { turn: 1, step: 3, callId: 'run-aborted', name: 'bash', arguments: '{"command":"npm run smoke","description":"跑冒烟测试"}' } },
+      { seq: 11, time: 151, type: 'tool/call', data: { turn: 1, step: 3, callId: 'queued-aborted', name: 'read', arguments: '{"file_path":"README.md"}' } },
+      {
+        seq: 12, time: 155, type: 'tool/result', surfaceOp: 'append',
+        data: {
+          turn: 1, step: 3,
+          message: { role: 'tool', toolCallId: 'run-aborted', isError: true, content: [{ type: 'text', text: '[AbortError] Operation cancelled by user' }] },
+          error: { name: 'AbortError', code: 'ABORTED' },
+        },
       },
-    },
+      {
+        seq: 13, time: 156, type: 'tool/result', surfaceOp: 'append',
+        data: {
+          turn: 1, step: 3,
+          message: { role: 'tool', toolCallId: 'queued-aborted', isError: true, content: [{ type: 'text', text: '[AbortError] Cancelled before execution' }] },
+          error: { name: 'AbortError', code: 'ABORTED_BEFORE_DISPATCH' },
+        },
+      },
+    ]),
   ])
 
   const window = traceDb.toolStepsOf('bg-cancel', { startedAt: 100 })
@@ -419,14 +433,17 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
     summary: '跑冒烟测试 (npm run smoke)',
     status: 'stopped',
   }, 'selects actually started ABORTED step and skips queued ABORTED_BEFORE_DISPATCH step')
+  assert.equal(state.steps.items.find(item => item.seq === 8)?.status, 'failed')
+  assert.equal(state.steps.items.find(item => item.seq === 8)?.error, '[FsError: EDIT_NOT_FOUND] old_string not found in src/bad.ts')
   assert.equal(state.steps.items.find(item => item.seq === 10)?.status, 'stopped')
   assert.equal(state.steps.items.find(item => item.seq === 10)?.error, undefined)
   assert.equal(state.steps.items.find(item => item.seq === 11)?.status, 'stopped')
   assert.deepEqual(state.modifiedFiles, [
     'src/native-edit.ts',
     'src/committed.ts',
+    'src/moved-dest.ts',
     'src/huge-patch.ts',
-  ], 'records committed files from partial and >262KB apply_patch while excluding failed/skipped ops')
+  ], 'records committed files from partial/partial-move and >262KB apply_patch while excluding failed/skipped ops')
 
   // Worst-case JSON-escaped characters (\u0001 -> 6x expansion) with limit=1 still respect the 38,000-char cap.
   const esc = '\u0001'.repeat(300)
