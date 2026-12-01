@@ -154,6 +154,9 @@ function dispatch(action: Action) {
   publishIsland()
   doneNotice?.check()
   afterRender?.()
+  if ((action.type === 'acp_update' || action.type === 'task_update') && action.update.sessionUpdate === 'viva_model_call') {
+    queueMicrotask(() => traceActions?.syncActiveRetry())
+  }
   if (REFRESH_SEARCH_AFTER.has(action.type ?? '')) queueMicrotask(() => { void historyActions.refreshIfOpen() })
   agentEvents?.stateChanged()
 }
@@ -161,6 +164,7 @@ function dispatch(action: Action) {
 let publishedIsland = ''
 /** Made with the other actions below; dispatch may run before them. */
 let doneNotice: ReturnType<typeof createDoneNotice> | undefined
+let traceActions: ReturnType<typeof createTraceActions> | undefined
 let composerDraft: ReturnType<typeof createComposerDraftActions> | undefined
 let composerFiles: DraftFile[] = []
 let composerError: string | null = null
@@ -483,7 +487,7 @@ const capabilityActions = createCapabilityActions({
   },
 })
 const filesActions = createFilesActions({ api, getState: () => state, dispatch, errorMessage })
-const traceActions = createTraceActions({ api, getState: () => state, dispatch, errorMessage, showToast: historyActions.showToast })
+traceActions = createTraceActions({ api, getState: () => state, dispatch, errorMessage, showToast: historyActions.showToast })
 
 /** Emptying or moving the pictures folder; null back means the user picked no folder. */
 async function imagesChange(run: () => Promise<unknown>, done: string) {
@@ -894,7 +898,9 @@ function closeTopmost() {
   else if (state.island) dispatch({ type: 'close_island' })
   else if (state.extensions.importMenu) dispatch({ type: 'extensions_import_menu', open: false })
   else if (state.memory.files.forget?.phase === 'confirm') memoryActions.cancelManagedMemoryForget(state.memory.files.forget.id)
+  else if (hubPage(state) === 'tasks' && state.traceDetail) traceActions?.close()
   else if (hubPage(state)) dispatch({ type: 'hub_close' })
+  else if (state.drawer === 'trace' && state.traceDetail) traceActions?.close()
   else if (state.picker) dispatch({ type: 'picker_close' })
   else if (state.drawer && getComputedStyle(dom.drawer).position === 'absolute') dispatch({ type: 'close_drawer' })
 }

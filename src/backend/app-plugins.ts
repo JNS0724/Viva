@@ -49,7 +49,7 @@ const PARTS = Object.freeze({
     + '不论你此刻在聊什么，都要把结果反馈给用户：先点明是哪件事（当时交代的目的或定时名称、来自哪个话题），再说结果，以及需要用户做什么（如果有）。定时任务（ID 以 schedule: 开头）跑完即关闭会话，不要对它调用 get_background_task。',
   ],
   taskQuery: [
-    '用户问「后台任务」「后台做」「任务卡片」的进度或结果时，指的是 Viva 应用里的任务，必须先用 list_background_tasks，再按需用 get_background_task 查询。',
+    '用户问「后台任务」「后台做」「任务卡片」的进度或结果时，指的是 Viva 应用里的任务，必须先用 list_background_tasks，再按需用 get_background_task 查询结果与提问，或用 get_session_state 按任务 ID 查询执行到了哪一步（todo、已改文件、最近工具步骤与中断点）。',
     'job_list 只查命令作业，get_goal 只查目标，它们为空不能证明 Viva 没有后台任务。',
   ],
   subagent: [

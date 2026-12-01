@@ -1,7 +1,7 @@
 import { getLocale } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { initialRewind } from '../rewind-state.ts'
-import { traceItems } from '../selectors.ts'
+import { traceItemByKey, traceItems } from '../selectors.ts'
 import { isRecentUnread, pageGroups, pageTask, shownOnPage } from '../tasks-state.ts'
 import { h, keepingInput } from './dom.ts'
 import { icon } from './icons.ts'
@@ -9,7 +9,7 @@ import { standing, statusMark } from './task-card.ts'
 import { renderThread, type ThreadView } from './thread.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
 import { traceNode } from './drawer.ts'
-import { renderTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
+import { releaseTraceDetail, retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
 
 /**
  * The 后台 page: every background task on the left, grouped by where it stands; on the right the one picked, its whole
@@ -133,7 +133,7 @@ export function threadState(state: State, task: BackgroundTask): ThreadView {
 const scopedHandlers = (handlers: Handlers, task: BackgroundTask): Handlers => ({
   ...handlers,
   openDrawer: () => handlers.openTaskSteps(),
-  openTraceDetail: (item: TraceItem) => handlers.openTraceDetail(item, task.segmentId),
+  openTraceDetail: (item: TraceItem) => handlers.openTraceDetail(item, task.segmentId ?? task.id),
   closeDrawer: () => { handlers.closeTraceDetail(); handlers.closeHub() },
 })
 
@@ -177,12 +177,13 @@ function updateSteps(section: HTMLElement, state: State, task: BackgroundTask, h
     const label = t('tasks-page.earlier.steps', { count: earlier })
     if (more.textContent !== label) more.textContent = label
   }
+  const scoped = scopedHandlers(handlers, task)
   const previous = stepRows.get(section)
   const next = new Map<string, { item: StepItem, node: HTMLElement }>()
   const nodes = items.slice(earlier).map(item => {
     const cached = previous?.get(item.key)
     const node = cached && cached.item.title === item.title && cached.item.detail === item.detail
-      && cached.item.time === item.time && cached.item.tone === item.tone ? cached.node : stepRow(item, handlers)
+      && cached.item.time === item.time && cached.item.tone === item.tone ? cached.node : stepRow(item, scoped)
     next.set(item.key, { item, node })
     return node
   })
@@ -214,17 +215,40 @@ function headerActions(task: BackgroundTask, handlers: Handlers): HTMLElement[] 
   return [h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("tasks-page.close.this.task"), onClick: () => handlers.closeTask(task.id) })]
 }
 
-function mainView(state: State, handlers: Handlers, now: number) {
+function selectedTaskDetail(state: State, task: BackgroundTask | null | undefined): StepItem | null {
+  if (!task || !state.traceDetail) return null
+  const ownerId = state.traceDetail.conversationId
+  if (ownerId && ownerId !== task.segmentId && ownerId !== task.id) return null
+  return traceItemByKey(task.view, state.traceDetail.key)
+}
+
+function syncTaskDetailFocus(container: HTMLElement, previousKey: string | null, nextKey: string | null) {
+  if (previousKey === nextKey) return
+  if (nextKey) {
+    queueLayout(container, () => () => container.querySelector<HTMLButtonElement>('.trace-back')?.focus())
+    return
+  }
+  if (previousKey) {
+    const prefix = previousKey.slice(0, previousKey.lastIndexOf('-') + 1)
+    queueLayout(container, () => () => {
+      const target = container.querySelector<HTMLButtonElement>(`[data-trace-key="${CSS.escape(previousKey)}"]`)
+        ?? (prefix ? container.querySelector<HTMLButtonElement>(`[data-trace-key^="${CSS.escape(prefix)}"]`) : null)
+      target?.focus({ preventScroll: true })
+    })
+  }
+}
+
+function mainView(container: HTMLElement, state: State, handlers: Handlers, now: number) {
   const task = pageTask(state)
   if (!task) {
     return h('div', { class: 'tp-main tp-empty' },
       h('p', { class: 'help', text: t("tasks-page.no.background.work.yet.type.a.request") }))
   }
-  const selectedDetail = state.traceDetail ? taskTrace(task.view).find(item => item.key === state.traceDetail!.key) : null
+  const selectedDetail = selectedTaskDetail(state, task)
   if (selectedDetail) {
-    const detailState: State = { ...state, ...task.view, conversationId: task.segmentId, traceDetail: state.traceDetail }
+    const detailState: State = { ...state, ...task.view, conversationId: task.segmentId ?? task.id, traceDetail: state.traceDetail }
     return h('div', { class: 'tp-main tp-detail', 'data-task': task.id },
-      renderTraceDetail(detailState, selectedDetail, scopedHandlers(handlers, task) as DetailHandlers))
+      retainTraceDetail(container, detailState, selectedDetail, scopedHandlers(handlers, task) as DetailHandlers))
   }
   const thread = h('div', { class: 'thread tp-thread' })
   renderThread(thread, threadState(state, task), scopedHandlers(handlers, task), now, undefined, task.id)
@@ -237,7 +261,7 @@ function mainView(state: State, handlers: Handlers, now: number) {
     scroll)
 }
 
-const renderedPages = new WeakMap<HTMLElement, { state: State, handlers: Handlers, now: number, locale: string, side: ReturnType<typeof createTaskSidebar> }>()
+const renderedPages = new WeakMap<HTMLElement, { state: State, handlers: Handlers, now: number, locale: string, side: ReturnType<typeof createTaskSidebar>, detailKey: string | null }>()
 
 function restoreScroll(scroller: HTMLElement, follow: boolean, top: number, observedTop = top) {
   const pending = pendingScroll.get(scroller)
@@ -273,6 +297,7 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
   const localeChanged = Boolean(prior && prior.locale !== getLocale())
   container.dataset.open = String(shown.tasks.page.open)
   if (!shown.tasks.page.open) {
+    releaseTraceDetail(container)
     renderedPages.delete(container)
     container.replaceChildren()
     return
@@ -285,22 +310,33 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
   const top = scroller?.scrollTop ?? 0
   side.update(state, now)
   const task = pageTask(state)
+  const activeDetail = selectedTaskDetail(state, task)
+  const activeDetailKey = activeDetail?.key ?? null
+  if (!activeDetail) releaseTraceDetail(container)
   const steps = container.querySelector<HTMLElement>('.tp-steps')
   const toggle = steps?.querySelector<HTMLButtonElement>('.tp-toggle')
-  if (prior && !localeChanged && prior.handlers === handlers && sameTask && task && steps && toggle
+  if (prior && !localeChanged && prior.handlers === handlers && sameTask && task && steps && toggle && !activeDetail
     && onlyTaskStepsChanged(prior.state, shown)) {
     updateSteps(steps, state, task, handlers)
     if (scroller) restoreScroll(scroller, atBottom, top)
-    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side })
+    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side, detailKey: null })
     return
   }
   // A stream changes the task view, not its identity. Keep the thread's keyed
-  // rendering cache and the live textarea (including composition) attached.
+  // rendering cache, any open step detail, and the live textarea attached.
   const previousTask = prior && pageTask(onPage(prior.state))
   const main = container.querySelector<HTMLElement>('.tp-main')
+  const detailMain = main?.classList.contains('tp-detail') ? main : null
+  if (prior?.handlers === handlers && sameTask && task && previousTask?.id === task.id && detailMain && activeDetail) {
+    const detailState: State = { ...state, ...task.view, conversationId: task.segmentId ?? task.id, traceDetail: state.traceDetail }
+    reconcileChildren(detailMain, [retainTraceDetail(container, detailState, activeDetail, scopedHandlers(handlers, task) as DetailHandlers)])
+    syncTaskDetailFocus(container, prior.detailKey, activeDetailKey)
+    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side, detailKey: activeDetailKey })
+    return
+  }
   const thread = main?.querySelector<HTMLElement>('.tp-thread')
   if (prior?.handlers === handlers && sameTask && task && previousTask?.id === task.id
-    && main && thread && scroller && !state.traceDetail) {
+    && main && thread && scroller && !activeDetail) {
     const title = main.querySelector('.tp-title')
     if (title && title.textContent !== `#${task.title}`) title.textContent = `#${task.title}`
     if (localeChanged || previousTask.status !== task.status || standing(previousTask, prior.now) !== standing(task, now)) {
@@ -322,12 +358,12 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
       }
     }
     restoreScroll(scroller, atBottom, top)
-    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side })
+    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side, detailKey: null })
     return
   }
-  keepingInput(container, () => reconcileChildren(container, [side.el, mainView(state, handlers, now)]))
-  if (state.traceDetail) queueLayout(container, () => () => container.querySelector<HTMLButtonElement>('.trace-back')?.focus())
+  keepingInput(container, () => reconcileChildren(container, [side.el, mainView(container, state, handlers, now)]))
+  syncTaskDetailFocus(container, prior?.detailKey ?? null, activeDetailKey)
   const next = container.querySelector<HTMLElement>('.tp-scroll')
   if (next) restoreScroll(next, !sameTask || atBottom, top, 0)
-  renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side })
+  renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side, detailKey: activeDetailKey })
 }

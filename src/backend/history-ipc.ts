@@ -189,7 +189,12 @@ export function registerHistoryIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
     const owner = assertId(conversationId)
     const session = assertId(sessionId)
     if (!db.sessionIds(owner).includes(session) || !Number.isSafeInteger(turn) || !Number.isSafeInteger(step) || turn < 1 || step < 1) return null
-    const read = (visible: readonly string[]) => visible.includes(session) ? traceDb?.()?.callOf(session, turn, step) ?? null : null
+    const read = (visible: readonly string[]) => {
+      if (!visible.includes(session)) return null
+      const store = traceDb?.()
+      if (!store) return null
+      return store.callOfBounded ? store.callOfBounded(session, turn, step) : store.callOf(session, turn, step)
+    }
     return deps.readNativeTrace ? deps.readNativeTrace([session], read) : read([session])
   })
 

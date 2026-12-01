@@ -212,6 +212,7 @@ export const testLevels = {
     'task-runtime-transaction',
     'task-runtime',
     'task-seen',
+    'task-session-state',
     'task-signals',
     'task-steps-render',
     'task-store',

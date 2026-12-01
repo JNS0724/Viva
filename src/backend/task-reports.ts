@@ -165,7 +165,7 @@ function taskBlock(task: EndedTask, { fullOutput = false } = {}): string {
 
 function composeNote(tasks: readonly EndedTask[], blocks: readonly string[], { inTurn = false } = {}): string {
   const hasBackgroundTask = tasks.some((task) => task.by !== 'schedule')
-  const lookup = hasBackgroundTask ? '如输出标注可分段读取或要查任务状态，可用 get_background_task。' : ''
+  const lookup = hasBackgroundTask ? '如输出标注可分段读取或要查任务状态，可用 get_background_task；若任务中途停下或出错、需核实已执行到哪一步，可用 get_session_state。' : ''
   const tell = inTurn
     ? `${IN_TURN_MARK}，可能来自之前的话题。和手头的事有关就用上；无关就在这一轮回答里用一两句话顺带告诉用户是哪件事、结果如何，以及需要用户做什么（如果有）。${lookup}`
     : `你负责把它反馈给用户：用一两句话说明是哪件事（它来自之前的话题时先点明）、结果如何，以及需要用户做什么（如果有）。${lookup}`

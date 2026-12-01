@@ -785,7 +785,7 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .trace-structured { padding: 0 18px 20px; }
 .trace-model-overview { display: flex; justify-content: space-between; gap: 12px; padding: 14px 0 11px; color: var(--ink-3); font-size: 11px; }
 .trace-model-overview b { color: var(--ink-2); font-weight: 500; }
-.trace-detail-section, .trace-message { padding: 17px 0 19px; border-top: 1px solid var(--line); }
+.trace-detail-section, .trace-message { padding: 17px 0 19px; border-top: 1px solid var(--line); contain: content; }
 .trace-detail-section:first-child, .trace-message:first-child { border-top: 0; }
 .trace-section-head, .trace-message-head { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; }
 .trace-section-head { justify-content: space-between; color: var(--ink-3); font-size: 12px; }
@@ -798,6 +798,8 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .trace-detail-privacy { padding: 11px 18px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11px; line-height: 1.6; }
 .trace-privacy-note { margin: 12px 0; padding: 12px; border: 1px dashed var(--line-2); border-radius: 10px; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
 .trace-related { align-self: flex-start; margin: 4px 0 18px; font-size: 12px; }
+.trace-expand { align-self: flex-start; margin-top: 8px; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; }
+.trace-expand-messages { margin: 12px 0; }
 .trace-file-row { padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink-2); font: 12px var(--font-mono); overflow-wrap: anywhere; }
 .trace-memory-card, .trace-question { padding: 12px; margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .trace-memory-card b { font-size: 13px; }

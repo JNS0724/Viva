@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { openTraceDb, traceStepDigest } from '../plugins/trace/lib/store.ts'
 import { readSessionTrace } from '../src/backend/dsh-log.ts'
 import type { ModelCallSummary, ModelRequest } from '../src/shared/trace.ts'
@@ -41,6 +42,65 @@ test('model requests retain every role and full text while settlement replaces o
   assert.equal(detail?.request?.messages.length, 3)
   assert.equal((detail?.request?.messages[2] as { content: Array<{ text: string }> }).content[0].text.length, 100_000)
   assert.deepEqual(db.callsOf(SESSION).map(item => item.status), ['completed'])
+  assert.equal(db.callSummaryOf(SESSION, 1, 1)?.attempts, 2)
+  assert.equal(db.callSummaryOf(SESSION, 1, 99), null)
+})
+
+test('summary queries do not read or parse request_json payloads', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-summary-'))
+  const file = path.join(dir, 'trace.db')
+  const db = openTraceDb({ file })
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  db.recordCall(call, request)
+
+  const raw = new DatabaseSync(file)
+  try {
+    raw.prepare('UPDATE calls SET request_json = ? WHERE session_id = ?').run('{not-valid-json', SESSION)
+  } finally {
+    raw.close()
+  }
+
+  assert.equal(db.callSummaryOf(SESSION, 1, 1)?.model, 'deepseek-v4')
+  assert.equal(db.callsOf(SESSION)[0]?.status, 'running')
+  assert.equal(db.callOf(SESSION, 1, 1)?.request, null)
+})
+
+test('recordCall strips oversized inline base64 payloads while callOfBounded keeps full schemas/prompts up to emergency OOM limits', (t) => {
+  const db = store(t)
+  const inlineImage = 'B'.repeat(50_000)
+  const longPrompt = '上下文'.repeat(100_000) // 300k chars: preserved intact
+  const largeSchemaTools = Array.from({ length: 40 }, (_, i) => ({
+    name: `mcp_tool_${i}`,
+    description: 'tool description',
+    input_schema: { type: 'object', properties: { payload: { type: 'string', description: 'S'.repeat(8_000) } } },
+  }))
+  const runawayToolText = '输出'.repeat(1_200_000) // 2.4M chars: exceeds 2M single-string OOM guard
+  db.recordCall(call, {
+    ...request,
+    tools: largeSchemaTools,
+    messages: [
+      { role: 'system', content: longPrompt },
+      { role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: inlineImage }, { type: 'text', text: '分析截图' }] },
+      { role: 'tool', content: runawayToolText },
+    ],
+  })
+
+  const stored = db.callOf(SESSION, 1, 1)
+  const userContent = (stored?.request?.messages[1] as { content: Array<Record<string, unknown>> }).content
+  assert.equal(userContent[0]?.data, undefined)
+  assert.equal(userContent[0]?.omittedChars, inlineImage.length)
+  assert.equal(userContent[1]?.text, '分析截图')
+
+  const bounded = db.callOfBounded(SESSION, 1, 1)
+  assert.equal((bounded?.request?.messages[0] as { content: string }).content, longPrompt, '300k prompt preserved intact')
+  assert.deepEqual(bounded?.request?.tools, largeSchemaTools, 'large MCP tool input_schemas preserved intact')
+  const toolText = (bounded?.request?.messages[2] as { content: string }).content
+  assert.ok(toolText.length < runawayToolText.length, 'multi-MB runaway string is head+tail bounded')
+  assert.ok(toolText.startsWith('输出') && toolText.endsWith('输出'))
+
+  const skippedOversized = db.callOfBounded(SESSION, 1, 1, 128)
+  assert.equal(skippedOversized?.call.model, 'deepseek-v4')
+  assert.equal(skippedOversized?.request, null, 'SQLite length guard skips materializing rows exceeding parse budget')
 })
 
 test('restored traces include model nodes in timestamp order and omit calls beyond the read boundary', async t => {

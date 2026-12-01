@@ -7,7 +7,8 @@ import type { Apply } from './journal.ts'
 import type { Effects } from './effects.ts'
 import { GATHER_MS, REPORT, reportId, reportsOf, REQUEST_CHARS, windowReportOutput, type ReportPayload } from './task-reports.ts'
 import type { StoredTask, TaskStore } from './task-store.ts'
-import { createTaskRegistry, endedStatus, MAX_TERMINAL_MESSAGE_CHARS, type PendingTaskQuestion, type TaskQuery, type TaskScope, type TaskSnapshot } from './task-registry.ts'
+import { createTaskRegistry, endedStatus, MAX_TERMINAL_MESSAGE_CHARS, type PendingTaskQuestion, type TaskSnapshot } from './task-registry.ts'
+import type { TaskStepQueryOptions, TaskStepSource } from './task-session-state.ts'
 import { createTaskWords, type TaskWordsDeps } from './task-words.ts'
 import type { ImageRef } from '../shared/images.ts'
 import type { KeptMessage, KeptTask, TaskOpening, TaskStartResult, TaskSummary } from '../shared/ipc-results.ts'
@@ -127,6 +128,8 @@ export interface TaskRuntimeDeps {
   timers?: Pick<TaskWordsDeps, 'later' | 'cancel'>
   /** What a task held still waits on the user for (acp-bridge.ts taskWaits), for a window that opens meanwhile. */
   waitsOf?: (taskId: string) => { permissions: readonly unknown[], questions: readonly unknown[] }
+  /** Persisted steps of a task session (trace.db toolStepsOf), for read-only session state queries. */
+  stepsOf?: (taskId: string, options: TaskStepQueryOptions) => TaskStepSource
   /** A change and its event in one transaction (event-core.ts apply). The task store and the history are written only inside one. */
   apply?: Apply
   /** To the window, in order: a piece of a task's stream, and, once a change has committed, a task's snapshot. */
@@ -158,7 +161,7 @@ export type TaskPush = { type: 'task_snapshot', taskId: string, snapshot: Window
 type PendingEnd = { runId: string, event: Record<string, unknown>, timer?: unknown }
 
 export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, agent, timers = {},
-  waitsOf = () => ({ permissions: [], questions: [] }), apply = NO_EVENTS, publish = () => {}, onEnd = () => {}, effects = null,
+  waitsOf = () => ({ permissions: [], questions: [] }), stepsOf = () => [], apply = NO_EVENTS, publish = () => {}, onEnd = () => {}, effects = null,
   now = Date.now, timezone = () => DAILY_MEMORY_DEFAULTS.timezone, newRunId = randomUUID }: TaskRuntimeDeps) {
   const later = timers.later ?? setTimeout
   const cancel = timers.cancel ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>))
@@ -189,7 +192,14 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     if (typeof candidate.questionId !== 'string' || !Array.isArray(candidate.questions)) return null
     return first as PendingTaskQuestion
   }
-  const registry = createTaskRegistry({ now, readOutput: (taskId) => fullOutputOf(taskId), readQuestion, changed: (snapshot) => {
+  const readPermission = (taskId: string): string | null => {
+    const first = waitsOf(taskId).permissions[0]
+    if (!first || typeof first !== 'object') return null
+    const toolCall = (first as { toolCall?: unknown }).toolCall
+    const title = toolCall && typeof toolCall === 'object' ? (toolCall as { title?: unknown }).title : undefined
+    return typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : null
+  }
+  const registry = createTaskRegistry({ now, readOutput: (taskId) => fullOutputOf(taskId), readQuestion, readSteps: stepsOf, readPermission, changed: (snapshot) => {
     queued = [...queued, snapshot]
     ended(snapshot)
     if (depth === 0) pushQueued()
@@ -235,7 +245,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     return { ...summaryOf(entry), ...(host ? { host } : {}) }
   }
   for (const task of store.list()) registry.put({ ...task,
-    resultPreview: task.resultPreview ?? db.get(task.segmentId)?.messages.slice(task.keep ?? 0).filter(message => message.role === 'assistant').at(-1)?.text ?? '',
+    resultPreview: task.resultPreview ?? db.get(task.segmentId)?.messages.slice((task.keep ?? 0) + (task.runStart ?? 0)).filter(message => message.role === 'assistant').at(-1)?.text ?? '',
   }, true)
   /** taskId → { id, segmentId, title, words, keep, next } (next: the segment the conversation went on in) */
   const tasks = new Map<string, StoredTask>()
@@ -595,22 +605,22 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       return { ok: false, problem: t('main.requests.start.elsewhere') }
     }
     if (reattached) attached = new Set([...attached, taskId])
-    const { endedAt: _endedAt, status: _status, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...going } = kept
+    const { endedAt: _endedAt, status: _status, resultPreview: _resultPreview, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...going } = kept
     const sourceId = dispatch.origin === 'human' ? (dispatch.sourceId ?? randomUUID()) : undefined
     const runId = newRunId()
     const savedBefore = db.get(kept.segmentId)?.messages.slice(kept.keep) ?? []
     const before = (taskWords.has(taskId) ? taskWords.current(taskId) : null) ?? savedBefore
     const runStart = before.length
     const rebindHost = dispatch.threadOwner === 'caller' && dispatch.callerConversationId ? dispatch.callerConversationId : undefined
-    const running = { ...going, runId, runStart, ...(rebindHost ? { next: rebindHost } : {}) }
     const dispatchedAt = now()
+    const running = { ...going, runId, runStart, startedAt: dispatchedAt, ...(rebindHost ? { next: rebindHost } : {}) }
     change('task.restarted', { taskId, runId }, () => {
       cancelReport(kept)
       store.add(running)
       if (!taskWords.has(taskId)) taskWords.track(taskId, savedBefore)
       taskWords.userSaid(taskId, text, undefined, sourceId, images?.refs, { strict: true })
       opens(taskId, { words: text, ...(images?.refs.length ? { images: [...images.refs] } : {}) })
-      registry.restart(taskId, runId)
+      registry.restart(taskId, runId, dispatchedAt)
     })
     counted()
     tasks.set(taskId, running)
@@ -670,17 +680,17 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     const before = db.get(kept.segmentId)?.messages.slice(kept.keep) ?? []
     const said = [...before, brief]
     const runStart = before.length
-    const { resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...keptWithoutTruncated } = kept
+    const { endedAt: _endedAt, status: _status, resultPreview: _resultPreview, resultTruncated: _resultTruncated, resultFromTerminal: _resultFromTerminal, terminalMessage: _terminalMessage, ...keptWithoutTruncated } = kept
     const rebindHost = dispatch.threadOwner === 'caller' && dispatch.callerConversationId ? dispatch.callerConversationId : undefined
-    const running = { ...keptWithoutTruncated, runId, runStart, ...(rebindHost ? { next: rebindHost } : {}) }
     const dispatchedAt = now()
+    const running = { ...keptWithoutTruncated, runId, runStart, startedAt: dispatchedAt, ...(rebindHost ? { next: rebindHost } : {}) }
     change('task.restarted', { taskId, runId }, () => {
       cancelReport(kept)
       store.add(running)
       const found = db.get(kept.segmentId)
       if (found) db.save(found.conversation, [...found.messages.slice(0, kept.keep), ...said])
       opens(taskId, { words, ...(images?.refs.length ? { images: [...images.refs] } : {}) })
-      registry.restart(taskId, runId)
+      registry.restart(taskId, runId, dispatchedAt)
     })
     counted()
     letEndGo(taskId)
@@ -965,7 +975,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     },
     /** The agent's tools (viva-tasks): its queries, and starting, stopping or messaging a task. */
     agent: {
-      query: (request: TaskQuery, scope: TaskScope) => registry.query(request, scope),
+      query: registry.query,
       start: agentStart,
       stop: agentStop,
       message: agentMessage,

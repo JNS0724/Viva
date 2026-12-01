@@ -15,12 +15,13 @@ import * as persona from '@deepseek-ai/dsh-persona'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
+import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
 import { createTasksChannel } from '../tasks/lib/channel.ts'
 import { installAssistantStream } from './lib/assistant-stream.ts'
 import { COMMIT_DESCRIPTION, COMMIT_PARAMETERS, MAX_NOTICE_CHARS } from './lib/commit.ts'
 import { deferCode, fastInput, fastNotice, fastPlan, fastTasks, parseFastDecision, type FastHandover } from './lib/fast-lane.ts'
 import type { FastOutcome } from '../../src/shared/request-routing/channel.ts'
-import { atStep, claimFast, decide, decisionProblem, EMPTY_LEDGER, hasOpenWork, hasPendingRequest, mayShow, register, repairs, settleFast, statusOfPlan, type Ledger, type RequestStatus } from './lib/ledger.ts'
+import { admitFastNotice, admitReport, atStep, claimFast, decide, decisionProblem, EMPTY_LEDGER, hasOpenWork, hasPendingRequest, hasSpeakingRequest, mayShow, register, repairs, settleFast, settleSpoken, statusOfPlan, type Ledger, type RequestStatus } from './lib/ledger.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE, ROUTE_TOOL, type TurnGrants } from './lib/policy.ts'
 import { createHostChannel } from './lib/host.ts'
 import { SUBAGENT_TOOLS } from '../../src/shared/subagent-tools.ts'
@@ -47,13 +48,21 @@ const once = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEve
  * so nothing reads it as the user's words (the memory plugin's extractor, the history). dsh's types list only its own
  * source kinds; this one is cast here, in one place.
  */
+const isReplacement = (event: object) =>
+  'surfaceOp' in event && (event as { surfaceOp?: unknown }).surfaceOp !== undefined && (event as { surfaceOp?: unknown }).surfaceOp !== 'append'
+const isFastNoticeSource = (source: unknown): boolean =>
+  Boolean(source && typeof source === 'object' && (source as { kind?: unknown }).kind === name && (source as { fastNotice?: unknown }).fastNotice === true)
 const userNote = (text: string) => createUserMessage({ source: { kind: name } as unknown as MessageSource, content: [{ type: 'text', text }] })
+const fastNoticeNote = (text: string) => createUserMessage({ source: { kind: name, fastNotice: true } as unknown as MessageSource, content: [{ type: 'text', text }] })
 const NEXT = {
   failed: '有动作没有办成（见 receipts），请在下一步如实告诉用户哪件事没办成、原因和可以怎么做。',
   answering: '请在下一步回答这个请求。',
   asking: '请在下一步把问题问出来，然后结束。',
   acting: '请在下一步调用 app_action 里写的工具（每个只能一次），然后用一句话告诉用户结果。',
   continuing: '已交接，界面会显示任务卡片；继续把仍在进行的回答说完，在结尾用一句话提一下这件事已经交给后台，只说一次。',
+  reportContinuing: '已交接，界面会显示任务卡片（notice 尚未发出，与 commit_route 同一步的正文也不会显示）；请在下一步把【后台任务结束】的结果汇报给用户，并在结尾用一句话提一下这件事已经交给后台，只说一次。',
+  reportReminder: '（与 commit_route 同一步的正文不会显示；本轮还有【后台任务结束】尚未向用户汇报，请一并转达任务结果。）',
+  fastReportReminder: '【补充提醒】前一步尚未完成路由时生成的正文没有显示给用户，本轮【后台任务结束】的结果仍未汇报；请在这一步把后台任务结果完整汇报给用户，并按上述调度通知如实说明新事项的处理状态。',
   handed: '已交接，界面已显示你的 notice 和任务卡片；结束本轮，不要等待任务结果。',
   tell: '已交接；请在下一步用一句话告诉用户交给了哪个任务、去做什么，然后结束，不要等待任务结果。',
   unanswered: '提交已发出，但应用没有确认结果，可能已经办了：不要再为它提交 commit_route；请在下一步告诉用户这件事已提交、结果待确认，可以稍后在后台任务里查看。',
@@ -121,11 +130,23 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
   port.channel?.unref?.()
   ctx.effect(() => () => { host.close(); tasks.close(); port.off('message', onSteer) }, 'routing channel')
 
-  // ── Ledger: requests come in with the user's messages; it follows the steps and ends with the turn.
+  // ── Ledger: requests come in with the user's messages, reports hold the turn open to speak; both end with the turn.
   ctx.on('session/event', (session, event) => {
     const id = String(session.id)
-    if (!mains.has(id) || event.type !== 'user/message') return
-    for (const request of requestsIn(textOf((event.data as { content?: unknown }).content))) update(id, ledger => register(ledger, request.id))
+    if (!mains.has(id) || event.type !== 'user/message' || isReplacement(event)) return
+    const data = event.data as { content?: unknown, source?: unknown }
+    if (isFastNoticeSource(data.source)) {
+      update(id, admitFastNotice)
+      return
+    }
+    const text = textOf(data.content)
+    const kind = classifyMainUserMessage(data.source, text)
+    if (kind === 'report') {
+      update(id, admitReport)
+      return
+    }
+    if (kind !== 'human') return
+    for (const request of requestsIn(text)) update(id, ledger => register(ledger, request.id))
   })
   ctx.on('agent/pre-step', async (payload, next) => {
     const id = String(payload.agent.session.id)
@@ -134,11 +155,21 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     if (!mains.has(id) || decision.kind === 'reject' || payload.signal.aborted) return decision
     // Requests coming into this step (the turn's first, or words said while it runs): the tasks whose results came back a
     // short while ago go with them, once each (lib/recent-tasks.ts).
-    const incoming = decision.messages.map(message => textOf(message.content))
-    const proposed = incoming.flatMap(text => requestsIn(text).map(request => request.id))
+    const classified = decision.messages.map(message => {
+      const text = textOf(message.content)
+      return { kind: classifyMainUserMessage(message.source, text), text }
+    })
+    const incoming = classified.filter(item => item.kind !== 'other').map(item => item.text)
+    const proposed = classified.filter(item => item.kind === 'human').flatMap(item => requestsIn(item.text).map(request => request.id))
     const step = stepNote(() => withIncoming(userTexts(payload.agent), incoming), [...Object.keys(ledgerOf(id).requests), ...proposed], noted.get(id) ?? new Set())
     noted.set(id, step.noted)
-    return step.note ? { ...decision, messages: [...decision.messages, userNote(step.note)] } : decision
+    const needsFastReportReminder = decision.messages.some(message => isFastNoticeSource(message.source))
+      && (ledgerOf(id).reportPending || classified.some(item => item.kind === 'report'))
+    const notes = [
+      ...(step.note ? [userNote(step.note)] : []),
+      ...(needsFastReportReminder ? [userNote(NEXT.fastReportReminder)] : []),
+    ]
+    return notes.length ? { ...decision, messages: [...decision.messages, ...notes] } : decision
   })
 
   /** What the conversation's user messages say, oldest first: requests, results coming back, the plugins' notes. */
@@ -198,7 +229,10 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
         update(id, l => decide(l, requestId, 'answering'))
         return { text: JSON.stringify({ accepted: 'unknown', requestId, reason: decided.reason, next: NEXT.unanswered }) }
       }
-      if (!decided.accepted) throw new Error(decided.reason)
+      if (!decided.accepted) {
+        const suffix = ledgerOf(id).reportPending ? '（【后台任务结束】不是用户请求，无需为它调用 commit_route；若没有其他待路由请求，请直接向用户汇报任务结果）' : ''
+        throw new Error(`${decided.reason}${suffix}`)
+      }
       const kinds = decided.receipts.map(receipt => receipt.kind)
       grants.set(id, grantPlan(grants.get(id) ?? INITIAL_TURN_GRANTS, plan))
       const failed = decided.receipts.some(receipt => !receipt.ok)
@@ -211,8 +245,10 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
       const status = ends && !told ? 'answering' : planned
       const ledger = update(id, l => decide(l, requestId, status))
       if (!hasOpenWork(ledger)) exec.concludeTurn()
-      const next = failed ? NEXT.failed : status === 'answering' && planned === 'handed' ? NEXT.tell
-        : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status] : hasOpenWork(ledger) ? NEXT.continuing : NEXT.handed
+      const baseNext = failed ? NEXT.failed : status === 'answering' && planned === 'handed' ? NEXT.tell
+        : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
+        : hasOpenWork(ledger) ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing) : NEXT.handed
+      const next = ledger.reportPending && baseNext !== NEXT.reportContinuing ? `${baseNext}${NEXT.reportReminder}` : baseNext
       return { text: JSON.stringify({ accepted: true, requestId, receipts: decided.receipts, next }) }
     },
   })
@@ -233,7 +269,12 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
   })
 
   // ── Output: a main session's text shows only when its ledger lets it speak.
-  const stream = installAssistantStream(ctx, port, (sessionId, step) => !mains.has(sessionId) || mayShow(ledgerOf(sessionId), step))
+  const stream = installAssistantStream(
+    ctx,
+    port,
+    (sessionId, step) => !mains.has(sessionId) || mayShow(ledgerOf(sessionId), step),
+    sessionId => { if (mains.has(sessionId)) update(sessionId, settleSpoken) },
+  )
 
   // ── Fast lane: words said mid-answer, handed to a task at once when that is plain, else left to the main agent.
   function fastLane(sessionId: string, text: string) {
@@ -277,14 +318,20 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string },
     // The deadline is for deciding: a plan sent is the host's, and its answer is waited for as for the agent's own commit.
     const decided = await host.decide(sessionId, requestId, fastPlan(words, decision))
     if (decided.accepted === 'unanswered') {
-      if (stillOn() && history.current()) agent.steer(userNote(fastNotice(requestId, decision as FastHandover, null)))
+      const canSteer = stillOn() && history.current()
+      update(sessionId, l => settleFast(l, requestId, 'answering'))
+      if (canSteer) agent.steer(fastNoticeNote(fastNotice(requestId, decision as FastHandover, null)))
       return { decided: 'answering', reason: 'unanswered' }
     }
     if (!decided.accepted) return { decided: null, reason: 'refused' }
     // Accepted, the request is decided at the host whatever its receipts say: a task action not done (no free slot,
-    // say) is the agent's to tell, as after its own commit, not to route again.
+    // say) is the agent's to tell, as after its own commit, not to route again. Settle the ledger before steering the
+    // notice so DSH never drains the notice while the request still appears `'fast'`.
     const failed = decided.receipts.some(receipt => !receipt.ok)
-    if (stillOn() && history.current()) agent.steer(userNote(fastNotice(requestId, decision as FastHandover, decided.receipts)))
-    return { decided: statusOfPlan(decided.receipts.map(receipt => receipt.kind), failed), reason: failed ? 'not done' : null }
+    const nextStatus = statusOfPlan(decided.receipts.map(receipt => receipt.kind), failed)
+    const canSteer = stillOn() && history.current()
+    update(sessionId, l => settleFast(l, requestId, nextStatus))
+    if (canSteer) agent.steer(fastNoticeNote(fastNotice(requestId, decision as FastHandover, decided.receipts)))
+    return { decided: nextStatus, reason: failed ? 'not done' : null }
   }
 }

@@ -399,14 +399,19 @@ function streamAnswer(res: ServerResponse, request: Request, index: number, answ
   send('message_start', {
     message: { id: `msg_${index}`, type: 'message', role: 'assistant', model: request.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } },
   })
-  if (answer.tool) {
-    send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_${index}`, name: answer.tool.name, input: {} } })
-    send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(answer.tool.input) } })
-  } else {
-    send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
-    send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: answer.text } })
+  let nextBlock = 0
+  if (answer.text !== undefined && (!answer.tool || answer.text.length > 0)) {
+    const blockIndex = nextBlock++
+    send('content_block_start', { index: blockIndex, content_block: { type: 'text', text: '' } })
+    send('content_block_delta', { index: blockIndex, delta: { type: 'text_delta', text: answer.text } })
+    send('content_block_stop', { index: blockIndex })
   }
-  send('content_block_stop', { index: 0 })
+  if (answer.tool) {
+    const blockIndex = nextBlock++
+    send('content_block_start', { index: blockIndex, content_block: { type: 'tool_use', id: `toolu_${index}`, name: answer.tool.name, input: {} } })
+    send('content_block_delta', { index: blockIndex, delta: { type: 'input_json_delta', partial_json: JSON.stringify(answer.tool.input) } })
+    send('content_block_stop', { index: blockIndex })
+  }
   send('message_delta', { delta: { stop_reason: answer.tool ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 5 } })
   send('message_stop', {})
   res.end()

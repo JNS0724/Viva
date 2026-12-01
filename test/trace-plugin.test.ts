@@ -36,6 +36,13 @@ test('the store keeps steps per session, updates a finished tool, and refuses a 
   db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'in_progress' }])
   db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'completed' }])
   assert.deepEqual(db.stepsOf('s-1').map((step) => step.kind === 'tool' && step.status), ['completed'])
+  const observer = new DatabaseSync(file)
+  const versionBefore = Number((observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version)
+  // Re-recording an unchanged settled step (as turn-stopping does after live session/event writes) performs zero page writes.
+  db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'completed' }])
+  const versionAfter = Number((observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version)
+  observer.close()
+  assert.equal(versionAfter, versionBefore, 'identical step upsert skips redundant page rewrites')
   assert.deepEqual([db.hasSession('s-1'), db.hasSession('s-2'), db.stepsOf('s-1', 1000).length], [true, false, 0])
   db.close()
 
@@ -69,4 +76,98 @@ test('inside dsh the plugin records each turn, and the app reads it without dsh 
   const { trace, available } = await readSessionTrace({ dshHome: path.join(userData, 'no-dsh-here'), traceDb: db, sessionIds: [sessionId], until: Date.now() })
   assert.equal(available, true, 'no dsh log was needed')
   assert.deepEqual(Object.values(trace.tools).map((tool) => [tool.title, tool.status]), [['commit_route', 'completed'], ['memory_recall', 'completed']])
+})
+
+test('viva-trace records live steps during an active turn before turn-stopping fires', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-live-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'trace.db')
+  const { apply } = await import('../plugins/trace/index.ts')
+
+  const handlers = new Map<string, (arg1: unknown, arg2?: unknown) => void>()
+  let cleanup: (() => void) | null = null
+  const fakeCtx = {
+    effect: (fn: () => () => void) => { cleanup = fn() },
+    on: (event: string, listener: (arg1: unknown, arg2?: unknown) => void) => { handlers.set(event, listener) },
+  }
+  apply(fakeCtx as never, { file }, {} as never)
+  t.after(() => cleanup?.())
+
+  type FakeEvent = { seq: number, time: number, type: string, data: Record<string, unknown>, surfaceOp?: unknown }
+  const history: FakeEvent[] = [
+    { seq: 0, time: 100, type: 'turn/start', data: { turn: 1 } },
+  ]
+  const session = {
+    id: 'bg-live',
+    eventAt: (seq: number) => history.find(item => item.seq === Number(seq)),
+  }
+  const emitEvent = (ev: FakeEvent) => {
+    history.push(ev)
+    handlers.get('session/event')!(session, ev)
+  }
+
+  emitEvent({ seq: 1, time: 101, type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '先跑测试' }] } } })
+  emitEvent({ seq: 2, time: 102, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+  await Promise.resolve()
+
+  const reader = openTraceDb({ file })
+  t.after(() => reader.close())
+  // Even if DSH crashes right here without agent/turn-stopping, both steps are already committed in trace.db on the microtask tick.
+  assert.deepEqual(reader.stepsOf('bg-live').map(step => [step.kind, step.seq, step.kind === 'tool' ? step.status : step.text]), [
+    ['thought', 1, '先跑测试'],
+    ['tool', 2, 'in_progress'],
+  ])
+
+  const fullOutput = `HEAD_LINE\n${'MIDDLE_DIAGNOSTIC_'.repeat(300)}\nTAIL_LINE`
+  emitEvent({ seq: 3, time: 105, type: 'tool/result', surfaceOp: 'append', data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: fullOutput }] } } })
+  handlers.get('session/flush')!(session)
+  assert.deepEqual(reader.stepsOf('bg-live').map(step => step.kind === 'tool' ? [step.seq, step.status] : [step.seq, step.kind]), [
+    [1, 'thought'],
+    [2, 'completed'],
+  ])
+
+  // Later-turn DSH context compaction emits surface replacement events referencing the earlier turn/toolCallId;
+  // viva-trace must keep the original user-inspectable tool result and thoughts intact.
+  emitEvent({ seq: 4, time: 200, type: 'turn/start', data: { turn: 2 } })
+  emitEvent({
+    seq: 5, time: 201, type: 'tool/result',
+    surfaceOp: { op: 'replace', startSeq: 3, endSeq: 3 },
+    data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: 'HEAD_LINE\n...[trimmed]...\nTAIL_LINE' }] } },
+  })
+  emitEvent({
+    seq: 6, time: 202, type: 'assistant/message',
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
+    data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '被压缩摘要不应新增步骤' }] } },
+  })
+  await Promise.resolve()
+  const afterCompaction = reader.stepsOf('bg-live')
+  assert.equal(afterCompaction.length, 2, 'replacement surface events never add duplicate steps')
+  const toolStep = afterCompaction[1]
+  assert.ok(toolStep?.kind === 'tool')
+  assert.deepEqual(toolStep.result?.content, [{ type: 'text', text: fullOutput }], 'compaction replacement never overwrites original full tool result')
+
+  // Transient SQLite failure on initial tool/call flush followed by cancellation (no agent/turn-stopping) retains and commits the step on session/flush.
+  const faultInjector = new DatabaseSync(file)
+  faultInjector.exec(`CREATE TRIGGER fail_once BEFORE INSERT ON steps WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'simulated transient fault'); END`)
+  emitEvent({ seq: 10, time: 300, type: 'tool/call', data: { turn: 2, step: 1, callId: 'call-cancel', name: 'bash', arguments: '{"command":"sleep 30"}' } })
+  await Promise.resolve()
+  assert.equal(reader.stepsOf('bg-live').some(s => s.seq === 10), false, 'initial flush failed transiently')
+
+  faultInjector.exec('DROP TRIGGER fail_once')
+  faultInjector.close()
+  emitEvent({
+    seq: 11, time: 305, type: 'tool/result', surfaceOp: 'append',
+    data: { turn: 2, step: 1, message: { toolCallId: 'call-cancel', isError: true, content: [{ type: 'text', text: '[AbortError] Cancelled' }] }, error: { name: 'AbortError', code: 'ABORTED' } },
+  })
+  await Promise.resolve()
+  const recovered = reader.stepsOf('bg-live').find(s => s.seq === 10)
+  assert.ok(recovered?.kind === 'tool', 'retained call+settle auto-flushes on microtask without session/flush or turn-stopping')
+  assert.equal(recovered.status, 'failed')
+
+  const rawCheck = new DatabaseSync(file)
+  t.after(() => rawCheck.close())
+  assert.equal(
+    (rawCheck.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-live') as { from_seq?: number } | undefined)?.from_seq,
+    0,
+  )
 })
