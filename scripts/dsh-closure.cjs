@@ -11,20 +11,28 @@ const os = require('node:os')
 const path = require('node:path')
 
 const DSH = '@deepseek-ai/dsh'
-/** The bundles the ACP template composes; see the acp entry of PROFILE_TEMPLATES in dsh-app-boot. */
-const ACP_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app']
-/** Rows the app's layer switches on that the ACP composition leaves off (src/backend/dsh-profile.ts). */
+/** The base bundle Viva's profile composes (`viva-host` replaces `@deepseek-ai/dsh-acp-app`). */
+const VIVA_BUNDLES = ['@deepseek-ai/dsh-base']
+/** Rows the app's layer switches on that the base composition leaves off (src/backend/dsh-profile.ts). */
 const LAYER_PACKAGES = ['@deepseek-ai/dsh-hmr']
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
 const packageName = (spec) => /^(@[^/]+\/[^/]+|[^@/.][^/]*)/.exec(spec)?.[1] ?? null
 
-/** Plugin packages the ACP composition loads (entries that may be enabled; per-platform ones included). */
+/** Plugin packages Viva's `dsh-base` composition loads (entries that may be enabled; per-platform ones included). */
 function composedPackages(projectDir) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-closure-'))
   try {
+    const profileDir = path.join(home, 'profiles', 'viva')
+    fs.mkdirSync(profileDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(profileDir, 'package.json'),
+      JSON.stringify({ name: 'dsh-profile-viva', private: true, dependencies: {}, dsh: { profile: { bundles: VIVA_BUNDLES } } }, null, 2) + '\n',
+    )
+    fs.writeFileSync(path.join(profileDir, 'cordis.yml'), '[]\n')
+    fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), '[]\n')
     const electron = require(path.join(projectDir, 'node_modules', 'electron'))
-    const dump = execFileSync(electron, [path.join(projectDir, 'node_modules', DSH, 'lib', 'bin.js'), '--profile', 'acp', '--dump-config'], {
+    const dump = execFileSync(electron, [path.join(projectDir, 'node_modules', DSH, 'lib', 'bin.js'), '--profile', 'viva', '--dump-config'], {
       cwd: home, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home },
     })
     const entries = []
@@ -75,7 +83,7 @@ function resolveFrom(projectDir, fromDir, name) {
 function shippedPackages(projectDir) {
   const app = readJson(path.join(projectDir, 'package.json'))
   const roots = [...new Set([
-    ...composedPackages(projectDir), ...ACP_BUNDLES, ...LAYER_PACKAGES, ...entryImports(projectDir), ...pluginPeers(projectDir),
+    ...composedPackages(projectDir), ...VIVA_BUNDLES, ...LAYER_PACKAGES, ...entryImports(projectDir), ...pluginPeers(projectDir),
     ...Object.keys(app.dependencies ?? {}).filter((name) => name !== DSH),
   ])]
   const unresolved = roots.filter((name) => !resolveFrom(projectDir, projectDir, name))

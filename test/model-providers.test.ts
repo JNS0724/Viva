@@ -191,15 +191,20 @@ test('a picker value is a model choice only when it names a provider and a model
 
 test('the profile offers the providers, drops DeepSeek without a key and names the starting model', () => {
   const providers = { 'custom-a': { displayName: "It's 网关", api: 'anthropic-messages', baseURL: 'https://x.example', models: [{ id: 'm1', name: 'm1' }] } }
-  const patch = patchFor({ plugins: [], models: { providers, deepseek: false, defaultModel: { provider: 'custom-a', model: 'm1' } } })
+  const patch = patchFor({
+    plugins: [{ name: 'viva-host', dir: '/app/plugins/host', config: {} }],
+    models: { providers, deepseek: false, defaultModel: { provider: 'custom-a', model: 'm1' } },
+  })
   assert.match(patch, /^- id: llm-pi-ai\n {2}config: \{"providers":\{"custom-a":\{"displayName":"It's 网关"/m)
   assert.match(patch, /^- id: llm-deepseek\n {2}disabled: true$/m)
   assert.match(patch, /^- id: llm-deepseek-account\n {2}disabled: true$/m)
-  assert.match(patch, /^- id: acp\n {2}config: \{"provider":"custom-a","model":"m1"\}$/m)
+  assert.match(patch, /^- id: agent-default-model\n {2}config: \{"provider":"custom-a","model":"m1"\}$/m)
+  assert.match(patch, /- id: viva-host\n {6}name: '.*'\n {6}config:\n {8}provider: 'custom-a'\n {8}model: 'm1'/)
 
   const stock = patchFor({ plugins: [], models: { providers: {}, deepseek: true, defaultModel: null } })
   // The model rows only: the app's layer always has rows of its own (HMR, the plugin manager, safety rows).
   assert.doesNotMatch(stock, /llm-pi-ai|llm-deepseek|^- id: acp$/m)
+  assert.match(stock, /^- id: agent-default-model\n {2}config: \{"provider":"deepseek-official","model":"deepseek-v4-flash"\}$/m)
 })
 
 test('a provider is enough to start without a DeepSeek key', () => {

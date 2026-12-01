@@ -62,10 +62,10 @@ test('not while the agent works, and emptying leaves nothing', async () => {
   assert.deepEqual(await call('images:clear'), { dir: (await call('images:usage')).dir, bytes: 0, count: 0 })
 })
 
-test('what the model gets: the picture as base64 with its id and kind; one emptied away is said to be gone', async () => {
+test('what the model gets: the picture by local store path with its id and kind; one emptied away is said to be gone', async () => {
   const { call, store } = setup()
   const { id } = await call('images:keep', PNG.buffer.slice(0))
-  assert.deepEqual(imagesForPrompt(store, [{ id }]), [{ id, data: Buffer.from(PNG).toString('base64'), mimeType: 'image/png' }])
+  assert.deepEqual(imagesForPrompt(store, [{ id }]), [{ id, path: store.pathOf(id)!, mimeType: 'image/png' }])
   await call('images:clear')
   assert.throws(() => imagesForPrompt(store, [{ id }]), /不在图片文件夹/)
   assert.throws(() => imagesForPrompt(store, [{ id: '../../etc/passwd' }]), /invalid images/)

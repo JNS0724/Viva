@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { diagnosticPort } from '../diagnostics/node/context.ts'
 import { beginDiagnosticOperation } from '../diagnostics/operation.ts'
-import type { ClientSideConnection, PromptResponse } from '@agentclientprotocol/sdk'
 import type { ConversationContext } from '../shared/conversation-context.ts'
-import type { createAssistantStream } from './assistant-stream.ts'
+import type { DshSessionRole, HostPromptBlock, HostStopReason } from '../shared/dsh-host-protocol.ts'
 import { stopInTime } from './stop-in-time.ts'
 
-type Streams = Pick<ReturnType<typeof createAssistantStream>, 'begin' | 'complete' | 'finish' | 'close'>
-type Prompt = Parameters<ClientSideConnection['prompt']>[0]['prompt']
+export interface DshPromptConnection {
+  prompt(params: { sessionId: string, blocks: readonly HostPromptBlock[], role?: DshSessionRole }): Promise<{ stopReason: HostStopReason, finalReply?: boolean }>
+  cancel(params: { sessionId: string }): Promise<unknown>
+}
+
+export interface DshPromptResponse {
+  stopReason: HostStopReason
+}
+
 interface Operation {
   id: string
   released: boolean
@@ -15,32 +21,34 @@ interface Operation {
   prompting: boolean
   cancelling?: boolean
   context: ConversationContext | null
-  stream?: Awaited<ReturnType<Streams['begin']>>
+  openStreamKeys: Set<string>
   observation: ReturnType<typeof beginDiagnosticOperation>
   firstResponse: boolean
   onPreDispatchCancelled?: () => void
 }
+
+const ownField = (value: unknown, key: string): unknown => value && typeof value === 'object'
+  ? Object.getOwnPropertyDescriptor(value, key)?.value
+  : undefined
+
 // Observe only normalized output that is forwarded to the conversation, including a recovered final reply.
 function hasAssistantContent(update: unknown): boolean {
-  const field = (value: unknown, key: string): unknown => value && typeof value === 'object'
-    ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined
-  if (field(update, 'sessionUpdate') !== 'viva_stream') return false
+  if (ownField(update, 'sessionUpdate') !== 'viva_stream') return false
   const hasText = (block: unknown, typeField: string) => {
-    const type = field(block, typeField)
-    const text = field(block, 'text')
+    const type = ownField(block, typeField)
+    const text = ownField(block, 'text')
     return (type === 'text' || type === 'reasoning') && typeof text === 'string' && text.length > 0
   }
-  const kind = field(update, 'kind')
+  const kind = ownField(update, 'kind')
   if (kind === 'delta' || kind === 'block') return hasText(update, 'blockType')
   if (kind !== 'settle') return false
-  const blocks = field(update, 'blocks')
+  const blocks = ownField(update, 'blocks')
   return Array.isArray(blocks) && blocks.some(block => hasText(block, 'type'))
 }
 
-/** Owns native prompt identities and their streams, never TaskRuntime admission/status or process lifetime. */
-export function createAcpOperations({ connection, streams, cancelPermissions, streamUpdate }: {
-  connection: () => Pick<ClientSideConnection, 'prompt' | 'cancel'>
-  streams: Streams
+/** Owns native prompt identities and single-channel stream forwarding, never TaskRuntime admission/status or process lifetime. */
+export function createDshOperations({ connection, cancelPermissions, streamUpdate }: {
+  connection: () => DshPromptConnection
   cancelPermissions: (sessionId: string) => void
   streamUpdate: (sessionId: string, update: unknown, context: ConversationContext | null) => void
 }) {
@@ -48,14 +56,26 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
   let closed = false
   const current = (id: string | null, operation: Operation) => running.get(id) === operation && !operation.released
 
-  async function run({ sessionId, prompt, context = null, userTurn = false, prepare, held, beforeSend, onStart, onEnd, onError, onCancelled }: {
-    sessionId: string | null, prompt: Prompt, context?: ConversationContext | null
+  function closeOpenStreams(sessionId: string, operation: Operation) {
+    if (operation.openStreamKeys.size === 0) return
+    const keys = [...operation.openStreamKeys]
+    operation.openStreamKeys.clear()
+    for (const key of keys) {
+      streamUpdate(sessionId, { sessionUpdate: 'viva_stream', key, kind: 'settle', blocks: [] }, operation.context)
+    }
+  }
+
+  async function run({ sessionId, prompt, role, context = null, userTurn = false, prepare, held, beforeSend, onStart, onEnd, onError, onCancelled }: {
+    sessionId: string | null
+    prompt: readonly HostPromptBlock[]
+    role?: DshSessionRole
+    context?: ConversationContext | null
     userTurn?: boolean
     prepare?: () => Promise<void>
     held?: () => boolean
     beforeSend?: () => void
     onStart?: () => void
-    onEnd: (response: PromptResponse, finalReply?: boolean) => void
+    onEnd: (response: DshPromptResponse, finalReply?: boolean) => void
     onError: (error: unknown) => void
     onCancelled?: () => void
   }) {
@@ -68,22 +88,28 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
       onCancelled?.()
     }
     const id = randomUUID()
-    const operation: Operation = { id, released: false, prompting: false, context: context ? { ...context } : null, foreground: userTurn, firstResponse: false,
+    const operation: Operation = {
+      id,
+      released: false,
+      prompting: false,
+      context: context ? { ...context } : null,
+      foreground: userTurn,
+      openStreamKeys: new Set(),
+      firstResponse: false,
       onPreDispatchCancelled: notifyPreDispatchCancelled,
-      observation: beginDiagnosticOperation(diagnosticPort, 'conversation.send', { stage: 'queued',
-        identities: { operationId: id, sessionId, conversationId: context?.conversationId } }) }
+      observation: beginDiagnosticOperation(diagnosticPort, 'conversation.send', {
+        stage: 'queued',
+        identities: { operationId: id, sessionId, conversationId: context?.conversationId },
+      }),
+    }
     running.set(sessionId, operation)
     let outcome: 'completed' | 'cancelled' = 'cancelled'
     try {
       if (!sessionId) throw new Error('no session is open')
       if (prepare) await prepare()
       operation.observation.progress({ stage: 'injected' })
-      if (!current(sessionId, operation)) { notifyPreDispatchCancelled(); return }
-      operation.stream = await streams.begin(sessionId)
-      if (!current(sessionId, operation)) { streams.finish(operation.stream); notifyPreDispatchCancelled(); return }
       if (!current(sessionId, operation) || closed) { notifyPreDispatchCancelled(); return }
       if (held && !held()) {
-        streams.finish(operation.stream)
         settled = true
         onEnd({ stopReason: 'cancelled' })
         return
@@ -91,32 +117,25 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
       beforeSend?.()
       operation.prompting = true
       operation.observation.progress({ stage: 'sending' })
-      const sent = connection().prompt({ sessionId, prompt })
+      const sent = connection().prompt({ sessionId, blocks: prompt, ...(role ? { role } : {}) })
       onStart?.()
       const reply = await sent
-      const response: PromptResponse = operation.cancelling ? { stopReason: 'cancelled' } : reply
-      outcome = response.stopReason === 'cancelled' ? 'cancelled' : 'completed'
+      const stopReason: HostStopReason = operation.cancelling ? 'cancelled' : reply.stopReason
+      outcome = stopReason === 'cancelled' ? 'cancelled' : 'completed'
       if (!current(sessionId, operation)) return
-      const finalReply = await streams.complete(operation.stream)
-      if (current(sessionId, operation)) { settled = true; onEnd(response, finalReply) }
+      closeOpenStreams(sessionId, operation)
+      settled = true
+      onEnd({ stopReason }, operation.cancelling ? false : reply.finalReply)
     } catch (error) {
       operation.observation.fail(error)
       if (!current(sessionId, operation)) {
         if (!operation.prompting) notifyPreDispatchCancelled()
         return
       }
-      if (operation.stream) {
-        if (!operation.prompting) streams.finish(operation.stream)
-        else {
-          try { await streams.complete(operation.stream) }
-          catch { /* Recovery cannot prevent the original prompt failure from settling. */ }
-        }
-      }
-      if (current(sessionId, operation)) {
-        settled = true
-        if (operation.cancelling) onEnd({ stopReason: 'cancelled' })
-        else onError(error)
-      }
+      if (sessionId) closeOpenStreams(sessionId, operation)
+      settled = true
+      if (operation.cancelling) onEnd({ stopReason: 'cancelled' })
+      else onError(error)
     } finally {
       if (!settled && !operation.prompting) notifyPreDispatchCancelled()
       const late = operation.prompting && operation.released
@@ -130,14 +149,16 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
     if (!operation || operation.released || operation.prompting) return false
     operation.released = true
     operation.observation.progress({ stage: 'paused', reason: 'aborted' })
-    if (operation.stream) streams.finish(operation.stream)
+    closeOpenStreams(sessionId, operation)
     operation.onPreDispatchCancelled?.()
     onCancelled()
     return true
   }
 
   async function cancelInTime(sessionId: string, onForced: () => void, options: {
-    onRequested?: () => void, onPreparingCancelled?: () => void, graceMs?: number,
+    onRequested?: () => void
+    onPreparingCancelled?: () => void
+    graceMs?: number
   } = {}) {
     const operation = running.get(sessionId)
     if (!operation || operation.released) return false
@@ -147,20 +168,23 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
     options.onRequested?.()
     if (cancelPreparing(sessionId, options.onPreparingCancelled ?? onForced)) return true
     await stopInTime({
-      cancel: () => connection().cancel({ sessionId }),
+      cancel: async () => { await connection().cancel({ sessionId }) },
       stillRunning: () => current(sessionId, operation) && !closed,
       graceMs: options.graceMs,
       giveUp: () => {
         operation.observation.progress({ stage: 'waiting', reason: 'timeout' })
-        if (operation.stream) streams.finish(operation.stream)
+        closeOpenStreams(sessionId, operation)
         operation.released = true
         onForced()
       },
     })
     return true
   }
+
   return {
-    run, cancelInTime, cancelPreparing,
+    run,
+    cancelInTime,
+    cancelPreparing,
     has: (id: string | null) => running.has(id),
     isReleased: (id: string) => running.get(id)?.released ?? false,
     context: (id: string) => { const context = running.get(id)?.context; return context ? { ...context } : null },
@@ -178,22 +202,35 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
     },
     forwardStream(id: string, update: unknown) {
       const operation = running.get(id)
-      if (operation && !operation.released) {
-        try {
-          if (!operation.firstResponse && hasAssistantContent(update)) {
-            operation.firstResponse = true
-            operation.observation.progress({ stage: 'first-response' })
-          }
-        } catch { /* Diagnostic inspection cannot intercept a stream update. */ }
-        streamUpdate(id, update, operation.context)
+      if (!operation || operation.released) return
+      const sessionUpdate = ownField(update, 'sessionUpdate')
+      const streamKey = ownField(update, 'key')
+      const kind = ownField(update, 'kind')
+      if (sessionUpdate === 'viva_stream' && typeof streamKey === 'string') {
+        if (kind === 'start') {
+          operation.openStreamKeys.add(streamKey)
+          return
+        }
+        if (kind === 'settle') {
+          operation.openStreamKeys.delete(streamKey)
+        } else if (!operation.openStreamKeys.has(streamKey)) {
+          return
+        }
       }
+      try {
+        if (!operation.firstResponse && hasAssistantContent(update)) {
+          operation.firstResponse = true
+          operation.observation.progress({ stage: 'first-response' })
+        }
+      } catch { /* Diagnostic inspection cannot intercept a stream update. */ }
+      streamUpdate(id, update, operation.context)
     },
     count: (include: (id: string) => boolean) => [...running].filter(([id, operation]) => id !== null && !operation.released && include(id)).length,
     dispose() {
       if (closed) return
-      streams.close()
       closed = true
-      for (const operation of running.values()) {
+      for (const [id, operation] of running.entries()) {
+        if (id) closeOpenStreams(id, operation)
         operation.released = true
         operation.observation.progress({ stage: 'closed', reason: 'process_exited' })
       }
@@ -201,4 +238,5 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
     },
   }
 }
-export type AcpOperations = ReturnType<typeof createAcpOperations>
+
+export type DshOperations = ReturnType<typeof createDshOperations>

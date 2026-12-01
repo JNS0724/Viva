@@ -97,20 +97,20 @@ function latestRunOutput(messages: ReadonlyArray<{ role?: unknown, text?: unknow
     .join('\n')
 }
 
-import type { TaskDispatchMeta } from './acp-task-sessions.ts'
+import type { TaskDispatchMeta, TaskPromptImage } from './dsh-task-sessions.ts'
 
 export interface TaskImages {
   refs: readonly ImageRef[]
-  payloads: ReadonlyArray<{ data: string, mimeType: string }>
+  payloads: readonly TaskPromptImage[]
 }
 
-/** A task's session as dsh started it (its id), or why not (acp-bridge.ts startTask). */
+/** A task's session as dsh started it (its id), or why not (dsh-bridge.ts startTask). */
 type StartedTask = { ok: boolean, taskId?: string, reason?: string }
 type Maybe<T> = T | Promise<T>
-/** What the runtime asks of dsh for its tasks (compose.ts taskAgent, over acp-bridge.ts). */
+/** What the runtime asks of dsh for its tasks (compose.ts taskAgent, over dsh-bridge.ts). */
 export interface TaskAgent {
   startTask: () => Maybe<StartedTask>
-  promptTask: (taskId: string, text: string, meta?: TaskDispatchMeta, images?: ReadonlyArray<{ data: string, mimeType: string }>) => unknown
+  promptTask: (taskId: string, text: string, meta?: TaskDispatchMeta, images?: readonly TaskPromptImage[]) => unknown
   steerTask: (taskId: string, text: string, meta?: TaskDispatchMeta) => Maybe<{ ok: boolean, reason?: string, delivery?: string } | null | undefined>
   resumeTask: (request: { taskId: string, cwd?: string }) => Maybe<{ ok: boolean }>
   cancelTask: (taskId: string) => unknown

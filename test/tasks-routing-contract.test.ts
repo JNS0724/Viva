@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { requestsIn, withoutHeaders, withRequestHeader, withRequestSource } from '../src/shared/request-routing/header.ts'
 import { parsePlan } from '../src/shared/request-routing/protocol.ts'
 import { asBind, asBound, asDecide, asDecided, asForeground, asTaskRoute, asTaskRouted } from '../src/shared/request-routing/channel.ts'
-import { createHostChannel } from '../plugins/routing/lib/host.ts'
+import { Duplex } from 'node:stream'
 import { grantsOf } from '../plugins/routing/lib/policy.ts'
-import { EventEmitter } from 'node:events'
+import type { HostRouteDecision } from '../plugins/host/lib/service.ts'
+import { createRpcPeer } from '../src/shared/node/dsh-ipc-transport.ts'
 
 test('a request header round-trips, several in one message each keep their own words, and can be left out', () => {
   const text = `【插话】用户又说：\n${withRequestHeader('补一节科技新闻', 'r-1')}\n${withRequestHeader('另外停掉 A 股分析', 'r-2')}`
@@ -122,18 +123,47 @@ test('the routing channel takes only well-formed messages of its version', () =>
 })
 
 test('a decision sent and not answered is not taken as refused: the host may have taken it', async () => {
-  const port = Object.assign(new EventEmitter(), { connected: true, sent: [] as unknown[], send(message: unknown) { this.sent.push(message); return true } })
-  const host = createHostChannel(port as unknown as NodeJS.Process, { onBind: () => {} })
+  function linkedPeers() {
+    const a: Duplex = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) { b.push(chunk); cb() },
+      final(cb) { b.push(null); cb() },
+    })
+    const b: Duplex = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) { a.push(chunk); cb() },
+      final(cb) { a.push(null); cb() },
+    })
+    return { client: createRpcPeer(a), server: createRpcPeer(b) }
+  }
+  const { client, server } = linkedPeers()
+  const decideRoute = async (sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision> => {
+    try {
+      return await client.request<HostRouteDecision>('routing.decide', { sessionId, requestId, plan }, { signal, timeoutMs: 60_000 })
+    } catch {
+      return { accepted: 'unanswered', reason: signal?.aborted ? '本轮已停止' : '应用未连接' }
+    }
+  }
+  let releaseHang!: () => void
+  server.onRequest('routing.decide', async raw => {
+    const { requestId } = raw as { requestId: string }
+    if (requestId === 'r-2') return { accepted: false, reason: '不行' }
+    await new Promise<void>(resolve => { releaseHang = resolve })
+    return { accepted: false, reason: 'late' }
+  })
+
   const stopped = new AbortController()
-  const pending = host.decide('s1', 'r-1', {}, stopped.signal)
+  const pending = decideRoute('s1', 'r-1', {}, stopped.signal)
   stopped.abort()
   assert.equal((await pending).accepted, 'unanswered', 'the turn stopped while the app was still at it')
-  const answered = host.decide('s1', 'r-2', {})
-  const id = (port.sent.at(-1) as { id: string }).id
-  port.emit('message', { type: 'routing_decided', version: 1, id, accepted: false, reason: '不行' })
-  assert.deepEqual(await answered, { type: 'routing_decided', version: 1, id, accepted: false, reason: '不行' }, 'a refusal is the host\'s own')
-  const closing = host.decide('s1', 'r-3', {})
-  host.close()
+  releaseHang?.()
+
+  const answered = await decideRoute('s1', 'r-2', {})
+  assert.deepEqual(answered, { accepted: false, reason: '不行' }, 'a refusal is the host\'s own')
+
+  const closing = decideRoute('s1', 'r-3', {})
+  client.close()
+  server.close()
   assert.equal((await closing).accepted, 'unanswered', 'the app went away')
 })
 

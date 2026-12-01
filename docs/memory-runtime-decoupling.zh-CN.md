@@ -46,7 +46,7 @@ PR #175 已经移除同步发送屏障、宿主级联擦除和原生会话重写
 
 ### 2.3 前置发起、绑定核对与快慢分离
 
-1. **Viva 桌面端前置发起、精确绑定与任务头透传**：预取起点设在 [acp-bridge.ts](../src/backend/acp-bridge.ts) 构造最终已校验请求的时刻——覆盖主对话 `prompt`、`agent:steer` 以及定时/后台任务的 `preparePrompt` / `steerTask`。刚生成 `requestId`、确定目标 `sessionId` 且已拿到经过宿主校验的干净查询文本时，立即异步向 memory worker 发起检索并记录 `(requestId, sessionId, deadlineAt, ownerEpoch, revision)`，**不等待 `sourceAlias`，与 ACP 传输、收件箱排队、`tools.resolve` 和 `systemPrompt.assemble` 并行重叠**。
+1. **Viva 桌面端前置发起、精确绑定与任务头透传**：预取起点设在 [dsh-bridge.ts](../src/backend/dsh-bridge.ts) 构造最终已校验请求的时刻——覆盖主对话 `prompt`、`agent:steer` 以及定时/后台任务的 `preparePrompt` / `steerTask`。刚生成 `requestId`、确定目标 `sessionId` 且已拿到经过宿主校验的干净查询文本时，立即异步向 memory worker 发起检索并记录 `(requestId, sessionId, deadlineAt, ownerEpoch, revision)`，**不等待 `sourceAlias`，与 ACP 传输、收件箱排队、`tools.resolve` 和 `systemPrompt.assemble` 并行重叠**。
    - **任务路径的 `requestId` 透传与原话保真**：任务会话不走主对话 `viva-routing` 的 `【请求 ID：】` 账本，改为在 `preparePrompt` / `steerTask` 使用独立于路由的轻量任务关联头（复用 `src/shared/request-routing/header.ts` 的零宽字符转义与 `spans` 计算，产出 `{ requestId, wireText, spans }`）。`acp-bridge.ts` 将干净原话 `text`、`wireText` 和 `wireSpans: spans` 传给 `recordSource`（记忆摄取按 `spans` 精确还原无头原文），同时按 `(requestId, sessionId)` 登记宿主预取；DSH `pre-step` 从消息解析 `requestId` 精确认领（绝不按文本内容匹配，旧 session 晚到结果直接丢弃）。
 2. **Feed 续聊、无查询文本与凭据跳过边界（`skipped` 终态）**：Feed 续聊校验在通过时显式提取用户补充文本并通过 `sourceText` 下传（纯草稿时显式传空串 `''`，而非 `undefined`）。宿主预取与独立 DSH 回退共用同一准入判断：仅对去空白非空且未命中 `looksSecret(question)` 的有效用户原话（`sourceText !== undefined ? sourceText : text`）发起自动检索；对纯草稿、纯图片或含凭据输入，跳过检索并记录可认领的 `{ status: 'skipped' }` 终态（即使晚认领也保持静默、不调用检索器、不追加 L3，并在统计中与“完整搜索零命中”的 `empty` 严格区分）。
 3. **认领优先级：先看有效已完成终态，再判截止时间（杜绝丢有效命中与二次等待）**：
@@ -97,7 +97,7 @@ export type AutomaticRecallResult =
 
 ### 2.6 涉及模块与验收清单
 
-- **涉及文件：** [memory-context.ts](../src/memory/core/memory-context.ts)、[memory-runtime.ts](../src/memory/core/memory-runtime.ts)、[memory-file-retrieval.ts](../src/memory/core/memory-file-retrieval.ts)、[acp-bridge.ts](../src/backend/acp-bridge.ts)、[compose.ts](../src/backend/compose.ts)、`src/backend/feed-continuation.ts`（已移除）、[adapter.ts](../plugins/memory/lib/adapter.ts)，以及 `main` 分支的 `src/memory/node/owner-worker.ts`、`src/backend/desktop-memory-owner.ts`、`src/memory/contracts/memory-daily-defaults.ts`。
+- **涉及文件：** [memory-context.ts](../src/memory/core/memory-context.ts)、[memory-runtime.ts](../src/memory/core/memory-runtime.ts)、[memory-file-retrieval.ts](../src/memory/core/memory-file-retrieval.ts)、[dsh-bridge.ts](../src/backend/dsh-bridge.ts)、[compose.ts](../src/backend/compose.ts)、`src/backend/feed-continuation.ts`（已移除）、[adapter.ts](../plugins/memory/lib/adapter.ts)，以及 `main` 分支的 `src/memory/node/owner-worker.ts`、`src/backend/desktop-memory-owner.ts`、`src/memory/contracts/memory-daily-defaults.ts`。
 - **必补单测与实测验收：**
   1. 真实 DSH 连跑首轮 `hit` → 工具续步 → 下一轮 `empty`：续步沿用命中，下一轮无重复画像、无清空提醒、无旧节点改写；
   2. 旧 session 预取结果晚于重绑到达时新 session 不消费；多来源重放可正确关联或回退；
@@ -118,7 +118,7 @@ export type AutomaticRecallResult =
 | 优先级 | 审查项 | 处理方式 |
 |---|---|---|
 | P1 | **L3 的注入位置与跨轮策略** | L3 不走 `systemPrompt.context`，改为 `agent/pre-step` 通过 `decision.messages` 追加带 `<memory-recall turn="N" ref="<id>">` 标记的 `viva-memory` 消息；跨轮采用**方案 A**（不改写/删除旧节点以保留 Prompt Cache，下一轮 `empty`/`skipped` 不追加任何消息）。 |
-| P1 | **预取与实际投递的绑定** | 预取起点下沉至 [acp-bridge.ts](../src/backend/acp-bridge.ts) 最终已校验请求构造点，按 `(requestId, sessionId)` 严格绑定核对；未通过校验的 Feed 草稿不触发预取；旧 session 晚到结果丢弃。 |
+| P1 | **预取与实际投递的绑定** | 预取起点下沉至 [dsh-bridge.ts](../src/backend/dsh-bridge.ts) 最终已校验请求构造点，按 `(requestId, sessionId)` 严格绑定核对；未通过校验的 Feed 草稿不触发预取；旧 session 晚到结果丢弃。 |
 | P1 | **桌面端其他输入与冻结边界** | 定时/后台任务同样接入宿主已验证预取；改绑/重放/独立 DSH 等无预取输入统一回退 DSH 侧短预算现场检索；普通工具续步严格冻结；同轮 `agent:steer` 新人类插话允许针对新问题追加一次 L3。 |
 | P2 | **零命中时的完整性** | 词法 0 命中且因向量/核验超时导致 `partial: true` 时，统一映射为 `timeout`（不再归为 `empty`）。 |
 | P2 | **L2 在 adapter 重连时的交付** | 宿主缓存最新 `{ epoch, revision, text }` 并在 DSH `attach` 响应中直接重放；冷启动尚无快照时 L2 暂空、放行首轮。 |
@@ -143,7 +143,7 @@ export type AutomaticRecallResult =
 |---|---|---|
 | P1 | **已完成结果与截止时间的优先级** | 认领时先检查是否已有预算内完成且仍有效的终态（`hit` / `empty` / `skipped` / `unavailable`），有则 0ms 直接消费；仅截止前未完成的查询才转为 `timeout`。纯草稿/纯图片拆出 `skipped` 终态，晚认领保持静默并与完整搜索零命中分开统计。 |
 | P1 | **待认领命中在记忆变更后的有效性** | 未认领预取 `hit` 记录 `{ ownerEpoch, revision }`，宿主收到 `memory_owner_change` 或 `unavailable` 时即刻作废陈旧未认领 `hit`；认领时若已失效，在剩余原预算内重查或直接 `timeout` 放行。跨步冻结仅从已采纳的快照开始。 |
-| P2 | **定时任务可信查询与首轮断言** | 将 [acp-bridge.ts](../src/backend/acp-bridge.ts) 的任务入口 `preparePrompt` 纳入宿主已验证预取，摆脱对异步 `sourceAlias` 的依赖；升级 `test/memory-handoff.test.ts` 断言，延迟 `sourceAlias` 并断言定时任务首个模型请求（工具结果之前）L3 含仅存于记忆文件的唯一文本；首轮命中率按实际发出的首个模型请求统计。 |
+| P2 | **定时任务可信查询与首轮断言** | 将 [dsh-bridge.ts](../src/backend/dsh-bridge.ts) 的任务入口 `preparePrompt` 纳入宿主已验证预取，摆脱对异步 `sourceAlias` 的依赖；升级 `test/memory-handoff.test.ts` 断言，延迟 `sourceAlias` 并断言定时任务首个模型请求（工具结果之前）L3 含仅存于记忆文件的唯一文本；首轮命中率按实际发出的首个模型请求统计。 |
 
 ### 2.10 四轮复核处理记录
 
@@ -460,7 +460,7 @@ export type AutomaticRecallResult =
 
 1. **双通道异步竞跑**：DSH 插件扫会话推 `receiveSource`，Viva 后端另发 fire-and-forget 的 `sourceAlias` 与 `acceptQuestionAnswer`，导致晚到的 `acceptQuestionAnswer` 被已结清的 `owner_turns` 丢弃，晚到的 `sourceAlias` 需等 `turn/end` 重扫补录。
 2. **重复维护对话历史文件**：`memory-note-store.ts` 在 `session/dialog/<hash>.jsonl` 中另抄写了一份对话历史，与 DSH 原生的 `<dshHome>/sessions` 持久化日志重复。
-3. **后台任务会话信息遗漏**：[acp-bridge.ts](../src/backend/acp-bridge.ts) 的 `preparePrompt` / `steer` 调用 `recordSource` 时未传 `sourceId`，[compose.ts](../src/backend/compose.ts) 将其标为 `origin: 'derived'` 被 `owner.ts` 丢弃并跳过该轮助手回复；发回主对话的 `viva-report` 也被跳过；后台开放题回答锁死在 `{ kind: 'task', id: session }` 孤岛，导致后台任务的指令、插话与结论无法被主对话召回。
+3. **后台任务会话信息遗漏**：[dsh-bridge.ts](../src/backend/dsh-bridge.ts) 的 `preparePrompt` / `steer` 调用 `recordSource` 时未传 `sourceId`，[compose.ts](../src/backend/compose.ts) 将其标为 `origin: 'derived'` 被 `owner.ts` 丢弃并跳过该轮助手回复；发回主对话的 `viva-report` 也被跳过；后台开放题回答锁死在 `{ kind: 'task', id: session }` 孤岛，导致后台任务的指令、插话与结论无法被主对话召回。
 
 为控制 PR 粒度与回归风险，阶段四按两个独立可验收 PR 交付：**PR 4A（单一日志事实源 + 后台任务归属与 `humanSpans`）** 与 **PR 4B（开放题 `ask_user_question` 原生消费）**。
 
@@ -479,7 +479,7 @@ export type AutomaticRecallResult =
    - **冷扫描严格只读（绝不抢占 `open(id, 'write')` 写租约）**：冷补扫仅消费已闭合的回合（`turn/start ... turn/end`）；若写者曾在半截回合崩溃导致尾部尚无 `turn/end`，冷扫描保持游标停在该未闭合回合之前，待会话下次被 DSH 打开、由 `repair.ts` 补齐 `reason.kind === 'interrupted'` 的 `turn/end` 后，按上述终态分流安全推进游标并清理暂存（不生成残缺日记）——彻底避免冷扫描持写锁等待跨进程 SQLite 提交而导致用户重开会话触发 `SessionAlreadyOwnedError`；
    - **崩溃恢复保证**：`flush` 前崩溃时 `next_seq` 未推进，重启后重放持久化前缀；区间登记后崩溃时 `memory_note_ranges` 仍排队，`WRITE_NOTE` 沿用 `journal.commit` 的 `(note_key, generation)` 幂等回执并在同一应用事务中标 `range_id` 已消费。
 3. **Fork 零侵入继承前缀与可重试冷会话补扫**：
-   - **保持 [plugins/fork/index.ts](../plugins/fork/index.ts) 零改动**：沿用现有 [ingestion.ts](../plugins/memory/lib/ingestion.ts) 以 DSH 持久化在子会话上的 `session.inheritedEventCount` 作为游标起点（`Math.max(inherited, nextSeq)`），天然只消费 fork 之后的新事件、不重复记账；切目录后子会话自动绑定新目录的 `project` 作用域，天然保持项目隔离（不新增本地 `<childId>.json` 队列或 `owner_fork_lineage` 表）；
+   - **保持 [session-fork.ts](../plugins/host/lib/session-fork.ts) 零改动**：沿用现有 [ingestion.ts](../plugins/memory/lib/ingestion.ts) 以 DSH 持久化在子会话上的 `session.inheritedEventCount` 作为游标起点（`Math.max(inherited, nextSeq)`），天然只消费 fork 之后的新事件、不重复记账；切目录后子会话自动绑定新目录的 `project` 作用域，天然保持项目隔离（不新增本地 `<childId>.json` 队列或 `owner_fork_lineage` 表）；
    - **可重试的启动枚举与冷热交接**：`memory-worker` 达到 `ready` 后，将 `ctx.sessionPersistence.list()` 纳入生命周期绑定的指数退避重试循环；对未在 `ctx.sessions` 打开的冷会话以只读句柄分片读取（`finally` 中 `close()`），经 `ingestion.ts` 按 `sessionId` 串行队列协调冷扫与活会话打开，单会话读错按 `sessionId` 退避重试直至成功、变为活跃或确认 `SessionPersistenceNotFoundError`。
 4. **按需读取区间与源会话缺失语义**：
    - 攒够 `noteInterval`（或跨天 / 后台任务结束 flush）触发 `WRITE_NOTE` 时，`memory-worker` 经插件 `readSessionRange({ sessionId, fromSeq, toSeq })` 只读打开 `ctx.sessionPersistence.open(SessionId(sessionId), 'read')`（`finally` 中 `close()`）读出事件切片并经 `looksSecret` 过滤后生成 Daily Note；
@@ -592,7 +592,7 @@ export type AutomaticRecallResult =
 ### 5.6 回合中 `memory_remember` 暂存对齐与异步旁路清理（PR 4A / PR 4B）
 
 - **移除清单**：
-  - PR 4A 删除 [compose.ts](../src/backend/compose.ts) 与 [acp-bridge.ts](../src/backend/acp-bridge.ts) 中的 `recordSource`、`sourceAlias`，删除 [host.ts](../src/memory/contracts/host.ts) 与 [owner.ts](../src/memory/node/owner.ts) 中的 `sourceAlias` 与 `owner_aliases`，删除 `memory-note-store.ts` 的 `session/dialog/*.jsonl` 新写入维护；
+  - PR 4A 删除 [compose.ts](../src/backend/compose.ts) 与 [dsh-bridge.ts](../src/backend/dsh-bridge.ts) 中的 `recordSource`、`sourceAlias`，删除 [host.ts](../src/memory/contracts/host.ts) 与 [owner.ts](../src/memory/node/owner.ts) 中的 `sourceAlias` 与 `owner_aliases`，删除 `memory-note-store.ts` 的 `session/dialog/*.jsonl` 新写入维护；
   - PR 4B 删除 `onQuestionAnswer -> acceptQuestionAnswer` 异步调用、`compose.ts` 的 500ms 等待与 `taskAnswerSources`、以及 `host.ts` / `owner.ts` 中的 `acceptQuestionAnswer` 与 `owner_answer_sources`（保留 `owner_active_turns`；仅保留本地纯计算 `questionAnswerSourceId(sessionId, callSeq, callId, questionId)` 供 `history.db` UI 时间线链接使用，零记忆 RPC）。
 - **回合中 `memory_remember` 开放回合暂存（PR 4A / PR 4B）**：
   - 引入 **`owner_open_turn_sources (session, turn, source_id)`**：

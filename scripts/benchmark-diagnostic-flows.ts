@@ -16,8 +16,7 @@ import { createTaskStore } from '../src/backend/task-store.ts'
 import { createTaskRuntime } from '../src/backend/task-runtime.ts'
 import { createScheduleRuns } from '../src/backend/schedule-runs.ts'
 import { openScheduleStore } from '../src/backend/schedule-store.ts'
-import { createAcpOperations } from '../src/backend/acp-operations.ts'
-import { createAssistantStream } from '../src/backend/assistant-stream.ts'
+import { createDshOperations } from '../src/backend/dsh-operations.ts'
 import { openMemoryFileIndex } from '../src/memory/node/memory-file-index.ts'
 import { createMemoryFileRetrieval } from '../src/memory/core/memory-file-retrieval.ts'
 import type { MemoryDocumentView } from '../src/memory/core/memory-document-read-policy.ts'
@@ -35,13 +34,7 @@ let now = Date.UTC(2026, 0, 1), delivered = () => {}
 const store = openScheduleStore({ db, now: () => now })
 const schedules = createScheduleRuns({ db, store, apply: (kind, data, write) => events.apply(kind, data, write), now: () => now, later: () => null, cancel() {},
   run: async () => ({ ok: true, text: 'done' }), keep() {}, delivered: () => delivered() })
-const streams = createAssistantStream({ emit() {}, send(raw) {
-  const { type, operation } = raw as { type: string, operation: string }
-  if (type === 'assistant_stream_bind') streams.receive({ type: 'assistant_stream_bound', version: 1, operation })
-  if (type === 'assistant_stream_flush') streams.receive({ type: 'assistant_stream_flushed', version: 1, operation, messages: [], finalReply: false })
-} })
-streams.receive({ type: 'assistant_stream_ready', version: 1 })
-const operations = createAcpOperations({ streams, connection: () => ({ prompt: async () => ({ stopReason: 'end_turn' }), cancel: async () => {} }),
+const operations = createDshOperations({ connection: () => ({ prompt: async () => ({ stopReason: 'end_turn', finalReply: false }), cancel: async () => {} }),
   cancelPermissions() {}, streamUpdate() {} })
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 const workspace = hash('workspace')

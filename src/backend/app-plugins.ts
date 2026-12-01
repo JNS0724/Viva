@@ -101,7 +101,7 @@ export const PERSONA = personaOf(['identity', 'recall', 'ask', 'remember', 'conf
 export const ROUTING_PERSONA = personaOf(['route', 'routeAnswer', 'identity', 'recall', 'history', 'routeTasks', 'routeApp', 'remember', 'config', 'schedule', 'ownership', 'reports', 'taskQuery', 'taskTruth'])
 
 /** The contract versions this app reads and writes. A plugin must provide exactly these. */
-export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ memory: MEMORY_CONTRACT, trace: 2, questions: 1, config: 1, steer: 1, fork: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1, worktree: 1 })
+export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ host: 1, memory: MEMORY_CONTRACT, trace: 2, questions: 1, config: 1, steer: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1, worktree: 1 })
 /** The permission level new installs start with: dsh's own default, work freely inside the working directory. */
 export const DEFAULT_PERMISSION = 'workspace-write'
 /** The levels offered (dsh's preset names, viva-permission's LEVELS): 完全, 自动, 工作区修改, 仅可查看. */
@@ -127,6 +127,7 @@ export interface AppPlugin {
 }
 
 export const APP_PLUGINS: readonly AppPlugin[] = Object.freeze(([
+  { name: 'viva-host', dir: 'plugins/host', contract: 'host', config: () => ({}) },
   { name: 'viva-tasks', dir: 'plugins/tasks', contract: 'tasks', config: () => ({}) },
   { name: 'viva-history', dir: 'plugins/history', contract: 'history', config: () => ({}) },
   { name: 'viva-routing', dir: 'plugins/routing', contract: 'stream', config: () => ({ ...ROUTING_PERSONA }) },
@@ -138,7 +139,6 @@ export const APP_PLUGINS: readonly AppPlugin[] = Object.freeze(([
   },
   { name: 'viva-config', dir: 'plugins/config', contract: 'config', config: () => ({}) },
   { name: 'viva-steer', dir: 'plugins/steer', contract: 'steer', config: () => ({}) },
-  { name: 'viva-fork', dir: 'plugins/fork', contract: 'fork', config: () => ({}) },
   { name: 'viva-plugins', dir: 'plugins/plugins', contract: 'plugins', config: () => ({}) },
   // The user's MCP servers, connected once for the whole dsh by its manager (plugins/mcp); the manager's row with it.
   { name: 'viva-mcp', dir: 'plugins/mcp', contract: 'mcp', config: () => ({}), stock: [{ id: 'mcp-manager', name: '@deepseek-ai/dsh-mcp-manager' }] },

@@ -81,12 +81,12 @@ test('cancelled or reselected queued prompts cannot cross a bridge generation, a
   assert.equal(coordinator.turn().active, false)
 })
 
-test('stopping a ReportTurn rejects incoming human admission while native ACP cancel is pending so no second prompt overtakes the session', async () => {
-  const { createAcpOperations } = await import('../src/backend/acp-operations.ts')
+test('stopping a ReportTurn rejects incoming human admission while native cancel is pending so no second prompt overtakes the session', async () => {
+  const { createDshOperations } = await import('../src/backend/dsh-operations.ts')
   const coordinator = createMainSessionCoordinator()
   const trace: string[] = []
   let closeReport!: (res: { stopReason: string }) => void
-  const acp = createAcpOperations({
+  const acp = createDshOperations({
     connection: () => ({
       prompt: () => {
         trace.push('prompt')
@@ -94,7 +94,6 @@ test('stopping a ReportTurn rejects incoming human admission while native ACP ca
       },
       cancel: async () => { trace.push('cancel') },
     }) as never,
-    streams: { begin: async () => ({}), complete: async () => true, finish: () => {}, close: () => {} } as never,
     cancelPermissions: () => {},
     streamUpdate: () => {},
   })

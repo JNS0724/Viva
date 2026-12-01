@@ -12,7 +12,7 @@ import type { IpcRegistry } from '../src/shared/ipc-contract.ts'
 import { objectOf } from '../src/shared/unknown-value.ts'
 import { scratch } from './fixtures/scratch.js'
 import { eventually } from './fixtures/eventually.ts'
-import { createAcpBridge } from '../src/backend/acp-bridge.ts'
+import { createDshBridge } from '../src/backend/dsh-bridge.ts'
 import { testRequests } from './fixtures/request-routing.ts'
 
 /**
@@ -22,7 +22,7 @@ import { testRequests } from './fixtures/request-routing.ts'
 const FAKE_DSH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.ts')
 
 /** What the window got: the stream contract's pieces (text or reasoning as it streams, then each settled), or ACP's. */
-type CapturedEvent = Parameters<Parameters<typeof createAcpBridge>[0]['emit']>[0]
+type CapturedEvent = Parameters<Parameters<typeof createDshBridge>[0]['emit']>[0]
 const updateOf = (event: CapturedEvent) => objectOf(event.update) ?? {}
 const kindOf = (event: CapturedEvent) => {
   const update = updateOf(event)
@@ -43,7 +43,7 @@ const trailingMessage = (events: CapturedEvent[]) => {
 /** A bridge on the fake dsh that answers permission requests with `answer` (or never, when null). */
 function fakeBridge(t: TestContext, answer: string | null = 'allow-once') {
   const events: CapturedEvent[] = []
-  const bridge = createAcpBridge({ routing: testRequests(),
+  const bridge = createDshBridge({ routing: testRequests(),
     dshBin: FAKE_DSH, profile: 'viva',
     nodeBin: 'node',
     cwd: os.tmpdir(),
@@ -69,7 +69,7 @@ test('fake dsh plays the full script through the real bridge and honours an allo
   const isStream = (event: CapturedEvent) => updateOf(event).sessionUpdate === 'viva_stream'
   assert.deepEqual(collapse(events.filter(isStream).map(kindOf)), ['reasoning', 'settle', 'text', 'settle', 'text', 'settle'])
   assert.deepEqual(events.filter(event => !isStream(event)).map(kindOf), [
-    'tool_call', 'tool_call_update', 'tool_call', 'tool_call_update', 'tool_call', 'permission', 'tool_call_update', 'turn_end',
+    'human_turn_running', 'tool_call', 'tool_call_update', 'tool_call', 'tool_call_update', 'tool_call', 'permission', 'tool_call_update', 'turn_end',
   ])
   assert.equal(events.at(-1)?.type, 'turn_end', 'both channels finish before the turn is reported as complete')
   assert.ok(texts(events, 'text').length > 10, 'text arrives in many pieces')

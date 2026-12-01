@@ -1,0 +1,62 @@
+import { Service } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Receipt } from '../../../src/shared/request-routing/protocol.ts'
+import type { HostTaskRouteRequest, HostTaskRouteResponse } from '../../../src/shared/dsh-host-protocol.ts'
+
+export type HostStreamGate = (sessionId: string, step: number) => boolean
+
+export type HostRouteDecision =
+  | { readonly accepted: true, readonly receipts: readonly Receipt[] }
+  | { readonly accepted: false, readonly reason: string }
+  | { readonly accepted: 'unanswered', readonly reason: string }
+
+export interface HostRoutingHandlers {
+  onBind(sessionId: string): boolean
+  isBound(agent: Agent): boolean
+  onUnbind?(sessionId: string): void
+  onForeground(sessionId: string | null): void
+  onRouteTask(request: HostTaskRouteRequest): Promise<HostTaskRouteResponse>
+}
+
+export interface VivaHostBridge {
+  setStreamGate(gate: HostStreamGate, onFinalTextShown?: (sessionId: string) => void): () => void
+  announce(sessionId: string, text: string, requestId?: string): boolean
+  decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision>
+  notifyBudget(notice: Readonly<Record<string, unknown>>): void
+  registerRoutingHandlers(handlers: HostRoutingHandlers): () => void
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    vivaHost: VivaHostService
+  }
+}
+
+export class VivaHostService extends Service implements VivaHostBridge {
+  private readonly impl: VivaHostBridge
+
+  constructor(ctx: import('@deepseek-ai/cordis').Context, impl: VivaHostBridge) {
+    super(ctx, 'vivaHost')
+    this.impl = impl
+  }
+
+  setStreamGate(gate: HostStreamGate, onFinalTextShown?: (sessionId: string) => void): () => void {
+    return this.impl.setStreamGate(gate, onFinalTextShown)
+  }
+
+  announce(sessionId: string, text: string, requestId?: string): boolean {
+    return this.impl.announce(sessionId, text, requestId)
+  }
+
+  decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision> {
+    return this.impl.decideRoute(sessionId, requestId, plan, signal)
+  }
+
+  notifyBudget(notice: Readonly<Record<string, unknown>>): void {
+    this.impl.notifyBudget(notice)
+  }
+
+  registerRoutingHandlers(handlers: HostRoutingHandlers): () => void {
+    return this.impl.registerRoutingHandlers(handlers)
+  }
+}

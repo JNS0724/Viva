@@ -42,11 +42,12 @@ test('the app\'s layer holds the persona and each plugin by file URL with its co
   const dir = ensureDshProfile(options)
 
   const manifest = JSON.parse(read(dir, 'package.json'))
-  assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app'])
+  assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base'])
   assert.deepEqual(manifest.dependencies, {}, 'the app\'s plugins are no dependencies of the profile')
   assert.equal(read(dir, 'cordis.patch.yml'), '[]\n')
   const layer = fs.readFileSync(vivaLayerFile(dshHome), 'utf8')
   assert.ok(layer.startsWith(VIVA_LAYER_MARK))
+  assert.match(layer, /- id: session-title-llm\n {2}disabled: true\n/)
   assert.match(layer, /- id: system-prompt\n {2}config:\n {4}personaPrefix: '你是 ''助手'''\n {4}personaSuffix: '工作目录 \{\{cwd\}\}'\n/)
   for (const plugin of [memory, trace, history]) assert.ok(layer.includes(`    - id: ${plugin.name}\n      name: '${fileUrl(plugin).replaceAll("'", "''")}'\n`), plugin.name)
   assert.match(layer, /\n {8}file: '.*it''s here.*memory\.db'\n {8}extract: false\n/)
@@ -154,4 +155,29 @@ test('联网搜索 off restates dsh-base\'s tool-web row with only search off; o
   assert.equal(WEB_SEARCH_OFF.join('\n').replace('\n    search: false', ''), baseRow(base, 'tool-web'), 'tool-web drifted from dsh-base: copy it again')
   assert.ok(patchFor({ plugins: [], webSearch: false }).includes(`${WEB_SEARCH_OFF.join('\n')}\n`))
   assert.doesNotMatch(patchFor({ plugins: [] }), /- id: tool-web\n/)
+})
+
+test('upgrading an existing profile idempotently strips @deepseek-ai/dsh-acp-app while keeping user bundles and dependencies', (t) => {
+  const { options } = setup(t)
+  const dir = ensureDshProfile(options)
+  const manifestFile = path.join(dir, 'package.json')
+  fs.writeFileSync(manifestFile, JSON.stringify({
+    name: 'dsh-profile-viva',
+    private: true,
+    dependencies: { 'user-plugin': '1.2.3' },
+    dsh: {
+      profile: {
+        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app', '@company/custom-bundle'],
+      },
+    },
+  }))
+  ensureDshProfile(options)
+  const upgraded = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  assert.deepEqual(upgraded.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@company/custom-bundle'])
+  assert.deepEqual(upgraded.dependencies, { 'user-plugin': '1.2.3' })
+
+  // Second run is strictly idempotent:
+  const mtimeBefore = fs.statSync(manifestFile).mtimeMs
+  ensureDshProfile(options)
+  assert.equal(fs.statSync(manifestFile).mtimeMs, mtimeBefore)
 })
