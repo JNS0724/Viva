@@ -6,7 +6,7 @@ import type { DiagnosticPort } from '../../diagnostics/contracts.ts'
 import { MemoryComputeError } from '../contracts/compute.ts'
 import type { Effect, Effects, Outcome } from './ports/effects.ts'
 import { DAILY_MEMORY_DEFAULTS as defaults } from '../contracts/memory-daily-defaults.ts'
-import { assembleNoteMarkdown, compareWatermark, NOTE_SYSTEM, noteReply, parseNoteSections, rangeWatermarkKey, WRITE_NOTE } from './memory-notes.ts'
+import { assembleNoteMarkdown, compareWatermark, flattenNoteStateStrings, NOTE_SYSTEM, noteReply, parseNoteSections, rangeWatermarkKey, WRITE_NOTE } from './memory-notes.ts'
 import type { DailyMemorySettings } from './memory-notes.ts'
 import type { MemorySessionKind } from '../contracts/records.ts'
 import type { MemorySource, MemoryStore } from './ports/store.ts'
@@ -429,7 +429,7 @@ export function createMemoryNoteJobs({ store, effects, now, openNotes, settings,
     let commitReply: Parameters<typeof notes.commit>[2] = { status: 'skip' }
     let commitWatermark: { at: number, key: string } | undefined
     if (reply.status === 'write' && (!freezeState || reply.events.length > 0)) {
-      const rawOutput = freezeState ? [...reply.events] : [reply.title, reply.state, ...reply.events]
+      const rawOutput = freezeState ? [...reply.events] : [reply.title, ...flattenNoteStateStrings(reply.state), ...reply.events]
       if (rawOutput.length && sources.some(source => !allowsText(rawOutput.join('\n'), source))) return 'retry'
       const finalTitle = freezeState ? existing!.title : reply.title
       const lastRow = rows.at(-1)!
@@ -443,10 +443,12 @@ export function createMemoryNoteJobs({ store, effects, now, openNotes, settings,
         freezeState,
       })
       if (sources.some(source => !allowsText(`${finalTitle}\n${assembled.markdown}`, source))) return 'retry'
-      commitReply = { status: 'write', title: finalTitle, markdown: assembled.markdown }
-      commitWatermark = freezeState && existing
-        ? { at: existingWatermarkAt, key: existingWatermarkKey }
-        : { at: lastRow.turnAt, key: rangeWatermarkKey(lastRow.session, lastRow.toSeq) }
+      if (assembled.markdown.trim()) {
+        commitReply = { status: 'write', title: finalTitle, markdown: assembled.markdown }
+        commitWatermark = freezeState && existing
+          ? { at: existingWatermarkAt, key: existingWatermarkKey }
+          : { at: lastRow.turnAt, key: rangeWatermarkKey(lastRow.session, lastRow.toSeq) }
+      }
     }
     const commit = () => {
       if (!current() || !effects.holds(job) || sources.some(source => !eligible(source))) return false

@@ -13,6 +13,7 @@ export const testLevels = {
     'diagnostics-ipc',
     'diagnostics-health',
     'memory-markdown',
+    'memory-structured-notes',
     'memory-file-management',
     'memory-file-actions',
     'memory-file-host',
