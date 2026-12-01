@@ -1,5 +1,8 @@
-import type { Step } from '../../plugins/trace/lib/steps.ts'
+import type { Step, ToolStepWindow } from '../../plugins/trace/lib/steps.ts'
 import type { TaskStatus } from '../shared/ipc-results.ts'
+
+export type TaskStepQueryOptions = { limit?: number, beforeSeq?: number, startedAt?: number }
+export type TaskStepSource = readonly Step[] | ToolStepWindow
 
 /**
  * Compact, bounded session-state projection for a background task session (`taskId === sessionId`),
@@ -87,6 +90,18 @@ function patchPaths(input: unknown): string[] {
   return paths
 }
 
+function committedPatchPaths(rendered: string): string[] {
+  const paths: string[] = []
+  for (const line of rendered.split('\n')) {
+    if (line === 'Failed:' || line === 'Outcome unknown:' || line === 'Not executed:') break
+    if (line.startsWith('A ') || line.startsWith('M ') || line.startsWith('D ')) {
+      const file = line.slice(2).trim()
+      if (file) paths.push(file)
+    }
+  }
+  return paths
+}
+
 function mutatedPaths(step: ToolStep): string[] {
   const args = recordOf(step.args)
   if (step.name === 'write' || step.name === 'edit') {
@@ -95,7 +110,11 @@ function mutatedPaths(step: ToolStep): string[] {
   if (step.name === 'str_replace_editor' && args.command !== 'view') {
     return typeof args.path === 'string' && args.path.trim() ? [args.path.trim()] : []
   }
-  if (step.name === 'apply_patch') return patchPaths(args.input)
+  if (step.name === 'apply_patch') {
+    const rendered = contentText(step.result)
+    if (rendered) return committedPatchPaths(rendered)
+    return patchPaths(args.input)
+  }
   return []
 }
 
@@ -165,8 +184,9 @@ export function summarizeToolStep(step: ToolStep): string {
     case 'str_replace_editor':
       return clip([args.command, args.path].filter(Boolean).join(' ') || step.name, MAX_SUMMARY_CHARS)
     case 'apply_patch': {
-      const files = patchPaths(args.input)
-      return files.length ? clip(files.join(', '), MAX_SUMMARY_CHARS) : 'apply_patch'
+      const rendered = contentText(step.result)
+      const files = rendered ? committedPatchPaths(rendered) : patchPaths(args.input)
+      return files.length ? clip(files.join(', '), MAX_SUMMARY_CHARS) : (rendered ? clip(rendered.split('\n')[0], MAX_SUMMARY_CHARS) : 'apply_patch')
     }
     case 'bash':
     case 'pwsh': {
@@ -199,7 +219,7 @@ export function summarizeToolStep(step: ToolStep): string {
       return clip(args.description ?? args.prompt ?? step.name, MAX_SUMMARY_CHARS)
     default: {
       const pairs = Object.entries(args)
-        .filter(([key, val]) => val !== undefined && val !== null && key !== 'content' && key !== 'new_str' && key !== 'old_str')
+        .filter(([key, val]) => val !== undefined && val !== null && key !== 'content' && key !== 'new_str' && key !== 'old_str' && key !== 'new_string' && key !== 'old_string')
         .slice(0, 3)
         .map(([key, val]) => `${key}=${typeof val === 'string' ? clip(val, 40) : clip(JSON.stringify(val), 40)}`)
       return clip(pairs.length ? pairs.join(', ') : step.name, MAX_SUMMARY_CHARS)
@@ -207,11 +227,37 @@ export function summarizeToolStep(step: ToolStep): string {
   }
 }
 
+function abortCode(step: ToolStep): string {
+  const info = recordOf(recordOf(step.result?.error).info)
+  return typeof info.code === 'string' ? info.code : ''
+}
+
 function stepStatus(step: ToolStep, taskStatus: TaskStatus, startedAt: number): ProjectedStepStatus {
-  if (step.status === 'failed') return 'failed'
   if (step.status === 'completed') return 'completed'
+  if (step.status === 'failed') {
+    const code = abortCode(step)
+    if (code === 'ABORTED' || code === 'APPROVAL_CANCELLED' || code === 'ABORTED_BEFORE_DISPATCH') {
+      return taskStatus === 'stopped' && step.at >= startedAt ? 'stopped' : 'interrupted'
+    }
+    return 'failed'
+  }
   if ((taskStatus === 'running' || taskStatus === 'waiting') && step.at >= startedAt) return 'in_progress'
   return taskStatus === 'stopped' && step.at >= startedAt ? 'stopped' : 'interrupted'
+}
+
+const isStepWindow = (input: TaskStepSource): input is ToolStepWindow => !Array.isArray(input)
+
+function projectStep(step: ToolStep, taskStatus: TaskStatus, startedAt: number): SessionStepSummary {
+  const status = stepStatus(step, taskStatus, startedAt)
+  const error = status === 'failed' ? safeStepError(step) : ''
+  return {
+    seq: step.seq,
+    at: step.at,
+    tool: clip(step.name, 120),
+    summary: summarizeToolStep(step),
+    status,
+    ...(error ? { error } : {}),
+  }
 }
 
 export function projectTaskSessionState({
@@ -233,7 +279,7 @@ export function projectTaskSessionState({
     startedAt: number
     endedAt: number | null
   }
-  steps: readonly Step[]
+  steps: TaskStepSource
   draft?: string
   pendingPermission?: string | null
   limit?: number
@@ -241,14 +287,34 @@ export function projectTaskSessionState({
   observedAt: number
 }): TaskSessionState {
   const live = task.status === 'running' || task.status === 'waiting'
-  const toolSteps = steps.filter((step): step is ToolStep => step.kind === 'tool')
+  const cappedLimit = Math.min(Math.max(1, limit), MAX_STATE_STEPS)
+
+  let stateSteps: ToolStep[]
+  let pageSteps: ToolStep[]
+  let totalSteps: number
+  let hasEarlier: boolean
+  if (isStepWindow(steps)) {
+    stateSteps = steps.stateSteps.filter((step): step is ToolStep => step.kind === 'tool')
+    const rawPage = steps.pageSteps.filter((step): step is ToolStep => step.kind === 'tool')
+    pageSteps = rawPage.slice(-cappedLimit)
+    totalSteps = steps.totalSteps
+    hasEarlier = steps.hasEarlier || rawPage.length > pageSteps.length
+  } else {
+    const allTools = steps.filter((step): step is ToolStep => step.kind === 'tool')
+    stateSteps = allTools
+    const eligible = beforeSeq !== undefined ? allTools.filter(step => step.seq < beforeSeq) : allTools
+    pageSteps = eligible.slice(-cappedLimit)
+    totalSteps = allTools.length
+    hasEarlier = eligible.length > pageSteps.length
+  }
 
   let todos: SessionTodoItem[] | undefined
   let hasTodos = false
   const worktreeMap = new Map<string, SessionWorktree>()
   const modifiedSet = new Set<string>()
+  let lastUnsettled: ToolStep | undefined
 
-  const projected: SessionStepSummary[] = toolSteps.map((step) => {
+  for (const step of stateSteps) {
     if (step.name === 'todo_write' && step.status === 'completed') {
       const parsed = parseTodos(recordOf(step.args).todos)
       if (parsed !== null) {
@@ -267,34 +333,42 @@ export function projectTaskSessionState({
     }
     if (step.status === 'completed') {
       for (const file of mutatedPaths(step)) {
-        if (modifiedSet.size < MAX_FILES) modifiedSet.add(clip(file, MAX_PATH_CHARS))
+        const clipped = clip(file, MAX_PATH_CHARS)
+        modifiedSet.delete(clipped)
+        modifiedSet.add(clipped)
+        if (modifiedSet.size > MAX_FILES) {
+          const oldest = modifiedSet.keys().next().value
+          if (oldest !== undefined) modifiedSet.delete(oldest)
+        }
       }
     }
-    const status = stepStatus(step, task.status, task.startedAt)
-    const error = status === 'failed' ? safeStepError(step) : ''
-    return {
-      seq: step.seq,
-      at: step.at,
-      tool: step.name,
-      summary: summarizeToolStep(step),
-      status,
-      ...(error ? { error } : {}),
+    if (!live && task.status !== 'done' && step.at >= task.startedAt) {
+      const code = step.status === 'failed' ? abortCode(step) : ''
+      if (code !== 'ABORTED_BEFORE_DISPATCH') {
+        const status = stepStatus(step, task.status, task.startedAt)
+        if (status === 'interrupted' || status === 'stopped') lastUnsettled = step
+      }
     }
-  })
+  }
 
-  const interruptedCandidate = !live && task.status !== 'done'
-    ? projected.findLast(item => (item.status === 'interrupted' || item.status === 'stopped') && item.at >= task.startedAt)
+  const interruptedCandidate = lastUnsettled
+    ? projectStep(lastUnsettled, task.status, task.startedAt)
     : undefined
 
-  const trimmedDraft = task.status !== 'done' && draft.trim()
+  let trimmedDraft = task.status !== 'done' && draft.trim()
     ? (draft.length > MAX_DRAFT_CHARS ? `…${draft.slice(-MAX_DRAFT_CHARS).trim()}` : draft.trim())
     : undefined
 
-  const cappedLimit = Math.min(Math.max(1, limit), MAX_STATE_STEPS)
-  const eligible = beforeSeq !== undefined ? projected.filter(item => item.seq < beforeSeq) : projected
-  let items = eligible.slice(-cappedLimit)
-  let nextBeforeSeq = eligible.length > items.length && items.length > 0 ? items[0]!.seq : null
+  let items = pageSteps.map(step => projectStep(step, task.status, task.startedAt))
+  let nextBeforeSeq = hasEarlier && items.length > 0 ? items[0]!.seq : null
   let modifiedFiles = modifiedSet.size ? [...modifiedSet] : undefined
+
+  const rawActiveAction = !live
+    ? null
+    : task.waitingFor === 'permission'
+      ? (pendingPermission ?? task.currentAction ?? null)
+      : (task.currentAction ?? pendingPermission ?? null)
+  const activeAction = rawActiveAction ? clip(rawActiveAction, MAX_ERROR_CHARS) : null
 
   const buildResult = (): TaskSessionState => ({
     observedAt,
@@ -308,7 +382,7 @@ export function projectTaskSessionState({
       endedAt: task.endedAt,
     },
     checkpoint: {
-      activeAction: live ? (task.currentAction ?? pendingPermission ?? null) : null,
+      activeAction,
       ...(interruptedCandidate
         ? {
             interruptedStep: {
@@ -325,7 +399,7 @@ export function projectTaskSessionState({
     ...(worktreeMap.size ? { worktrees: [...worktreeMap.values()] } : {}),
     ...(modifiedFiles?.length ? { modifiedFiles } : {}),
     steps: {
-      totalSteps: projected.length,
+      totalSteps,
       nextBeforeSeq,
       items,
     },
@@ -338,7 +412,15 @@ export function projectTaskSessionState({
   }
   while (items.length > 1 && JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS) {
     items = items.slice(Math.ceil(items.length / 2))
-    nextBeforeSeq = eligible.length > items.length && items.length > 0 ? items[0]!.seq : null
+    hasEarlier = true
+    nextBeforeSeq = items[0]!.seq
+    result = buildResult()
+  }
+  if (JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS) {
+    if (modifiedFiles && modifiedFiles.length > 5) modifiedFiles = modifiedFiles.slice(-5)
+    if (todos && todos.length > 5) todos = todos.slice(0, 5)
+    while (worktreeMap.size > 2) worktreeMap.delete(worktreeMap.keys().next().value!)
+    trimmedDraft = undefined
     result = buildResult()
   }
   return result

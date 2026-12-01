@@ -1,8 +1,7 @@
 import { t } from '../shared/i18n/translate.ts'
 import path from 'node:path'
 import type { ActiveTool } from '../shared/ipc-results.ts'
-import type { Step } from '../../plugins/trace/lib/steps.ts'
-import { DEFAULT_STATE_STEPS, MAX_STATE_STEPS, projectTaskSessionState, type TaskSessionState } from './task-session-state.ts'
+import { DEFAULT_STATE_STEPS, MAX_STATE_STEPS, projectTaskSessionState, type TaskSessionState, type TaskStepQueryOptions, type TaskStepSource } from './task-session-state.ts'
 
 import type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
@@ -58,7 +57,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   changed?: (snapshot: TaskSnapshot) => void
   readOutput?: (taskId: string) => TaskOutputRead
   readQuestion?: (taskId: string) => PendingTaskQuestion | null | undefined
-  readSteps?: (taskId: string) => readonly Step[]
+  readSteps?: (taskId: string, options: TaskStepQueryOptions) => TaskStepSource
   readPermission?: (taskId: string) => string | null | undefined
 } = {}) {
   const tasks = new Map<string, Task>()
@@ -239,7 +238,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
       const pendingPermission = task.waitingFor === 'permission' ? (readPermission?.(task.taskId) ?? null) : null
       return projectTaskSessionState({
         task,
-        steps: readSteps?.(task.taskId) ?? [],
+        steps: readSteps?.(task.taskId, { limit: request.limit, beforeSeq: request.beforeSeq, startedAt: task.startedAt }) ?? [],
         draft,
         pendingPermission,
         limit: request.limit,

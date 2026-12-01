@@ -7,8 +7,8 @@ import type { Apply } from './journal.ts'
 import type { Effects } from './effects.ts'
 import { GATHER_MS, REPORT, reportId, reportsOf, REQUEST_CHARS, windowReportOutput, type ReportPayload } from './task-reports.ts'
 import type { StoredTask, TaskStore } from './task-store.ts'
-import { createTaskRegistry, endedStatus, MAX_TERMINAL_MESSAGE_CHARS, type PendingTaskQuestion, type TaskQuery, type TaskScope, type TaskSnapshot } from './task-registry.ts'
-import type { Step } from '../../plugins/trace/lib/steps.ts'
+import { createTaskRegistry, endedStatus, MAX_TERMINAL_MESSAGE_CHARS, type PendingTaskQuestion, type TaskSnapshot } from './task-registry.ts'
+import type { TaskStepQueryOptions, TaskStepSource } from './task-session-state.ts'
 import { createTaskWords, type TaskWordsDeps } from './task-words.ts'
 import type { ImageRef } from '../shared/images.ts'
 import type { KeptMessage, KeptTask, TaskOpening, TaskStartResult, TaskSummary } from '../shared/ipc-results.ts'
@@ -128,8 +128,8 @@ export interface TaskRuntimeDeps {
   timers?: Pick<TaskWordsDeps, 'later' | 'cancel'>
   /** What a task held still waits on the user for (acp-bridge.ts taskWaits), for a window that opens meanwhile. */
   waitsOf?: (taskId: string) => { permissions: readonly unknown[], questions: readonly unknown[] }
-  /** Persisted steps of a task session (trace.db stepsOf), for read-only session state queries. */
-  stepsOf?: (taskId: string) => readonly Step[]
+  /** Persisted steps of a task session (trace.db toolStepsOf), for read-only session state queries. */
+  stepsOf?: (taskId: string, options: TaskStepQueryOptions) => TaskStepSource
   /** A change and its event in one transaction (event-core.ts apply). The task store and the history are written only inside one. */
   apply?: Apply
   /** To the window, in order: a piece of a task's stream, and, once a change has committed, a task's snapshot. */

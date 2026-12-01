@@ -146,6 +146,7 @@ test('TaskRuntime wires pending permission title, scope isolation, and parseTask
   })
 
   await runtime.agent.start('检查目录并执行脚本', '检查脚本')
+  runtime.dsh.receive({ type: 'task_update', taskId: 'bg-1', update: { sessionUpdate: 'tool_call', toolCallId: 'c-parallel', title: '并行读取配置', status: 'in_progress' } })
   pendingPermissions = [{ requestId: 'perm-1', toolCall: { toolCallId: 'c2', title: '运行 deploy.sh' } }]
   runtime.dsh.receive({ type: 'permission', taskId: 'bg-1', requestId: 'perm-1', sessionId: 'bg-1', toolCall: { toolCallId: 'c2', title: '运行 deploy.sh' }, options: [] })
 
@@ -155,7 +156,7 @@ test('TaskRuntime wires pending permission title, scope isolation, and parseTask
   const state = runtime.agent.query(parsed, { kind: 'main', cwd: '/repo-b' })
   assert.ok('session' in state)
   assert.equal(state.session.waitingFor, 'permission')
-  assert.equal(state.checkpoint.activeAction, '运行 deploy.sh')
+  assert.equal(state.checkpoint.activeAction, '运行 deploy.sh', 'pending permission title takes precedence over parallel tool title')
   assert.equal(JSON.stringify(state).includes('perm-1'), false, 'permission requestId is never exposed to the agent')
 
   // Self-scope allowed; cross-task and unknown sessionIds rejected.
@@ -220,14 +221,15 @@ test('get_session_state keeps diagnostic errors & MCP summaries while blocking f
     },
   ])
 
-  const boundedSteps = traceDb.toolStepsOf('bg-safe')
-  assert.equal(boundedSteps.length, 6, 'thought rows are excluded in SQLite')
-  assert.equal(JSON.stringify(boundedSteps).includes('HUGE_FILE_BODY_'), false, 'large write body stripped in SQLite')
-  assert.equal(JSON.stringify(boundedSteps).includes('API_KEY='), false, 'failed read content stripped in SQLite')
+  const boundedWindow = traceDb.toolStepsOf('bg-safe')
+  assert.equal(boundedWindow.totalSteps, 6, 'thought rows are excluded in SQLite')
+  assert.equal(boundedWindow.pageSteps.length, 6)
+  assert.equal(JSON.stringify(boundedWindow).includes('HUGE_FILE_BODY_'), false, 'large write body stripped in SQLite')
+  assert.equal(JSON.stringify(boundedWindow).includes('API_KEY='), false, 'failed read content stripped in SQLite')
 
   const registry = createTaskRegistry({
     now: () => 200,
-    readSteps: () => boundedSteps,
+    readSteps: (id, options) => traceDb.toolStepsOf(id, options),
   })
   registry.put({ id: 'bg-safe', title: '诊断与边界校验', cwd: '/repo', startedAt: 100, resultPreview: '内存草稿预览，无需读盘' }, true)
   const safeState = registry.query({ op: 'state', sessionId: 'bg-safe' }, { kind: 'main' })
@@ -239,7 +241,7 @@ test('get_session_state keeps diagnostic errors & MCP summaries while blocking f
   assert.deepEqual(safeState.todos, [{ content: '已完成计划', status: 'completed' }], 'failed todo_write does not overwrite todos')
   assert.equal(safeState.checkpoint.draftPreview, '内存草稿预览，无需读盘')
 
-  // Clearing todos explicitly with [] keeps an empty array, and >500 tool steps still retain early worktrees.
+  // Clearing todos explicitly with [] keeps an empty array, and >6,000 tool steps paginate in SQLite without full-session deserialization.
   traceDb.recordSteps('bg-long', [
     {
       seq: 1, at: 100, kind: 'tool', callId: 'wt-early', name: 'prepare_worktree',
@@ -250,16 +252,32 @@ test('get_session_state keeps diagnostic errors & MCP summaries while blocking f
       seq: 2, at: 101, kind: 'tool', callId: 'todo-clear', name: 'todo_write',
       args: { todos: [] }, status: 'completed',
     },
-    ...Array.from({ length: 550 }, (_, idx): Step => ({
+    ...Array.from({ length: 5500 }, (_, idx): Step => ({
       seq: idx + 3, at: 102 + idx, kind: 'tool', callId: `g-${idx}`, name: 'glob', args: { pattern: '*.ts' }, status: 'completed',
     })),
+    {
+      seq: 5503, at: 5603, kind: 'tool', callId: 'tail-hang', name: 'bash',
+      args: { command: 'npm run smoke', description: '末尾中断步骤' }, status: 'in_progress',
+    },
   ])
-  const longReg = createTaskRegistry({ now: () => 900, readSteps: () => traceDb.toolStepsOf('bg-long') })
+  const pagedWindow = traceDb.toolStepsOf('bg-long', { limit: 15, startedAt: 100 })
+  assert.equal(pagedWindow.pageSteps.length, 15, 'SQLite query only deserializes the requested page')
+  assert.equal(pagedWindow.hasEarlier, true)
+  const longReg = createTaskRegistry({ now: () => 6000, readSteps: (id, options) => traceDb.toolStepsOf(id, options) })
   longReg.put({ id: 'bg-long', title: '长步骤任务', startedAt: 100 }, true)
-  const longState = longReg.query({ op: 'state', sessionId: 'bg-long' }, { kind: 'main' })
-  assert.equal(longState.steps.totalSteps, 552)
+  const longState = longReg.query({ op: 'state', sessionId: 'bg-long', limit: 15 }, { kind: 'main' })
+  assert.equal(longState.steps.totalSteps, 5503)
+  assert.equal(longState.steps.items.length, 15)
+  assert.equal(longState.steps.nextBeforeSeq, 5489)
   assert.deepEqual(longState.worktrees, [{ worktreePath: '/work/early-wt', branch: 'viva/early', repo: '.' }])
   assert.deepEqual(longState.todos, [])
+  assert.equal(longState.checkpoint.interruptedStep?.seq, 5503)
+
+  // Paging back to earlier steps still preserves the latest interruptedStep and artifacts.
+  const earlierPage = longReg.query({ op: 'state', sessionId: 'bg-long', limit: 10, beforeSeq: 20 }, { kind: 'main' })
+  assert.deepEqual(earlierPage.steps.items.map(item => item.seq), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+  assert.equal(earlierPage.steps.nextBeforeSeq, 10)
+  assert.equal(earlierPage.checkpoint.interruptedStep?.seq, 5503, 'checkpoint stays anchored on latest unsettled step while paging back')
 
   // 2. Wire bound: many worktrees, long paths, and 50 steps stay strictly below the 40,000-char tasks channel cap.
   const bloatedSteps: Step[] = Array.from({ length: 60 }, (_, idx) => (idx < 15
@@ -314,4 +332,122 @@ test('get_session_state keeps diagnostic errors & MCP summaries while blocking f
   assert.ok('session' in relaunchedState)
   assert.equal(relaunchedState.session.startedAt, 500, 'persisted startedAt reflects second run after relaunch')
   assert.equal(relaunchedState.checkpoint.interruptedStep, undefined, 'old run-1 unsettled step does not become run-2 checkpoint')
+})
+
+test('get_session_state handles DSH cancellation codes, native edit stripping, apply_patch partial/huge commits, and JSON-escape wire bounds', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-round2-'))
+  const traceDb = openTraceDb({ file: path.join(dir, 'trace.db') })
+  t.after(() => { traceDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+
+  traceDb.recordSteps('bg-cancel', [
+    {
+      seq: 1, at: 110, kind: 'tool', callId: 'ed-1', name: 'edit',
+      args: { file_path: 'src/native-edit.ts', old_string: 'OLD_BODY_'.repeat(3_000), new_string: 'NEW_BODY_'.repeat(3_000) },
+      status: 'completed',
+    },
+    {
+      seq: 2, at: 120, kind: 'tool', callId: 'ap-partial', name: 'apply_patch',
+      args: {
+        input: '*** Begin Patch\n*** Add File: src/committed.ts\n+ok\n*** Update File: src/failed.ts\n@@\n-x\n+y\n*** Add File: src/skipped.ts\n+no\n*** End Patch',
+      },
+      status: 'completed',
+      result: {
+        content: [{
+          type: 'text',
+          text: [
+            'Patch stopped after 1 of 3 operations.',
+            'Completed:',
+            'A src/committed.ts',
+            'Failed:',
+            '- operation 2 (update src/failed.ts, patch line 4): context mismatch',
+            'Not executed:',
+            '- operation 3 (add src/skipped.ts)',
+          ].join('\n'),
+        }],
+      },
+    },
+    {
+      seq: 3, at: 130, kind: 'tool', callId: 'ap-huge', name: 'apply_patch',
+      args: { input: `*** Begin Patch\n*** Add File: src/huge-patch.ts\n+${'X'.repeat(270_000)}\n*** End Patch` },
+      status: 'completed',
+      result: {
+        content: [{ type: 'text', text: 'Success. Updated the following files:\nA src/huge-patch.ts' }],
+        meta: { diffs: [{ path: 'src/huge-patch.ts', oldText: '', newText: 'D'.repeat(80_000) }] },
+      },
+    },
+    {
+      seq: 10, at: 150, kind: 'tool', callId: 'run-aborted', name: 'bash',
+      args: { command: 'npm run smoke', description: '跑冒烟测试' },
+      status: 'failed',
+      result: {
+        content: [{ type: 'text', text: '[ToolError] Operation cancelled by user' }],
+        error: { message: 'Operation cancelled by user', info: { code: 'ABORTED' } },
+      },
+    },
+    {
+      seq: 11, at: 151, kind: 'tool', callId: 'queued-aborted', name: 'read',
+      args: { file_path: 'README.md' },
+      status: 'failed',
+      result: {
+        content: [{ type: 'text', text: '[ToolError] Cancelled before execution' }],
+        error: { message: 'Cancelled before execution', info: { code: 'ABORTED_BEFORE_DISPATCH' } },
+      },
+    },
+  ])
+
+  const window = traceDb.toolStepsOf('bg-cancel', { startedAt: 100 })
+  const rawWindowJson = JSON.stringify(window)
+  assert.equal(rawWindowJson.includes('OLD_BODY_'), false, 'DSH native edit old_string stripped in SQLite')
+  assert.equal(rawWindowJson.includes('NEW_BODY_'), false, 'DSH native edit new_string stripped in SQLite')
+  assert.equal(rawWindowJson.includes('DDDDDDDDDD'), false, 'apply_patch meta.diffs excluded in SQLite')
+
+  let now = 100
+  const reg = createTaskRegistry({
+    now: () => now,
+    readSteps: (id, options) => traceDb.toolStepsOf(id, options),
+  })
+  reg.put({ id: 'bg-cancel', title: '取消与补丁验证', startedAt: 100 }, false)
+  reg.restart('bg-cancel', 'r1')
+  now = 200
+  reg.receive({ type: 'task_end', taskId: 'bg-cancel', stopReason: 'cancelled' })
+
+  const state = reg.query({ op: 'state', sessionId: 'bg-cancel' }, { kind: 'main' })
+  assert.equal(state.session.status, 'stopped')
+  assert.deepEqual(state.checkpoint.interruptedStep, {
+    seq: 10,
+    tool: 'bash',
+    summary: '跑冒烟测试 (npm run smoke)',
+    status: 'stopped',
+  }, 'selects actually started ABORTED step and skips queued ABORTED_BEFORE_DISPATCH step')
+  assert.equal(state.steps.items.find(item => item.seq === 10)?.status, 'stopped')
+  assert.equal(state.steps.items.find(item => item.seq === 10)?.error, undefined)
+  assert.equal(state.steps.items.find(item => item.seq === 11)?.status, 'stopped')
+  assert.deepEqual(state.modifiedFiles, [
+    'src/native-edit.ts',
+    'src/committed.ts',
+    'src/huge-patch.ts',
+  ], 'records committed files from partial and >262KB apply_patch while excluding failed/skipped ops')
+
+  // Worst-case JSON-escaped characters (\u0001 -> 6x expansion) with limit=1 still respect the 38,000-char cap.
+  const esc = '\u0001'.repeat(300)
+  const escapedSteps: Step[] = [
+    {
+      seq: 1, at: 101, kind: 'tool', callId: 'td', name: 'todo_write',
+      args: { todos: Array.from({ length: 30 }, () => ({ content: esc, status: 'in_progress' })) },
+      status: 'completed',
+    },
+    ...Array.from({ length: 10 }, (_, idx): Step => ({
+      seq: idx + 2, at: 102 + idx, kind: 'tool', callId: `wt-${idx}`, name: 'prepare_worktree',
+      args: { repo: esc }, status: 'completed',
+      result: { content: JSON.stringify({ worktreePath: `/wt/${idx}/${esc}`, branch: `b/${idx}/${esc}` }) },
+    })),
+    ...Array.from({ length: 50 }, (_, idx): Step => ({
+      seq: idx + 20, at: 120 + idx, kind: 'tool', callId: `wr-${idx}`, name: 'write',
+      args: { file_path: `/f/${idx}/${esc}` }, status: 'completed',
+    })),
+  ]
+  const escReg = createTaskRegistry({ now: () => 300, readSteps: () => escapedSteps })
+  escReg.put({ id: 'bg-esc', title: esc, cwd: esc, startedAt: 100, resultPreview: esc.repeat(4) }, true)
+  const escJson = JSON.stringify(escReg.query({ op: 'state', sessionId: 'bg-esc', limit: 1 }, { kind: 'main' }))
+  assert.ok(escJson.length <= 38_000, `expected escaped JSON <= 38000 chars, got ${escJson.length}`)
 })

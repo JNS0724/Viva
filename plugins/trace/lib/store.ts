@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
-import type { Step } from './steps.ts'
+import type { Step, ToolStepWindow } from './steps.ts'
 import {
   boundModelCallDetail,
   MAX_STORED_REQUEST_PARSE_CHARS,
@@ -76,10 +76,15 @@ interface CallRow extends CallSummaryRow {
 }
 const CALL_SUMMARY_COLUMNS = 'session_id, turn, step, at, status, provider, model, attempts, input_tokens, output_tokens, duration_ms'
 
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback
+  try { return JSON.parse(raw) as T } catch { return fallback }
+}
+
 const toStep = (row: StepRow): Step => (row.kind === 'thought'
   ? { seq: row.seq, at: row.at, kind: 'thought', text: row.text ?? '' }
-  : { seq: row.seq, at: row.at, kind: 'tool', callId: row.call_id ?? '', name: row.name ?? '', args: JSON.parse(row.args ?? '{}'), status: row.status ?? '',
-      ...(row.result ? { result: JSON.parse(row.result) } : {}) })
+  : { seq: row.seq, at: row.at, kind: 'tool', callId: row.call_id ?? '', name: row.name ?? '', args: parseJson<object>(row.args, {}), status: row.status ?? '',
+      ...(row.result ? { result: parseJson(row.result, undefined) } : {}) })
 const toCall = (row: CallSummaryRow): ModelCallSummary => ({
   sessionId: row.session_id, turn: row.turn, step: row.step, at: row.at, status: row.status,
   provider: row.provider, model: row.model, attempts: row.attempts,
@@ -106,16 +111,13 @@ function bindTraceDb(db: DatabaseSync) {
   if (!(db.prepare('PRAGMA table_info(steps)').all() as Array<{ name: string }>).some(column => column.name === 'result')) {
     db.exec('ALTER TABLE steps ADD COLUMN result TEXT')
   }
-  const sql = {
-    upsert: db.prepare(`INSERT INTO steps (session_id, seq, at, kind, call_id, name, args, text, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (session_id, seq) DO UPDATE SET status = excluded.status, result = excluded.result`),
-    ofSession: db.prepare('SELECT * FROM steps WHERE session_id = ? AND at <= ? ORDER BY seq'),
-    toolStepsOfSession: db.prepare(`SELECT session_id, seq, at, kind, call_id, name,
+  const boundedStepColumns = `session_id, seq, at, kind, call_id, name,
       CASE
         WHEN args IS NULL THEN NULL
+        WHEN name IN ('write', 'edit', 'str_replace_editor') AND json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str', '$.new_string', '$.old_string')
         WHEN LENGTH(args) <= 16384 THEN args
-        WHEN LENGTH(args) <= 262144 AND json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str')
-        WHEN json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str', '$.input')
+        WHEN LENGTH(args) <= 262144 AND json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str', '$.new_string', '$.old_string')
+        WHEN json_valid(args) THEN json_remove(args, '$.content', '$.new_str', '$.old_str', '$.new_string', '$.old_string', '$.input')
         ELSE '{}'
       END AS args,
       NULL AS text, status,
@@ -124,9 +126,26 @@ function bindTraceDb(db: DatabaseSync) {
         WHEN status = 'failed' AND LENGTH(result) <= 65536 THEN result
         WHEN status = 'failed' AND result IS NOT NULL AND json_valid(result) THEN json_object('error', json_extract(result, '$.error'), 'content', SUBSTR(COALESCE(json_extract(result, '$.content[0].text'), json_extract(result, '$.content'), ''), 1, 600))
         WHEN name = 'prepare_worktree' AND LENGTH(result) <= 16384 THEN result
+        WHEN name = 'apply_patch' AND status = 'completed' AND result IS NOT NULL AND json_valid(result) THEN json_object('content', SUBSTR(COALESCE(json_extract(result, '$.content[0].text'), json_extract(result, '$.content'), ''), 1, 8192))
         ELSE NULL
-      END AS result
-      FROM steps WHERE session_id = ? AND kind = 'tool' ORDER BY seq DESC LIMIT 5000`),
+      END AS result`
+  const sql = {
+    upsert: db.prepare(`INSERT INTO steps (session_id, seq, at, kind, call_id, name, args, text, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (session_id, seq) DO UPDATE SET status = excluded.status, result = excluded.result
+      WHERE steps.status IS NOT excluded.status OR steps.result IS NOT excluded.result`),
+    ofSession: db.prepare('SELECT * FROM steps WHERE session_id = ? AND at <= ? ORDER BY seq'),
+    countToolSteps: db.prepare(`SELECT COUNT(*) AS count FROM steps WHERE session_id = ? AND kind = 'tool'`),
+    toolStepsPage: db.prepare(`SELECT ${boundedStepColumns} FROM steps WHERE session_id = ? AND kind = 'tool' AND seq < ? ORDER BY seq DESC LIMIT ?`),
+    latestTodoStep: db.prepare(`SELECT ${boundedStepColumns} FROM steps WHERE session_id = ? AND kind = 'tool' AND name = 'todo_write' AND status = 'completed' ORDER BY seq DESC LIMIT 1`),
+    worktreeSteps: db.prepare(`SELECT ${boundedStepColumns} FROM steps WHERE session_id = ? AND kind = 'tool' AND name = 'prepare_worktree' AND status = 'completed' ORDER BY seq DESC LIMIT 20`),
+    mutationSteps: db.prepare(`SELECT ${boundedStepColumns} FROM steps
+      WHERE session_id = ? AND kind = 'tool' AND status = 'completed'
+        AND (name IN ('write', 'edit', 'apply_patch') OR (name = 'str_replace_editor' AND (NOT json_valid(args) OR COALESCE(json_extract(args, '$.command'), '') != 'view')))
+      ORDER BY seq DESC LIMIT 500`),
+    latestUnsettledStep: db.prepare(`SELECT ${boundedStepColumns} FROM steps
+      WHERE session_id = ? AND kind = 'tool' AND at >= ?
+        AND (status = 'in_progress' OR (status = 'failed' AND json_valid(result) AND json_extract(result, '$.error.info.code') IN ('ABORTED', 'APPROVAL_CANCELLED')))
+      ORDER BY seq DESC LIMIT 1`),
     hasSession: db.prepare('SELECT 1 AS found FROM steps WHERE session_id = ? LIMIT 1'),
     newest: db.prepare('SELECT MAX(rowid) AS id FROM steps'),
     prune: db.prepare('DELETE FROM steps WHERE rowid <= ? - ?'),
@@ -245,7 +264,25 @@ function bindTraceDb(db: DatabaseSync) {
   return {
     recordSteps, recordCall, eraseSteps, eraseSessionRequests,
     stepsOf: (sessionId: string, until = Number.MAX_SAFE_INTEGER): Step[] => (sql.ofSession.all(String(sessionId), until) as unknown as StepRow[]).map(toStep),
-    toolStepsOf: (sessionId: string): Step[] => (sql.toolStepsOfSession.all(String(sessionId)) as unknown as StepRow[]).reverse().map(toStep),
+    toolStepsOf: (sessionId: string, { limit = 20, beforeSeq = Number.MAX_SAFE_INTEGER, startedAt = 0 }: {
+      limit?: number, beforeSeq?: number, startedAt?: number,
+    } = {}): ToolStepWindow => {
+      const id = String(sessionId)
+      const capped = Math.min(Math.max(1, Math.trunc(limit) || 20), 50)
+      const totalSteps = Number((sql.countToolSteps.get(id) as { count?: number } | undefined)?.count ?? 0)
+      const rawPage = sql.toolStepsPage.all(id, beforeSeq, capped + 1) as unknown as StepRow[]
+      const hasEarlier = rawPage.length > capped
+      const pageSteps = (hasEarlier ? rawPage.slice(0, capped) : rawPage).reverse().map(toStep)
+      const stateBySeq = new Map<number, StepRow>()
+      for (const row of (sql.worktreeSteps.all(id) as unknown as StepRow[]).reverse()) stateBySeq.set(row.seq, row)
+      for (const row of (sql.mutationSteps.all(id) as unknown as StepRow[]).reverse()) stateBySeq.set(row.seq, row)
+      const todo = sql.latestTodoStep.get(id) as unknown as StepRow | undefined
+      if (todo) stateBySeq.set(todo.seq, todo)
+      const unsettled = sql.latestUnsettledStep.get(id, startedAt) as unknown as StepRow | undefined
+      if (unsettled) stateBySeq.set(unsettled.seq, unsettled)
+      const stateSteps = [...stateBySeq.values()].sort((a, b) => a.seq - b.seq).map(toStep)
+      return { pageSteps, totalSteps, hasEarlier, stateSteps }
+    },
     callSummaryOf: (sessionId: string, turn: number, step: number): ModelCallSummary | null => {
       const row = sql.callSummaryOf.get(String(sessionId), turn, step) as unknown as CallSummaryRow | undefined
       return row ? toCall(row) : null

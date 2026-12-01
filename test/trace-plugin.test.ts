@@ -36,6 +36,13 @@ test('the store keeps steps per session, updates a finished tool, and refuses a 
   db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'in_progress' }])
   db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'completed' }])
   assert.deepEqual(db.stepsOf('s-1').map((step) => step.kind === 'tool' && step.status), ['completed'])
+  const observer = new DatabaseSync(file)
+  const versionBefore = Number((observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version)
+  // Re-recording an unchanged settled step (as turn-stopping does after live session/event writes) performs zero page writes.
+  db.recordSteps('s-1', [{ seq: 3, at: 1003, kind: 'tool', callId: 'c1', name: 'read', args: {}, status: 'completed' }])
+  const versionAfter = Number((observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version)
+  observer.close()
+  assert.equal(versionAfter, versionBefore, 'identical step upsert skips redundant page rewrites')
   assert.deepEqual([db.hasSession('s-1'), db.hasSession('s-2'), db.stepsOf('s-1', 1000).length], [true, false, 0])
   db.close()
 

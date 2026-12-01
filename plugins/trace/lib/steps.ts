@@ -23,6 +23,12 @@ type ThoughtStep = { seq: number, at: number, kind: 'thought', text: string }
 type ToolResult = { content?: unknown, error?: unknown, meta?: unknown }
 type ToolStep = { seq: number, at: number, kind: 'tool', callId: string, name: string, args: object, status: string, result?: ToolResult }
 export type Step = ThoughtStep | ToolStep
+export interface ToolStepWindow {
+  pageSteps: readonly Step[]
+  totalSteps: number
+  hasEarlier: boolean
+  stateSteps: readonly Step[]
+}
 
 /** @param events oldest first */
 export function stepsFrom(events: Array<{ type: string, seq: number, time: number, data: any }>): Step[] {
