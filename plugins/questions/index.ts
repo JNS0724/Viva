@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-questions'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { createQuestionChannel, type HumanQuestionReceipt, type QuestionOccurrence } from './lib/channel.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -27,14 +28,15 @@ declare module '@deepseek-ai/cordis' {
 export type { HumanQuestionReceipt, QuestionOccurrence }
 
 export const name = 'viva-questions'
-export const inject = ['agents']
+export const inject = ['agents', 'vivaHost']
 export const Config = z.object({})
 
 const log = (message: string) => process.stderr.write(`[${name}] ${message}\n`)
 
-/** @param port the channel to the app (tests pass their own) */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') {
+/** @param port the channel to the app (tests pass their own; production uses vivaHost's single channel) */
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') {
     log('dsh was not started by the app: questions are left to other answerers')
     return
   }
@@ -76,12 +78,12 @@ export function apply(ctx: Context, _config: object, port: NodeJS.Process = proc
   }
 
   const channel = createQuestionChannel(
-    { send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) },
+    { send: channelPort.send.bind(channelPort), on: channelPort.on.bind(channelPort), off: channelPort.off.bind(channelPort) },
     log,
     receipt => { ctx.emit('viva-questions/human-answer-receipt', receipt) },
   )
   // The channel must not keep dsh running once its input closes.
-  port.channel?.unref?.()
+  channelPort.channel?.unref?.()
   ctx.effect(() => () => {
     pendingStarts.clear()
     channel.close()

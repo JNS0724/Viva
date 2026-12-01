@@ -103,7 +103,7 @@ test('memory.db records its contract version and refuses incompatible databases'
   assert.throws(() => openMemoryStore(file), /incompatible contract version/)
 })
 
-test('dsh-closure ships dsh-base and viva-host peers without dsh-acp-app or dsh-acp', async () => {
+test('dsh-closure ships dsh-base and viva-host peers without dsh-acp-app, dsh-acp, or @agentclientprotocol/sdk', async () => {
   const { createRequire } = await import('node:module')
   const requireCjs = createRequire(import.meta.url)
   const { shippedPackages } = requireCjs('../scripts/dsh-closure.cjs') as { shippedPackages: (dir: string) => { keep: string[], roots: number } }
@@ -113,4 +113,5 @@ test('dsh-closure ships dsh-base and viva-host peers without dsh-acp-app or dsh-
   assert.ok(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-hmr')))
   assert.equal(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-acp-app')), false)
   assert.equal(keep.includes(path.join('node_modules', '@deepseek-ai', 'dsh-acp')), false)
+  assert.equal(keep.includes(path.join('node_modules', '@agentclientprotocol', 'sdk')), false)
 })

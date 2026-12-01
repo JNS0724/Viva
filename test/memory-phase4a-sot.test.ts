@@ -21,12 +21,11 @@ import { MEMORY_HOST_PROTOCOL } from '../src/memory/contracts/host.ts'
 import { withRequestSource } from '../src/shared/request-routing/header.ts'
 import { withTaskRequestSource } from '../src/shared/request-routing/task-header.ts'
 import { withProvenanceHeader, wrapRawWithProvenance } from '../src/shared/request-routing/provenance.ts'
-import { interjection, NO_PLUGIN } from '../src/backend/steer-channel.ts'
+import { interjection, NO_PLUGIN, parseSteerSource } from '../src/shared/steer.ts'
 import { createDshTaskSessions as createAcpTaskSessions } from '../src/backend/dsh-task-sessions.ts'
 import { createTaskRuntime } from '../src/backend/task-runtime.ts'
 import { createTaskStore } from '../src/backend/task-store.ts'
 import { registerTaskIpc } from '../src/backend/task-ipc.ts'
-import { createSteerChannel } from '../plugins/steer/lib/channel.ts'
 import { apply as applySteer, liftProvenance } from '../plugins/steer/index.ts'
 import { decodeAgentEvent } from '../src/renderer/agent-event-decoder.ts'
 import { createEventActions } from '../src/renderer/agent-event-actions.ts'
@@ -1488,7 +1487,7 @@ test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog 
   assert.equal(backlogRows[29]!.assistant_valid, 0, 'turns beyond MAX_CONTEXT_SOURCES fail closed on optional assistant context')
   assert.equal(backlogRows[29]!.assistant_sources_json, '[]')
 
-  // R2 P2-1: End-to-end task:message IPC -> registerTaskIpc -> createTaskRuntime -> createAcpTaskSessions -> plugins/steer channel -> createSessionIngestion -> historyDb.sourceLink()!
+  // R2 P2-1: End-to-end task:message IPC -> registerTaskIpc -> createTaskRuntime -> createDshTaskSessions -> viva-host session.steer validator -> createSessionIngestion -> historyDb.sourceLink()!
   const appDb = openAppDb({ file: path.join(dir, 'app-r2-ipc.db') })
   defer(() => appDb.close())
   const historyDb = openHistoryDb({ db: appDb.db })
@@ -1497,12 +1496,6 @@ test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog 
   const taskStore = createTaskStore({ db: appDb.db })
   const taskSid = randomUUID()
   const steeredMessages: UserMessage[] = []
-  const steerPort = makeFakePort()
-  const steerChannel = createSteerChannel(steerPort, (_sid, text, source) => {
-    steeredMessages.push(createUserMessage({ content: [{ type: 'text', text }], source: (source ?? { kind: 'user' }) as UserMessage['source'] }))
-    return null
-  }, () => {})
-  defer(() => steerChannel.close())
   const taskRuntime = createTaskRuntime({
     db: historyDb,
     store: taskStore,
@@ -1511,8 +1504,7 @@ test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog 
     agent: {
       startTask: async () => ({ ok: true, taskId: taskSid }),
       promptTask: () => {},
-      steerTask: (id, text, meta) => new Promise(resolve => {
-        const reqId = randomUUID()
+      steerTask: async (_id, text, meta) => {
         const wrapped = withTaskRequestSource(text, randomUUID())
         const source = meta?.origin === 'human'
           ? {
@@ -1525,18 +1517,14 @@ test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog 
               kind: 'viva-task-router-message' as const,
               ...(meta?.conversationId ? { conversationId: meta.conversationId } : {}),
             }
-        const origSend = steerPort.send.bind(steerPort)
-        steerPort.send = (msg: unknown, cb?: (err?: Error | null) => void) => {
-          const res = origSend(msg, cb)
-          const obj = objectOf(msg)
-          if (obj?.type === 'steer_result' && obj.id === reqId) {
-            steerPort.send = origSend
-            resolve({ ok: Boolean(obj.ok) })
-          }
-          return res
-        }
-        steerPort.emit('message', { type: 'steer', id: reqId, sessionId: id, text: wrapped.text, source })
-      }),
+        const parsed = parseSteerSource(source, wrapped.text)
+        if (parsed === null) return { ok: false }
+        steeredMessages.push(createUserMessage({
+          content: [{ type: 'text', text: wrapped.text }],
+          source: (parsed ?? { kind: 'user' }) as UserMessage['source'],
+        }))
+        return { ok: true }
+      },
       resumeTask: async () => ({ ok: true }),
       cancelTask: async () => {},
       closeTask: async () => {},

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { requestsIn, withoutHeaders, withRequestHeader, withRequestSource } from '../src/shared/request-routing/header.ts'
 import { parsePlan } from '../src/shared/request-routing/protocol.ts'
-import { asBind, asBound, asDecide, asDecided, asForeground, asTaskRoute, asTaskRouted } from '../src/shared/request-routing/channel.ts'
+import { TASK_MODALITIES } from '../src/shared/request-routing/channel.ts'
 import { Duplex } from 'node:stream'
 import { grantsOf } from '../plugins/routing/lib/policy.ts'
 import type { HostRouteDecision } from '../plugins/host/lib/service.ts'
@@ -106,20 +106,8 @@ test('a plan whose meaning is plain is mended, not sent back; a task action is n
     'a message\'s own task is not taken for a stop')
 })
 
-test('the routing channel takes only well-formed messages of its version', () => {
-  assert.deepEqual(asBind({ type: 'routing_bind', version: 1, id: 'b', sessionId: 's', extra: 1 }), { type: 'routing_bind', version: 1, id: 'b', sessionId: 's' })
-  assert.equal(asBind({ type: 'routing_bind', version: 2, id: 'b', sessionId: 's' }), null)
-  assert.deepEqual(asBound({ type: 'routing_bound', version: 1, id: 'b' }), { type: 'routing_bound', version: 1, id: 'b' })
-  assert.equal(asDecide({ type: 'routing_decide', version: 1, id: 'd', sessionId: 's' }), null)
-  const receipts = [{ kind: 'start', ok: true, taskId: 't1' }, { kind: 'stop', ok: false, error: '任务不存在' }]
-  assert.deepEqual(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts }), { type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts })
-  assert.equal(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts: [{ kind: 'bash', ok: true }] }), null)
-  assert.equal(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: false, reason: 'x'.repeat(3000) })?.accepted, false)
-  assert.deepEqual(asForeground({ type: 'routing_foreground', version: 1, sessionId: null }), { type: 'routing_foreground', version: 1, sessionId: null })
-  assert.deepEqual(asTaskRoute({ type: 'routing_task_route', version: 1, id: 'tr-1', sessionId: 't-1', modality: 'require-image' }),
-    { type: 'routing_task_route', version: 1, id: 'tr-1', sessionId: 't-1', modality: 'require-image' })
-  assert.deepEqual(asTaskRouted({ type: 'routing_task_routed', version: 1, id: 'tr-1', ok: true, provider: 'p', model: 'm' }),
-    { type: 'routing_task_routed', version: 1, id: 'tr-1', ok: true, provider: 'p', model: 'm' })
+test('shared task routing modalities remain frozen to any and require-image', () => {
+  assert.deepEqual(TASK_MODALITIES, ['any', 'require-image'])
 })
 
 test('a decision sent and not answered is not taken as refused: the host may have taken it', async () => {

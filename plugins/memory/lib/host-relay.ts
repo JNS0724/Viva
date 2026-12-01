@@ -11,7 +11,15 @@ import { parseDiagnosticContext } from '../../../src/diagnostics/contracts.ts'
 import { withRemoteOperation } from '../../../src/diagnostics/node/context.ts'
 import type { MemoryOwnerConnection } from './remote-owner.ts'
 
-export type HostRelayPort = Pick<NodeJS.Process, 'on' | 'off' | 'connected' | 'send'>
+export interface HostRelayPort {
+  readonly connected?: boolean
+  send?: {
+    (message: object): boolean
+    (message: object, callback: (error: Error | null) => void): boolean
+  }
+  on(event: 'message', listener: (message: unknown) => void): unknown
+  off(event: 'message', listener: (message: unknown) => void): unknown
+}
 
 export function attachHostMemoryRelay({
   connection,

@@ -44,6 +44,7 @@ interface QueuedRawFrame {
   readonly kind: 'raw'
   readonly line: string
   readonly bytes: number
+  readonly onFlushed?: (error?: Error | null) => void
 }
 
 interface QueuedDeltaFrame {
@@ -133,11 +134,16 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
     if (closed) return
     closed = true
     closeError = error
-    queuedItems.length = 0
+    const reason = error ?? new Error('DSH host IPC connection closed')
+    const droppedItems = queuedItems.splice(0, queuedItems.length)
     queuedBytes = 0
     lineChunks = []
     lineBytes = 0
-    const reason = error ?? new Error('DSH host IPC connection closed')
+    for (const item of droppedItems) {
+      if (item.kind === 'raw' && item.onFlushed) {
+        queueMicrotask(() => item.onFlushed?.(reason))
+      }
+    }
     for (const [, pending] of pendingRequests) {
       pending.cleanup()
       pending.reject(reason)
@@ -194,7 +200,9 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
           return
         }
       }
-      const ok = stream.write(line)
+      const ok = next.kind === 'raw' && next.onFlushed
+        ? stream.write(line, err => next.onFlushed?.(err ?? null))
+        : stream.write(line)
       if (!ok) {
         backpressured = true
         return
@@ -202,10 +210,12 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
     }
   }
 
-  function enqueueSerialized(frame: SerializedFrame) {
+  function enqueueSerialized(frame: SerializedFrame, onFlushed?: (error?: Error | null) => void) {
     if (closed) throw closeError ?? new Error('DSH host IPC connection is closed')
     if (!backpressured && queuedItems.length === 0) {
-      const ok = stream.write(frame.line)
+      const ok = onFlushed
+        ? stream.write(frame.line, err => onFlushed(err ?? null))
+        : stream.write(frame.line)
       if (!ok) backpressured = true
       return
     }
@@ -214,14 +224,17 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
       failAndClose(err)
       throw err
     }
-    queuedItems.push({ kind: 'raw', line: frame.line, bytes: frame.bytes })
+    queuedItems.push({ kind: 'raw', line: frame.line, bytes: frame.bytes, ...(onFlushed ? { onFlushed } : {}) })
     queuedBytes += frame.bytes
     drainOutbound()
   }
 
-  function sendNotification(method: string, params?: unknown): boolean {
-    if (closed) return false
-    if (isDeltaSessionUpdate(method, params)) {
+  function sendNotification(method: string, params?: unknown, onFlushed?: (error?: Error | null) => void): boolean {
+    if (closed) {
+      if (onFlushed) queueMicrotask(() => onFlushed(closeError ?? new Error('DSH host IPC connection is closed')))
+      return false
+    }
+    if (!onFlushed && isDeltaSessionUpdate(method, params)) {
       const { sessionId, update } = params
       if (!update.text) return true
       const singleFrame = serializeFrame({ jsonrpc: '2.0', method, params })
@@ -271,7 +284,7 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
       return true
     }
     const frame = serializeFrame({ jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) })
-    enqueueSerialized(frame)
+    enqueueSerialized(frame, onFlushed)
     return true
   }
 
@@ -435,8 +448,8 @@ export function createRpcPeer(stream: Duplex, options: RpcPeerOptions = {}) {
         if (set?.size === 0) notificationHandlers.delete(method)
       }
     },
-    notify(method: string, params?: unknown): boolean {
-      return sendNotification(method, params)
+    notify(method: string, params?: unknown, onFlushed?: (error?: Error | null) => void): boolean {
+      return sendNotification(method, params, onFlushed)
     },
     request<TResult = unknown>(method: string, params?: unknown, callOptions: RpcCallOptions = {}): Promise<TResult> {
       if (closed) return Promise.reject(closeError ?? new Error('DSH host IPC connection is closed'))
@@ -625,11 +638,13 @@ export async function createLocalIpcServer({
   platform = process.platform,
   handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
   peerOptions = {},
+  onPeer,
 }: {
   preferredDir?: string | null
   platform?: string
   handshakeTimeoutMs?: number
   peerOptions?: RpcPeerOptions
+  onPeer?: (peer: RpcPeer) => void
 } = {}) {
   const allocated = allocateLocalIpcEndpoint({ preferredDir, platform })
   const token = randomBytes(32).toString('hex')
@@ -674,6 +689,7 @@ export async function createLocalIpcServer({
         socket.write(`${JSON.stringify(ackFrame)}\n`)
         const peer = createRpcPeer(socket, peerOptions)
         acceptedPeer = peer
+        onPeer?.(peer)
         if (remainder.length > 0) socket.unshift(remainder)
         socket.resume()
         resolvePeer(peer)
@@ -740,11 +756,13 @@ export async function connectLocalIpcClient({
   token,
   handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
   peerOptions = {},
+  onPeer,
 }: {
   endpoint: string
   token: string
   handshakeTimeoutMs?: number
   peerOptions?: RpcPeerOptions
+  onPeer?: (peer: RpcPeer) => void
 }): Promise<RpcPeer> {
   const socket = await new Promise<net.Socket>((resolve, reject) => {
     const client = net.createConnection(endpoint)
@@ -781,6 +799,7 @@ export async function connectLocalIpcClient({
       throw new Error('Mutual DSH host IPC authentication failed')
     }
     const peer = createRpcPeer(socket, peerOptions)
+    onPeer?.(peer)
     if (remainder.length > 0) socket.unshift(remainder)
     socket.resume()
     return peer

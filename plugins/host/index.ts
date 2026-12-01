@@ -37,12 +37,13 @@ import {
 } from '../../src/shared/dsh-host-protocol.ts'
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
-import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../steer/lib/channel.ts'
-import { createReportDesk, type ReportAgent, type ReportMessage } from '../steer/lib/reports.ts'
+import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../../src/shared/steer.ts'
 import { admitPromptBlocks, projectToolResultContent, supportsImagePrompts } from './lib/content.ts'
 import { HostModelControl } from './lib/model-control.ts'
+import { createReportDesk, type ReportAgent, type ReportMessage } from './lib/reports.ts'
 import {
   VivaHostService,
+  type HostPluginPort,
   type HostRouteDecision,
   type HostRoutingHandlers,
   type HostStreamGate,
@@ -57,7 +58,13 @@ import {
   type StreamableEventLike,
 } from './lib/turn-stream.ts'
 
-export { VivaHostService, type HostRouteDecision, type HostRoutingHandlers, type HostStreamGate } from './lib/service.ts'
+export {
+  VivaHostService,
+  type HostPluginPort,
+  type HostRouteDecision,
+  type HostRoutingHandlers,
+  type HostStreamGate,
+} from './lib/service.ts'
 
 export const name = 'viva-host'
 export const inject = ['agents', 'llm', 'sessionPersistence', 'sessions']
@@ -627,12 +634,35 @@ export function apply(
   const activating = new Set<string>()
   const mainSessions = new Set<string>()
 
+  const hasHostParent = options.peer !== undefined || typeof port.send === 'function'
   let peer: RpcPeer | null = options.peer ?? null
   let closed = false
+  let pluginChannelDisconnected = false
   let imagePromptEnabled = false
   let registeredStreamGate: HostStreamGate | null = null
   let onFinalTextShown: ((sessionId: string) => void) | undefined
   let routingHandlers: HostRoutingHandlers | null = null
+
+  const MAX_BOOT_PLUGIN_MESSAGES = 512
+  const pluginMessageListeners = new Set<(message: unknown) => void>()
+  const pluginDisconnectListeners = new Set<() => void>()
+  const pendingPluginMessages: Array<{ message: object, callback?: (error: Error | null) => void }> = []
+
+  const failPluginChannel = (reason: Error) => {
+    if (pluginChannelDisconnected) return
+    pluginChannelDisconnected = true
+    const dropped = pendingPluginMessages.splice(0, pendingPluginMessages.length)
+    for (const item of dropped) {
+      if (item.callback) queueMicrotask(() => item.callback?.(reason))
+    }
+    for (const listener of [...pluginDisconnectListeners]) {
+      try {
+        listener()
+      } catch {
+        // Ignore plugin disconnect listener errors during teardown.
+      }
+    }
+  }
 
   const streamGate: HostStreamGate = (sessionId, step) => {
     if (registeredStreamGate) return registeredStreamGate(sessionId, step)
@@ -780,6 +810,49 @@ export function apply(
         if (routingHandlers === handlers) routingHandlers = null
       }
     },
+    createPluginPort() {
+      if (!hasHostParent) return null
+      const pluginPort: HostPluginPort = {
+        get connected() {
+          return !closed && !pluginChannelDisconnected && (peer === null || peer.isConnected())
+        },
+        send(message, callback) {
+          if (closed || pluginChannelDisconnected || (peer !== null && !peer.isConnected())) {
+            if (callback) queueMicrotask(() => callback(new Error('Host IPC disconnected')))
+            return false
+          }
+          if (peer === null) {
+            if (pendingPluginMessages.length >= MAX_BOOT_PLUGIN_MESSAGES) {
+              if (callback) queueMicrotask(() => callback(new Error('Host IPC startup buffer full')))
+              return false
+            }
+            pendingPluginMessages.push({ message, ...(callback ? { callback } : {}) })
+            return true
+          }
+          try {
+            return peer.notify('plugin.message', message, callback ? err => callback(err ?? null) : undefined)
+          } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err))
+            if (callback) {
+              queueMicrotask(() => callback(error))
+              return false
+            }
+            throw error
+          }
+        },
+        on(event: 'message' | 'disconnect', listener: ((message: unknown) => void) | (() => void)) {
+          if (event === 'message') pluginMessageListeners.add(listener as (message: unknown) => void)
+          else if (event === 'disconnect') pluginDisconnectListeners.add(listener as () => void)
+          return pluginPort
+        },
+        off(event: 'message' | 'disconnect', listener: ((message: unknown) => void) | (() => void)) {
+          if (event === 'message') pluginMessageListeners.delete(listener as (message: unknown) => void)
+          else if (event === 'disconnect') pluginDisconnectListeners.delete(listener as () => void)
+          return pluginPort
+        },
+      }
+      return pluginPort
+    },
   })
   void service
 
@@ -854,6 +927,27 @@ export function apply(
   }
 
   function wirePeerHandlers(connected: RpcPeer) {
+    connected.onNotification('plugin.message', raw => {
+      if (closed) return
+      for (const listener of [...pluginMessageListeners]) {
+        try {
+          listener(raw)
+        } catch (err) {
+          process.stderr.write(`[${name}] plugin message listener error: ${err instanceof Error ? err.message : String(err)}\n`)
+        }
+      }
+    })
+
+    const queuedBootMessages = pendingPluginMessages.splice(0, pendingPluginMessages.length)
+    for (const item of queuedBootMessages) {
+      try {
+        connected.notify('plugin.message', item.message, item.callback ? err => item.callback?.(err ?? null) : undefined)
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err))
+        if (item.callback) queueMicrotask(() => item.callback?.(error))
+      }
+    }
+
     connected.onRequest('host.initialize', async () => {
       assertOpen()
       imagePromptEnabled = await supportsImagePrompts(ctx, config.provider, config.model)
@@ -1106,6 +1200,7 @@ export function apply(
   const quiesce = (): Promise<void> => {
     if (quiescing) return quiescing
     closed = true
+    failPluginChannel(new Error('viva-host disposed'))
     const records = [...sessions.values()]
     quiescing = (async () => {
       peer?.close()
@@ -1147,24 +1242,35 @@ export function apply(
   // or fall off the end of Node's event loop before the ref'd `net.Socket` attaches!
   return (async () => {
     const bootstrap = await awaitHostBootstrap(port)
-    if (!bootstrap || closed) return
+    if (!bootstrap || closed) {
+      failPluginChannel(new Error('DSH was not started by Viva host'))
+      return
+    }
     try {
       const connected = await connectLocalIpcClient({
         endpoint: bootstrap.endpoint,
         token: bootstrap.token,
         peerOptions: {
           onClose: () => {
+            failPluginChannel(new Error('Host IPC closed'))
             if (!closed) requestCleanExit(0)
           },
+        },
+        onPeer: attached => {
+          if (closed) {
+            attached.close()
+            return
+          }
+          peer = attached
+          wirePeerHandlers(attached)
         },
       })
       if (closed) {
         connected.close()
         return
       }
-      peer = connected
-      wirePeerHandlers(connected)
     } catch (error) {
+      failPluginChannel(error instanceof Error ? error : new Error(String(error)))
       process.stderr.write(`[${name}] failed to connect to Viva host IPC: ${error instanceof Error ? error.message : String(error)}\n`)
       requestCleanExit(1)
       throw error

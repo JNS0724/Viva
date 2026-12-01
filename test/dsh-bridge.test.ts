@@ -81,7 +81,7 @@ function createScriptedBridge({
   hostFactory: HostFactory
   onSpawn?: (bin: string, args: readonly string[], spawnOptions: SpawnOptions, child: FakeHostChild) => void
 }) {
-  const { ipcFactory, hostPeer } = createInMemoryHostIpc()
+  const { ipcFactory, backendPeer, hostPeer } = createInMemoryHostIpc()
   const impl = hostFactory(hostPeer)
   wireHost(hostPeer, impl)
   let spawnedChild: FakeHostChild | undefined
@@ -95,7 +95,7 @@ function createScriptedBridge({
       return spawnedChild
     }) as unknown as Options['spawnFn'],
   })
-  return { bridge, hostPeer, child: () => spawnedChild! }
+  return { bridge, backendPeer, hostPeer, child: () => spawnedChild! }
 }
 
 function scriptedAgent(log: Log, { resumable = true } = {}): HostFactory {
@@ -518,45 +518,49 @@ test('stopping the turn ends its requests at once: nothing is decided for it whi
   assert.equal((await requests.decide({ requestId: asked!.id, sessionId, plan: { goals: [{ goal: '笔记', disposition: 'delegate' }], actions: [{ kind: 'start', brief: '写笔记' }] } })).accepted, false)
 })
 
-test('MCP servers go to viva-mcp, not to sessions: sent when it starts and on each change; how they stand comes back', async () => {
+test('MCP servers go to viva-mcp over the single host channel (with child.send used only once for viva_launch)', async () => {
   const sent: AppToMcp[] = []
   const events: BridgeEvent[] = []
   let opened = 0
   const servers: McpServerEntry[] = [{ name: 'mail', entry: { transport: 'stdio', command: '/bin/mail-mcp', args: [], env: { MAIL_KEY: 'k' } } }]
-  const { bridge, child } = createScriptedBridge({
+  const { bridge, hostPeer, child } = createScriptedBridge({
     routing: testRequests(),
     dshBin: '/fake/dsh',
     cwd: '/work',
     emit: event => events.push(event),
     mcpServers: () => servers,
-    onSpawn: (_bin, _args, _opts, spawned) => {
-      const origSend = spawned.send.bind(spawned)
-      spawned.send = (message, callback) => {
-        const frame = appToMcpOf(message)
+    hostFactory: peer => {
+      peer.onNotification('plugin.message', raw => {
+        const frame = appToMcpOf(raw)
         if (frame) sent.push(frame)
-        return origSend(message, callback)
+      })
+      return {
+        ...scriptedAgent([])(peer),
+        async newSession() { opened += 1; return { sessionId: SESSION, configOptions: MODEL_OPTIONS } },
       }
     },
-    hostFactory: peer => ({
-      ...scriptedAgent([])(peer),
-      async newSession() { opened += 1; return { sessionId: SESSION, configOptions: MODEL_OPTIONS } },
-    }),
   })
   await bridge.start()
   assert.equal(opened, 1)
+  assert.equal(child().sentMessages.length, 1, 'child.send is used once at boot for viva_launch')
+  assert.equal(objectOf(child().sentMessages[0])?.type, 'viva_launch')
 
-  child().emit('message', { type: 'mcp_ready', version: 1 })
+  hostPeer.notify('plugin.message', { type: 'mcp_ready', version: 1 })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(sent, [{ type: 'mcp_servers', version: 1, servers }], 'the plugin gets them when it starts')
   servers.push({ name: 'docs', entry: { transport: 'streamable-http', url: 'https://mcp.example/mcp', headers: {} } })
   bridge.applyMcp()
+  await new Promise(resolve => setImmediate(resolve))
   const latest = sent.at(-1)
   assert.ok(latest?.type === 'mcp_servers')
   assert.deepEqual(latest.servers.map(server => server.name), ['mail', 'docs'], 'and again on a change, no session reopened')
   assert.equal(opened, 1)
   bridge.restartMcp('mail')
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(sent.at(-1), { type: 'mcp_restart', version: 1, name: 'mail' })
+  assert.equal(child().sentMessages.length, 1, 'no runtime plugin message ever touches child.send')
 
-  child().emit('message', {
+  hostPeer.notify('plugin.message', {
     type: 'mcp_status',
     version: 1,
     servers: [
@@ -565,7 +569,8 @@ test('MCP servers go to viva-mcp, not to sessions: sent when it starts and on ea
       { name: 'old', state: 'failed', error: 'gave up', tools: 0 },
     ],
   })
-  child().emit('message', { type: 'mcp_status', version: 1, servers: [{ name: 'bad name!', state: 'connected', error: '', tools: 0 }] })
+  hostPeer.notify('plugin.message', { type: 'mcp_status', version: 1, servers: [{ name: 'bad name!', state: 'connected', error: '', tools: 0 }] })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(events.filter(event => event.type === 'mcp_status').map(event => event.mcp), [
     { active: ['mail'], connecting: [{ name: 'docs', reason: 'timed out' }], dropped: [{ name: 'old', reason: 'gave up' }] },
   ], 'a malformed status is not taken')
@@ -573,10 +578,10 @@ test('MCP servers go to viva-mcp, not to sessions: sent when it starts and on ea
   await bridge.dispose()
 })
 
-test('dsh bridge tracks memoryOwnerPid and context_used notices over parent IPC and resets PID on unavailable/exit', async t => {
+test('dsh bridge tracks memoryOwnerPid and context_used notices over the single host channel and resets PID on unavailable/exit', async t => {
   const states: string[] = []
   const contexts: Array<{ session: string, turn: number }> = []
-  const { bridge, child } = createScriptedBridge({
+  const { bridge, hostPeer, child } = createScriptedBridge({
     routing: testRequests(),
     dshBin: '/fake/dsh',
     cwd: '/work',
@@ -589,7 +594,7 @@ test('dsh bridge tracks memoryOwnerPid and context_used notices over parent IPC 
   await bridge.start()
   assert.equal(bridge.memoryOwnerPid(), null)
 
-  child().emit('message', {
+  hostPeer.notify('plugin.message', {
     type: 'memory_owner_state',
     protocol: MEMORY_HOST_PROTOCOL,
     epoch: 'e-1',
@@ -598,10 +603,11 @@ test('dsh bridge tracks memoryOwnerPid and context_used notices over parent IPC 
     coreEpoch: 1,
     pid: 42424,
   })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(bridge.memoryOwnerPid(), 42424)
   assert.equal(bridge.memory.ready(), true)
 
-  child().emit('message', {
+  hostPeer.notify('plugin.message', {
     type: 'memory_owner_context_used',
     protocol: MEMORY_HOST_PROTOCOL,
     epoch: 'e-1',
@@ -612,9 +618,10 @@ test('dsh bridge tracks memoryOwnerPid and context_used notices over parent IPC 
     at: Date.now(),
     pushed: [{ text: 'evidence', names: ['note'] }],
   })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(contexts, [{ session: SESSION, turn: 1 }])
 
-  child().emit('message', {
+  hostPeer.notify('plugin.message', {
     type: 'memory_owner_state',
     protocol: MEMORY_HOST_PROTOCOL,
     epoch: 'e-1',
@@ -622,7 +629,69 @@ test('dsh bridge tracks memoryOwnerPid and context_used notices over parent IPC 
     revision: 3,
     coreEpoch: 1,
   })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(bridge.memoryOwnerPid(), null)
   assert.equal(bridge.memory.ready(), false)
   assert.deepEqual(states, ['ready:42424', 'unavailable:none'])
+})
+
+test('pre-send memory frame failures release readBatch execution slots immediately instead of wedging MemoryReadBusy', async t => {
+  const { bridge, backendPeer, hostPeer, child } = createScriptedBridge({
+    routing: testRequests(),
+    dshBin: '/fake/dsh',
+    cwd: '/work',
+    emit: () => {},
+    hostFactory: peer => {
+      peer.onNotification('plugin.message', raw => {
+        const msg = objectOf(raw)
+        if (msg?.type === 'memory_host_request' && typeof msg.requestId === 'string') {
+          peer.notify('plugin.message', {
+            type: 'memory_host_result',
+            protocol: MEMORY_HOST_PROTOCOL,
+            requestId: msg.requestId,
+            epoch: 'e-1',
+            ok: true,
+            result: { items: [] },
+          })
+        }
+      })
+      return scriptedAgent([])(peer)
+    },
+  })
+  t.after(async () => { child()?.exit(0); await bridge.dispose() })
+  await bridge.start()
+
+  hostPeer.notify('plugin.message', {
+    type: 'memory_owner_state',
+    protocol: MEMORY_HOST_PROTOCOL,
+    epoch: 'e-1',
+    state: 'ready',
+    revision: 1,
+    coreEpoch: 1,
+    pid: 12345,
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(bridge.memory.ready(), true)
+
+  // Inject synchronous pre-send failures on backendPeer.notify -> must reject with unsent: true and free the read slot.
+  const realNotify = backendPeer.notify.bind(backendPeer)
+  let failSend = true
+  backendPeer.notify = ((method: string, params?: unknown, onFlushed?: (err?: Error | null) => void) => {
+    if (failSend && method === 'plugin.message') {
+      throw new Error('ERR_IPC_FRAME_TOO_LARGE')
+    }
+    return realNotify(method, params, onFlushed)
+  }) as typeof backendPeer.notify
+
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(
+      bridge.memory.readBatch(read => read('listFiles', { args: [{ kind: 'digest' }] })),
+      (err: Error & { unsent?: boolean }) => err.unsent === true,
+    )
+  }
+
+  failSend = false
+  // Subsequent normal readBatch succeeds cleanly with zero leaked slots.
+  const ok = await bridge.memory.readBatch(read => read('listFiles', { args: [{ kind: 'digest' }] }))
+  assert.deepEqual(ok, { items: [] })
 })

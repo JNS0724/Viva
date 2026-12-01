@@ -2,9 +2,9 @@ import { LONG_TOOL_TIMEOUT_MS } from '../../src/shared/request-budget.ts'
 /**
  * viva-routing (docs/agent-routing-design.md): the main agent routes every request of the conversation; the work goes
  * to tasks. The app binds the main session before each prompt and puts each request under its header
- * (src/backend/acp-bridge.ts); this plugin narrows that session to the main agent's tools and persona, keeps the
- * turn's ledger (lib/ledger.ts), passes each commit_route to the app, which decides it (lib/host.ts), guards every
- * call (lib/policy.ts), and shows text only once a request may be answered (lib/assistant-stream.ts). Tasks are never
+ * (src/backend/dsh-bridge.ts); this plugin narrows that session to the main agent's tools and persona, keeps the
+ * turn's ledger (lib/ledger.ts), passes each commit_route to the app over viva-host's RPC channel, guards every
+ * call (lib/policy.ts), and gates streamed text through viva-host (plugins/host/lib/turn-stream.ts). Tasks are never
  * bound.
  */
 import z from '@deepseek-ai/schemastery'

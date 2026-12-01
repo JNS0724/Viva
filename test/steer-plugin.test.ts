@@ -2,7 +2,7 @@ import { recordingActions } from './fixtures/recording-config.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DSH_TIMEOUT_MS, eventually, replies, startHarness as setup } from './fixtures/dsh-harness.ts'
-import { INTERJECTION_MARK } from '../src/backend/steer-channel.ts'
+import { INTERJECTION_MARK } from '../src/shared/steer.ts'
 
 /** The steer plugin inside the real dsh: words sent mid-turn reach the model within that same turn. */
 

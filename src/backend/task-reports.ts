@@ -5,7 +5,7 @@ import { t } from '../shared/i18n/translate.ts'
 import { asData, IN_TURN_MARK, REPORT_HEAD, reportId, shownNote, TOKEN_MARK } from '../shared/task-report.ts'
 import type { Effect, Outcome, Runner } from './effects.ts'
 import type { Conversation } from './history-db.ts'
-import type { ReportState } from './steer-channel.ts'
+import type { ReportState } from '../shared/steer.ts'
 
 /**
  * Results back to the main conversation (system-design §11.5): when a background task's run ends, a `report`

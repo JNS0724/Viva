@@ -2,6 +2,7 @@ import type { SessionWaits } from '../shared/ipc-results.ts'
 import { diagnosticHub } from '../diagnostics/node/hub.ts'
 import { emitDiagnostic, withOperation } from '../diagnostics/node/context.ts'
 import { safeDiagnosticReason } from '../diagnostics/contracts.ts'
+import { parseDiagnosticHealth } from '../diagnostics/health.ts'
 import type { ConversationContext } from '../shared/conversation-context.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import { t } from '../shared/i18n/translate.ts'
@@ -28,13 +29,14 @@ import { dshLaunch } from './config.ts'
 import { launchMessage } from './dsh-launch.ts'
 import { createPermissionBroker } from './permission-broker.ts'
 import { createConfigDesk } from './config-channel.ts'
-import { interjection, NO_PLUGIN, type ReportState, type SteerMessageSource } from './steer-channel.ts'
+import { interjection, NO_PLUGIN, type ReportState } from '../shared/steer.ts'
 import type { SteerResult } from '../shared/agent-info.ts'
 import { createRemoteMemoryChannel } from './remote-memory-channel.ts'
-import type { RoutingHandlers } from './routing-channel.ts'
 import { withRequestSource } from '../shared/request-routing/header.ts'
 import { withTaskRequestSource } from '../shared/request-routing/task-header.ts'
-import { withProvenanceHeader, wrapRawWithProvenance } from '../shared/request-routing/provenance.ts'
+import { withProvenanceHeader, wrapRawWithProvenance, type SteerMessageSource } from '../shared/request-routing/provenance.ts'
+
+export type RoutingHandlers = Pick<import('./request-runtime.ts').RequestRuntime, 'receive' | 'decide' | 'fail' | 'endTurn'>
 import { createTasksDesk, type TaskAct, type TaskRead } from './tasks-channel.ts'
 import { createHistoryDesk, type HistoryRead, type HistorySearch } from './history-channel.ts'
 import { createPluginsDesk, type PluginsOp, type PluginsResult } from './plugins-channel.ts'
@@ -173,6 +175,17 @@ export function createDshBridge({
   let child: ChildProcess | null = null
   let ipcServer: LocalIpcServer | null = null
   let peer: RpcPeer | null = null
+  let wiredPeer: RpcPeer | null = null
+  let diagnostics: ReturnType<NonNullable<ReturnType<typeof diagnosticHub>>['attach']> | undefined
+  let diagnosticPeerReady = false
+  const MAX_PENDING_PLUGIN_MESSAGES = 256
+  const pendingToPlugins: Array<{ message: object, settled?: (error?: Error | null) => void }> = []
+
+  const failPendingToPlugins = (reason: Error) => {
+    for (const item of pendingToPlugins.splice(0, pendingToPlugins.length)) {
+      if (item.settled) queueMicrotask(() => item.settled?.(reason))
+    }
+  }
   let sessionId: string | null = null
   let sessionCwd = cwd
   let canResume = false
@@ -195,8 +208,34 @@ export function createDshBridge({
     onStuck: id => { if (id === sessionId) void cancel() },
   })
 
-  const toPlugins = (message: object) => {
-    if (child?.connected) child.send(message)
+  const toPluginsStrict = (message: object) => {
+    if (disposed || !peer?.isConnected()) {
+      throw new Error('dsh plugin channel disconnected')
+    }
+    peer.notify('plugin.message', message)
+  }
+  const toPlugins = (message: object, settled?: (error?: Error | null) => void) => {
+    if (disposed) {
+      if (settled) queueMicrotask(() => settled(new Error('Diagnostic child disconnected')))
+      return
+    }
+    if (peer?.isConnected()) {
+      try {
+        peer.notify('plugin.message', message, settled)
+      } catch (err) {
+        if (settled) queueMicrotask(() => settled(err instanceof Error ? err : new Error(String(err))))
+      }
+      return
+    }
+    if (ipcServer && !peer) {
+      if (pendingToPlugins.length >= MAX_PENDING_PLUGIN_MESSAGES) {
+        if (settled) queueMicrotask(() => settled(new Error('Host IPC startup buffer full')))
+        return
+      }
+      pendingToPlugins.push({ message, ...(settled ? { settled } : {}) })
+      return
+    }
+    if (settled) queueMicrotask(() => settled(new Error('Diagnostic child disconnected')))
   }
 
   const taskOf = (id: string) => taskSessions.taskOf(id)
@@ -230,14 +269,14 @@ export function createDshBridge({
   })
 
   const config = configActions ? createConfigDesk({ send: toPlugins, emit, sessionId: () => sessionId, actions: configActions, conversationContext: requestContext }) : null
-  const pluginsDesk = createPluginsDesk({ send: toPlugins })
+  const pluginsDesk = createPluginsDesk({ send: toPluginsStrict })
   const mcpDesk = createMcpDesk({ send: toPlugins, servers: mcpServers, onStatus: mcp => emit({ type: 'mcp_status', mcp }) })
   const activeToolSession = (id: string) => (id === sessionId && !recoveryRequired) || taskSessions.has(id)
   const tasksDesk = createTasksDesk({ send: toPlugins, read: taskRead, act: taskAct, authorized: activeToolSession })
   const historyDesk = createHistoryDesk({ send: toPlugins, search: historySearch, read: historyRead, authorized: activeToolSession })
 
   const ownerChannel = createRemoteMemoryChannel({
-    send: toPlugins,
+    send: toPluginsStrict,
     onReady: readyMemory,
     onChanged: state => {
       if (state.state === 'unavailable') currentProfileDeletionGen = undefined
@@ -358,7 +397,45 @@ export function createDshBridge({
     return { mode: 'live', cwd: sessionCwd, reason: '', sessionId, mcp: mcpDesk.status(), ...describeConfig(configNow) }
   }
 
+  function receivePluginMessage(message: unknown) {
+    if (parseDiagnosticHealth(message)?.component === 'dsh') diagnosticPeerReady = true
+    if (diagnostics?.receive(message)) return
+    if (disposed || toolWatchdog.receive(message)) return
+    if (ownerChannel.receive(message)) return
+    const traceMessage = objectOf(message)
+    if (traceMessage?.type === 'trace_model_call' && traceMessage.version === 1 && typeof traceMessage.sessionId === 'string') {
+      const id = traceMessage.sessionId
+      const update = { sessionUpdate: 'viva_model_call', call: traceMessage.call }
+      if (taskSessions.has(id)) emit({ type: 'task_update', taskId: id, update })
+      else if (id === sessionId && !recoveryRequired && !operations.isReleased(id)) {
+        const context = operations.context(id) ?? contextFor(id)
+        if (!conversationContext || context) emit({ type: 'update', sessionId: id, update, ...scoped(context) })
+      }
+      return
+    }
+    void questions.receive(message).catch(error => { console.error('[questions] owner authorization failed', error); questions.declineAll() })
+    config?.receive(message)
+    tasksDesk.receive(message)
+    void historyDesk.receive(message)
+    pluginsDesk.receive(message)
+    mcpDesk.receive(message)
+  }
+
   function wireHostPeer(connected: RpcPeer) {
+    if (wiredPeer === connected) return
+    wiredPeer = connected
+    peer = connected
+
+    connected.onNotification('plugin.message', receivePluginMessage)
+
+    for (const item of pendingToPlugins.splice(0, pendingToPlugins.length)) {
+      try {
+        connected.notify('plugin.message', item.message, item.settled)
+      } catch (err) {
+        if (item.settled) queueMicrotask(() => item.settled?.(err instanceof Error ? err : new Error(String(err))))
+      }
+    }
+
     connected.onNotification('session.update', raw => {
       const params = raw as HostToBackendNotifications['session.update']
       if (disposed || !params || typeof params.sessionId !== 'string') return
@@ -468,6 +545,9 @@ export function createDshBridge({
   async function spawnAndConnect(): Promise<RpcPeer> {
     const server = await ipcFactory({
       preferredDir: env?.DSH_HOME ? path.join(env.DSH_HOME, 'ipc') : null,
+      onPeer: connected => {
+        if (!disposed) wireHostPeer(connected)
+      },
     })
     ipcServer = server
     if (disposed) {
@@ -479,9 +559,12 @@ export function createDshBridge({
     const proc = spawnFn(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
     child = proc
 
-    const diagnostics = diagnosticHub()?.attach('dsh', (message, settled) => {
-      if (proc.connected && proc.send) proc.send(message, settled)
-      else settled(new Error('Diagnostic child disconnected'))
+    diagnostics = diagnosticHub()?.attach('dsh', (message, settled) => {
+      if (!diagnosticPeerReady) {
+        queueMicrotask(() => settled(new Error('Diagnostic child not ready')))
+        return
+      }
+      toPlugins(message, settled)
     })
 
     const hostIpc = { endpoint: server.endpoint, token: server.token }
@@ -504,28 +587,7 @@ export function createDshBridge({
           endpoint: server.endpoint,
           token: server.token,
         })
-        return
       }
-      if (diagnostics?.receive(message)) return
-      if (disposed || toolWatchdog.receive(message)) return
-      if (ownerChannel.receive(message)) return
-      const traceMessage = objectOf(message)
-      if (traceMessage?.type === 'trace_model_call' && traceMessage.version === 1 && typeof traceMessage.sessionId === 'string') {
-        const id = traceMessage.sessionId
-        const update = { sessionUpdate: 'viva_model_call', call: traceMessage.call }
-        if (taskSessions.has(id)) emit({ type: 'task_update', taskId: id, update })
-        else if (id === sessionId && !recoveryRequired && !operations.isReleased(id)) {
-          const context = operations.context(id) ?? contextFor(id)
-          if (!conversationContext || context) emit({ type: 'update', sessionId: id, update, ...scoped(context) })
-        }
-        return
-      }
-      void questions.receive(message).catch(error => { console.error('[questions] owner authorization failed', error); questions.declineAll() })
-      config?.receive(message)
-      tasksDesk.receive(message)
-      void historyDesk.receive(message)
-      pluginsDesk.receive(message)
-      mcpDesk.receive(message)
     })
 
     proc.stderr?.on('data', chunk => {
@@ -539,6 +601,8 @@ export function createDshBridge({
     })
 
     proc.on('exit', (code, signal) => {
+      diagnosticPeerReady = false
+      failPendingToPlugins(new Error('Diagnostic child disconnected'))
       diagnostics?.close()
       toolWatchdog.clear()
       fresh.dispose()
@@ -563,7 +627,6 @@ export function createDshBridge({
       server.waitForPeer(STARTUP_CONNECT_TIMEOUT_MS),
       earlyExit,
     ])
-    peer = connected
     wireHostPeer(connected)
     return connected
   }
@@ -1083,6 +1146,9 @@ export function createDshBridge({
 
   function dispose() {
     disposed = true
+    diagnosticPeerReady = false
+    failPendingToPlugins(new Error('Diagnostic child disconnected'))
+    diagnostics?.close()
     toolWatchdog.clear()
     fresh.dispose()
     operations.dispose()
@@ -1107,7 +1173,7 @@ export function createDshBridge({
   const busyTasks = taskSessions.busyCount
 
   function plugins(op: PluginsOp, args: Record<string, unknown> = {}): Promise<PluginsResult> {
-    if (!child?.connected) return Promise.resolve({ ok: false, problem: 'disconnected' })
+    if (!peer?.isConnected()) return Promise.resolve({ ok: false, problem: 'disconnected' })
     return pluginsDesk.call(op, args)
   }
 

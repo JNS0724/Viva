@@ -1,15 +1,17 @@
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { createTasksChannel } from './lib/channel.ts'
 import { LONG_TOOL_TIMEOUT_MS } from '../../src/shared/request-budget.ts'
 export const name = 'viva-tasks'
-export const inject = ['tools']
+export const inject = ['tools', 'vivaHost']
 export const Config = z.object({})
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') return
-  const channel = createTasksChannel({ send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) })
-  port.channel?.unref?.()
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') return
+  const channel = createTasksChannel({ send: channelPort.send.bind(channelPort), on: channelPort.on.bind(channelPort), off: channelPort.off.bind(channelPort) })
+  channelPort.channel?.unref?.()
   ctx.effect(() => () => channel.close(), 'tasks channel')
   const output = {
     schema: { type: 'object' as const, additionalProperties: false, properties: { text: { type: 'string' as const, required: true as const } } },

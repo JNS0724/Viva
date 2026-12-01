@@ -8,22 +8,24 @@ import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 // What dsh adds to the context: ctx.pluginManager.
 import type {} from '@deepseek-ai/dsh-plugin-manager'
+import type { HostPluginPort } from '../host/lib/service.ts'
 import { serveCalls, type Manager } from './lib/channel.ts'
 
 export const name = 'viva-plugins'
-export const inject = ['pluginManager']
+export const inject = ['pluginManager', 'vivaHost']
 export const Config = z.object({})
 
 const log = (message: string) => process.stderr.write(`[${name}] ${message}\n`)
 
-/** @param port the channel to the app (tests pass their own) */
-export function apply(ctx: Context, _config: object, port: NodeJS.Process = process) {
-  if (typeof port.send !== 'function') {
+/** @param port the channel to the app (tests pass their own; production uses vivaHost's single channel) */
+export function apply(ctx: Context, _config: object, port?: HostPluginPort | NodeJS.Process) {
+  const channelPort = port ?? ctx.get?.('vivaHost')?.createPluginPort() ?? null
+  if (!channelPort || typeof channelPort.send !== 'function') {
     log('dsh was not started by the app: the plugins page is left out')
     return
   }
   const manager = ctx.pluginManager as unknown as Manager
-  const stop = serveCalls(manager, { send: port.send.bind(port), on: port.on.bind(port), off: port.off.bind(port) })
-  port.channel?.unref?.()
+  const stop = serveCalls(manager, { send: channelPort.send.bind(channelPort), on: channelPort.on.bind(channelPort), off: channelPort.off.bind(channelPort) })
+  channelPort.channel?.unref?.()
   ctx.effect(() => stop, 'plugins channel')
 }

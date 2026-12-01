@@ -40,7 +40,7 @@ import { withTaskRequestSource } from '../src/shared/request-routing/task-header
 import { createSessionIngestion, readPersistedSessionRange } from '../plugins/memory/lib/ingestion.ts'
 import { apply as applyQuestionsPlugin } from '../plugins/questions/index.ts'
 import type { HumanQuestionReceipt } from '../plugins/questions/lib/channel.ts'
-import { createSteerChannel } from '../plugins/steer/lib/channel.ts'
+import { parseSteerSource } from '../src/shared/steer.ts'
 import { liftProvenance } from '../plugins/steer/index.ts'
 import { dreamModelStep } from './fixtures/dream-model.ts'
 import { eventually } from './fixtures/eventually.ts'
@@ -341,13 +341,7 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
 
   let turnCounter = 0
   const dispatchedMeta: Array<{ kind: string, text: string, meta?: TaskDispatchMeta }> = []
-  const steerPort = makeFakePort()
   const steeredMessages: UserMessage[] = []
-  const steerChannel = createSteerChannel(steerPort, (_sid, text, source) => {
-    steeredMessages.push(createUserMessage({ content: [{ type: 'text', text }], source: (source ?? { kind: 'user' }) as UserMessage['source'] }))
-    return null
-  }, () => {})
-  defer(() => steerChannel.close())
 
   const appendPromptedTurnStart = (text: string, meta?: TaskDispatchMeta) => {
     turnCounter++
@@ -387,9 +381,8 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
         appendPromptedTurnStart(text, meta)
       },
       resumeTask: async () => ({ ok: true }),
-      steerTask: (id, text, meta) => new Promise(resolve => {
+      steerTask: async (_id, text, meta) => {
         dispatchedMeta.push({ kind: 'steer', text, meta })
-        const reqId = randomUUID()
         const wrapped = withTaskRequestSource(text, randomUUID())
         const source = meta?.origin === 'human'
           ? {
@@ -406,13 +399,17 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
               ...(meta?.threadId ? { threadId: meta.threadId } : {}),
               ...(meta?.hostDay ? { hostDay: meta.hostDay } : {}),
             }
-        const prevLen = steeredMessages.length
-        steerPort.emit('message', { type: 'steer', id: reqId, sessionId: id, text: wrapped.text, source })
-        if (steeredMessages.length > prevLen) {
-          taskSession.append('user/message', liftProvenance(steeredMessages.at(-1)!), { surfaceOp: 'append' })
+        const parsed = parseSteerSource(source, wrapped.text)
+        if (parsed !== null) {
+          const message = createUserMessage({
+            content: [{ type: 'text', text: wrapped.text }],
+            source: (parsed ?? { kind: 'user' }) as UserMessage['source'],
+          })
+          steeredMessages.push(message)
+          taskSession.append('user/message', liftProvenance(message), { surfaceOp: 'append' })
         }
-        resolve({ ok: true })
-      }),
+        return { ok: parsed !== null }
+      },
       cancelTask: async () => {},
       closeTask: async () => {},
     },

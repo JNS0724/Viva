@@ -18,12 +18,23 @@ export interface HostRoutingHandlers {
   onRouteTask(request: HostTaskRouteRequest): Promise<HostTaskRouteResponse>
 }
 
+export interface HostPluginPort {
+  readonly connected: boolean
+  readonly channel?: undefined
+  send(message: object, callback?: (error: Error | null) => void): boolean
+  on(event: 'message', listener: (message: unknown) => void): HostPluginPort
+  on(event: 'disconnect', listener: () => void): HostPluginPort
+  off(event: 'message', listener: (message: unknown) => void): HostPluginPort
+  off(event: 'disconnect', listener: () => void): HostPluginPort
+}
+
 export interface VivaHostBridge {
   setStreamGate(gate: HostStreamGate, onFinalTextShown?: (sessionId: string) => void): () => void
   announce(sessionId: string, text: string, requestId?: string): boolean
   decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision>
   notifyBudget(notice: Readonly<Record<string, unknown>>): void
   registerRoutingHandlers(handlers: HostRoutingHandlers): () => void
+  createPluginPort(): HostPluginPort | null
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -58,5 +69,9 @@ export class VivaHostService extends Service implements VivaHostBridge {
 
   registerRoutingHandlers(handlers: HostRoutingHandlers): () => void {
     return this.impl.registerRoutingHandlers(handlers)
+  }
+
+  createPluginPort(): HostPluginPort | null {
+    return this.impl.createPluginPort()
   }
 }

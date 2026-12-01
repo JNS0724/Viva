@@ -1,4 +1,3 @@
-import type { SessionUpdate, ContentBlock } from '@agentclientprotocol/sdk'
 import type { QuestionAnswer } from '../shared/question-answer.ts'
 import type { ModelCallSummary } from '../shared/trace.ts'
 
@@ -78,13 +77,19 @@ export type VivaStreamUpdate = { sessionUpdate: 'viva_stream', key: string } & (
 )
 type ChunkKind = 'agent_message_chunk' | 'agent_thought_chunk'
 type ToolKind = 'tool_call' | 'tool_call_update'
-/** View projection of ACP: ignored variants retain only their tag, never opaque payloads. */
+type NonTextContentKind = 'image' | 'audio' | 'resource_link' | 'resource'
+type IgnoredUpdateKind =
+  | 'user_message_chunk' | 'plan' | 'plan_update' | 'plan_removed'
+  | 'available_commands_update' | 'current_mode_update' | 'config_option_update' | 'session_info_update'
+  | 'notice' | 'compaction_update' | 'compaction_summary_chunk' | 'subagent_update'
+  | 'session_message' | 'session_message_chunk'
+/** View projection of host session updates: ignored variants retain only their tag, never opaque payloads. */
 export interface VivaModelCallUpdate { sessionUpdate: 'viva_model_call', call: ModelCallSummary }
 export type ConversationUpdate = VivaModelCallUpdate | VivaStreamUpdate
-  | { [K in ChunkKind]: { sessionUpdate: K, content: { type: 'text', text: string } | { type: Exclude<ContentBlock['type'], 'text'> } } }[ChunkKind]
+  | { [K in ChunkKind]: { sessionUpdate: K, content: { type: 'text', text: string } | { type: NonTextContentKind } } }[ChunkKind]
   | { [K in ToolKind]: { sessionUpdate: K, toolCallId: string, title?: string | null, kind?: string | null, status?: string | null, locations?: readonly { path: string, line?: number | null }[] | null, rawInput?: unknown, rawOutput?: unknown } }[ToolKind]
   | { sessionUpdate: 'usage_update', used: number, size: number }
-  | { [K in Exclude<SessionUpdate['sessionUpdate'], ChunkKind | ToolKind | 'usage_update'>]: { sessionUpdate: K } }[Exclude<SessionUpdate['sessionUpdate'], ChunkKind | ToolKind | 'usage_update'>]
+  | { [K in IgnoredUpdateKind]: { sessionUpdate: K } }[IgnoredUpdateKind]
 export interface PermissionRequest { requestId: string, toolCall: { toolCallId?: string, title?: string | null, kind?: string | null, rawInput?: unknown }, options: readonly PermissionOption[], requestedAt?: number }
 export interface ForegroundWaits {
   permissions: readonly PermissionRequest[]

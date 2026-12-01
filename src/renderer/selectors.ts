@@ -438,12 +438,6 @@ export function permissionDetail(permission: { rawInput?: unknown } | null | und
   }
 }
 
-export function modeLine(info: AgentInfo): string {
-  if (info.mode === 'live') return 'DeepSeek Harness · ACP'
-  if (info.mode === 'setup') return t("island-view.not.connected")
-  return t("selectors.connecting")
-}
-
 /** What the home card and composer say while the agent cannot start. */
 export type SetupCopy = { title: string, body: string, action: string | null, placeholder: string }
 

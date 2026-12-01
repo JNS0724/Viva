@@ -31,5 +31,7 @@ function launched(): Promise<PnpmInvocation | undefined> {
 }
 
 const packageManager = await launched()
+// Release the parent IPC channel reference after one-shot bootstrap so all runtime traffic stays on viva-host's socket.
+process.channel?.unref?.()
 const { runCli }: DshBin = await import(DSH_BIN)
 await runCli(packageManager ? { packageManager } : {})
