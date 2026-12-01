@@ -41,6 +41,25 @@ test('trusted unsent and unknown delivery receipts survive saves, forks and cold
   assert.doesNotMatch(carry.text, /independent words [01]/)
   db.reservePromptDelivery([sent]); db.settlePromptDelivery([sent], false)
   assert.equal(db.promptDeliverable(sent), true, 'a later rejected retry cannot undo a real native-start receipt')
+
+  // A prompt queued behind an active turn (`queuePromptDelivery`) reads as pending while live,
+  // recovers to retryable `not-sent` on cold reopen if the host exited before native dispatch,
+  // and upgrades cleanly to `pending` -> `sent` on retry.
+  const queuedCrash = randomUUID()
+  db.queuePromptDelivery([queuedCrash])
+  assert.equal(db.promptPending([queuedCrash]), true)
+  assert.equal(db.promptDelivery(queuedCrash), 'pending')
+  assert.equal(db.promptDeliverable(queuedCrash), false)
+  const queuedConv = db.save(db.create({ sessionId: 'queued-session' }), [{ role: 'user', text: '排队未发出', sourceId: queuedCrash, receipt: null }])
+  assert.deepEqual(db.get(queuedConv.id)!.messages.map(r => r.delivery), ['pending'])
+  db.close(); open = false; db = openReceiptHistory({ file }); open = true
+  assert.equal(db.promptPending([queuedCrash]), false, 'pre-dispatch queued prompt is no longer stuck pending after restart')
+  assert.equal(db.promptDelivery(queuedCrash), 'not-sent')
+  assert.deepEqual(db.get(queuedConv.id)!.messages.map(r => r.delivery), ['not-sent'])
+  db.queuePromptDelivery([queuedCrash])
+  db.reservePromptDelivery([queuedCrash])
+  db.settlePromptDelivery([queuedCrash], true)
+  assert.equal(db.promptDelivery(queuedCrash), 'sent')
 })
 
 function freshDb() {

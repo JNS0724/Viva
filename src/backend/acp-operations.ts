@@ -48,11 +48,12 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
   let closed = false
   const current = (id: string | null, operation: Operation) => running.get(id) === operation && !operation.released
 
-  async function run({ sessionId, prompt, context = null, userTurn = false, prepare, held, onStart, onEnd, onError, onCancelled }: {
+  async function run({ sessionId, prompt, context = null, userTurn = false, prepare, held, beforeSend, onStart, onEnd, onError, onCancelled }: {
     sessionId: string | null, prompt: Prompt, context?: ConversationContext | null
     userTurn?: boolean
     prepare?: () => Promise<void>
     held?: () => boolean
+    beforeSend?: () => void
     onStart?: () => void
     onEnd: (response: PromptResponse, finalReply?: boolean) => void
     onError: (error: unknown) => void
@@ -87,6 +88,7 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
         onEnd({ stopReason: 'cancelled' })
         return
       }
+      beforeSend?.()
       operation.prompting = true
       operation.observation.progress({ stage: 'sending' })
       const sent = connection().prompt({ sessionId, prompt })
@@ -104,8 +106,11 @@ export function createAcpOperations({ connection, streams, cancelPermissions, st
         return
       }
       if (operation.stream) {
-        try { await streams.complete(operation.stream) }
-        catch { /* Recovery cannot prevent the original prompt failure from settling. */ }
+        if (!operation.prompting) streams.finish(operation.stream)
+        else {
+          try { await streams.complete(operation.stream) }
+          catch { /* Recovery cannot prevent the original prompt failure from settling. */ }
+        }
       }
       if (current(sessionId, operation)) {
         settled = true

@@ -2,8 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { requestsIn, withoutHeaders, withRequestHeader, withRequestSource } from '../src/shared/request-routing/header.ts'
 import { parsePlan } from '../src/shared/request-routing/protocol.ts'
-import { asBind, asBound, asDecide, asDecided, asFast } from '../src/shared/request-routing/channel.ts'
-import { fastNotice, fastPlan, fastTasks, parseFastDecision } from '../plugins/routing/lib/fast-lane.ts'
+import { asBind, asBound, asDecide, asDecided, asForeground, asTaskRoute, asTaskRouted } from '../src/shared/request-routing/channel.ts'
 import { createHostChannel } from '../plugins/routing/lib/host.ts'
 import { grantsOf } from '../plugins/routing/lib/policy.ts'
 import { EventEmitter } from 'node:events'
@@ -115,35 +114,11 @@ test('the routing channel takes only well-formed messages of its version', () =>
   assert.deepEqual(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts }), { type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts })
   assert.equal(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: true, receipts: [{ kind: 'bash', ok: true }] }), null)
   assert.equal(asDecided({ type: 'routing_decided', version: 1, id: 'd', accepted: false, reason: 'x'.repeat(3000) })?.accepted, false)
-  assert.deepEqual(asFast({ type: 'routing_fast', version: 1, sessionId: 's', requestId: 'r-1', outcome: 'deferred', reason: 'model', ms: 1234.6 }),
-    { type: 'routing_fast', version: 1, sessionId: 's', requestId: 'r-1', outcome: 'deferred', reason: 'model', ms: 1235 })
-  assert.equal(asFast({ type: 'routing_fast', version: 1, sessionId: 's', requestId: 'r-1', outcome: 'maybe', reason: null, ms: 1 }), null)
-  assert.equal(asFast({ type: 'routing_fast', version: 1, sessionId: 's', requestId: 'r-1', outcome: 'late', reason: null, ms: -1 }), null)
-})
-
-test('the fast lane hands over only what is plain, to a task it was shown, as a plan the host checks', () => {
-  const tasks = fastTasks(JSON.stringify({ tasks: [{ taskId: 't1', title: '今日简报', status: 'running' }, { title: '没有 id' }] }))
-  assert.deepEqual(tasks, [{ taskId: 't1', title: '今日简报', goal: '', status: 'running' }])
-  assert.deepEqual(parseFastDecision('好的 {"decision":"message","taskId":"t1","text":"补科技新闻"}', tasks), { decision: 'message', taskId: 't1', text: '补科技新闻' })
-  assert.equal(parseFastDecision('{"decision":"stop","taskId":"t9"}', tasks).decision, 'defer', 'a task id must be one listed')
-  assert.equal(parseFastDecision('不是 JSON', tasks).decision, 'defer')
-  const start = parseFastDecision('{"decision":"start","title":"A 股收盘分析","brief":"今天收盘后的行业表现和资金流向"}', tasks)
-  assert.equal(start.decision, 'start')
-  if (start.decision !== 'start') return
-  const plan = fastPlan('另外做一份 A 股分析，写到 a-share.md', start)
-  assert.ok('plan' in parsePlan(plan))
-  assert.match(JSON.stringify(plan.actions), /用户原话：另外做一份 A 股分析，写到 a-share.md/, 'the words go along as said, whatever the quick call wrote')
-  assert.deepEqual([plan.actions[0]!.kind, 'title' in plan.actions[0]! && plan.actions[0].title], ['start', 'A 股收盘分析'], 'its title: the card\'s name')
-  const bare = parseFastDecision('{"decision":"start","brief":""}', tasks)
-  assert.equal(bare.decision, 'start', 'a short or missing brief is no reason to defer: the words go along')
-  if (bare.decision === 'start') assert.deepEqual(fastPlan('另外整理待办写到 todo.md', bare).actions, [{ kind: 'start', title: '另外整理待办写到 todo.md', brief: '用户原话：另外整理待办写到 todo.md' }])
-  assert.ok('plan' in parsePlan(fastPlan('停掉简报', { decision: 'stop', taskId: 't1' })))
-  assert.match(fastNotice('r-1', start, [{ kind: 'start', ok: true, taskId: 't2' }]), /已开始后台任务 t2.*不要再为它提交 commit_route/)
-  const undone = fastNotice('r-1', start, [{ kind: 'start', ok: false, error: '同时最多 5 个后台任务' }])
-  assert.match(undone, /没有办成：同时最多 5 个后台任务/, 'a failed action is told with its reason')
-  assert.match(undone, /不要再为它提交 commit_route/)
-  assert.doesNotMatch(undone, /已经交给后台/)
-  assert.match(fastNotice('r-1', start, null), /没有收到确认.*不要再为它提交 commit_route.*结果待确认/, 'sent without an answer: maybe done, not routed again')
+  assert.deepEqual(asForeground({ type: 'routing_foreground', version: 1, sessionId: null }), { type: 'routing_foreground', version: 1, sessionId: null })
+  assert.deepEqual(asTaskRoute({ type: 'routing_task_route', version: 1, id: 'tr-1', sessionId: 't-1', modality: 'require-image' }),
+    { type: 'routing_task_route', version: 1, id: 'tr-1', sessionId: 't-1', modality: 'require-image' })
+  assert.deepEqual(asTaskRouted({ type: 'routing_task_routed', version: 1, id: 'tr-1', ok: true, provider: 'p', model: 'm' }),
+    { type: 'routing_task_routed', version: 1, id: 'tr-1', ok: true, provider: 'p', model: 'm' })
 })
 
 test('a decision sent and not answered is not taken as refused: the host may have taken it', async () => {
@@ -162,8 +137,7 @@ test('a decision sent and not answered is not taken as refused: the host may hav
   assert.equal((await closing).accepted, 'unanswered', 'the app went away')
 })
 
-
-test('routing model history reads the current surface and invalidates frozen inputs after recovery', async () => {
+test('routing model history reads user messages from the current surface and invalidates after compaction', async () => {
   const { routingModelHistory } = await import('../plugins/routing/lib/model-history.ts')
   const { createUserMessage, createAssistantMessage } = await import('@deepseek-ai/dsh-llm')
   const surface = { nodes: [], replaceGeneration: 0, contentGeneration: 0 }
@@ -173,33 +147,7 @@ test('routing model history reads the current surface and invalidates frozen inp
     snapshotEvents() { throw new Error('Retired UI history must never be read for routing') } }
   const history = routingModelHistory(session)
   assert.deepEqual(history.userTexts, ['Current user request'])
-  assert.deepEqual(history.recent.map(item => item.text), ['Current user request', 'Current safe reply'])
   assert.equal(history.current(), true)
   surface.contentGeneration++
   assert.equal(history.current(), false)
-})
-
-test('routing cancels a lazy request when its captured context is replaced before transport starts', async () => {
-  const { completeFastRouting } = await import('../plugins/routing/lib/model-call.ts')
-  const events = new EventEmitter()
-  const session = {}
-  let current = true, sends = 0
-  const agent = { session, model: { current: () => ({ provider: 'fixture', model: 'fixture' }) } }
-  const ctx = {
-    on(name: string, listener: (value: object) => void) { events.on(name, listener); return () => { events.off(name, listener) } },
-    llm: { async *stream({ signal }: { signal: AbortSignal }) {
-      await Promise.resolve()
-      current = false
-      events.emit('session/event', session)
-      signal.throwIfAborted()
-      sends++
-    } },
-  }
-  await assert.rejects(completeFastRouting(ctx as unknown as Parameters<typeof completeFastRouting>[0],
-    agent as unknown as Parameters<typeof completeFastRouting>[1], 'captured old input', new AbortController().signal, () => current), /context changed/)
-  assert.equal(sends, 0)
-  assert.equal(events.listenerCount('session/event'), 0, 'failed calls remove the context observer')
-  await assert.rejects(completeFastRouting(ctx as unknown as Parameters<typeof completeFastRouting>[0],
-    agent as unknown as Parameters<typeof completeFastRouting>[1], 'already stale input', new AbortController().signal, () => current), /before sending/)
-  assert.equal(sends, 0)
 })

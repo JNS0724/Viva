@@ -3,9 +3,8 @@
  * answers every decision passed to it, accepted with a receipt for each action, or refused with the reason.
  */
 import { randomUUID } from 'node:crypto'
-import { LONG_TOOL_TIMEOUT_MS } from '../../../src/shared/request-budget.ts'
-import { RequestTimeout } from '../../../src/shared/request-budget.ts'
-import { asBind, asDecided, asForeground, asTaskRoute, type Decided, type FastOutcome, type RoutingTaskRoute } from '../../../src/shared/request-routing/channel.ts'
+import { LONG_TOOL_TIMEOUT_MS, RequestTimeout } from '../../../src/shared/request-budget.ts'
+import { asBind, asDecided, asForeground, asTaskRoute, type Decided, type RoutingTaskRoute } from '../../../src/shared/request-routing/channel.ts'
 
 /** Starting a task can take a while (dsh opens its session and connects the user's MCP servers). */
 const DECIDE_WAIT_MS = LONG_TOOL_TIMEOUT_MS
@@ -80,15 +79,10 @@ export function createHostChannel(port: NodeJS.Process, { onBind, onForeground, 
     })
   }
 
-  /** What the fast lane made of an interjection, for the app's record. */
-  function reportFast(sessionId: string, requestId: string, outcome: FastOutcome, reason: string | null, ms: number) {
-    send({ type: 'routing_fast', version: 1, sessionId, requestId, outcome, reason, ms })
-  }
-
   function close() {
     port.off('message', receive)
     for (const done of [...waiting.values()]) done({ accepted: 'unanswered', reason: '与应用的连接已断开' })
   }
 
-  return { decide, reportFast, close }
+  return { decide, close }
 }

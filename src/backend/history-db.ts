@@ -243,6 +243,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     if (!names.has('source_id')) db.exec('ALTER TABLE messages ADD COLUMN source_id TEXT')
   })
   db.exec(COUNT_MESSAGE_IDS)
+  // Prompts still in `'queued'` never began native dispatch before the previous process exited; recover them as retryable not-sent.
+  db.exec("UPDATE prompt_deliveries SET state = 'not-sent' WHERE state = 'queued'")
   db.exec('CREATE INDEX IF NOT EXISTS messages_source ON messages(source_id) WHERE source_id IS NOT NULL')
   db.exec('CREATE INDEX IF NOT EXISTS messages_key ON messages(conversation_id, source_key) WHERE source_key IS NOT NULL')
   const reviewing = reviewQueries(db, now)
@@ -273,14 +275,14 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
       AND (created_at < :createdAt OR (created_at = :createdAt AND rowid < :rowid))
       ORDER BY created_at DESC, rowid DESC LIMIT :limit`),
     timelineMessages: db.prepare(`SELECT id, seq, role, text, receipt, images, source_key, source_id, created_at,
-      (SELECT state FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
+      (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
     messages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
-      (SELECT state FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
+      (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
     messageCount: db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?'),
     tailMessages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
-      (SELECT state FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? ORDER BY seq`),
+      (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? ORDER BY seq`),
     sliceMessages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
-      (SELECT state FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? AND seq < ? ORDER BY seq`),
+      (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? AND seq < ? ORDER BY seq`),
     keysBefore: db.prepare('SELECT source_key FROM messages WHERE conversation_id = ? AND seq < ? AND source_key IS NOT NULL'),
     messageBySource: db.prepare('SELECT seq, role, text, receipt, images, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_id = ? ORDER BY seq DESC LIMIT 1'),
     messageByKey: db.prepare('SELECT seq, role, text, receipt, images, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_key = ? ORDER BY seq DESC LIMIT 1'),
@@ -288,11 +290,13 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     updateReceipt: db.prepare('UPDATE messages SET receipt = ? WHERE conversation_id = ? AND seq = ?'),
     updateMessageSession: db.prepare('UPDATE messages SET session_id = ? WHERE conversation_id = ? AND source_id = ?'),
     updateTitle: db.prepare('UPDATE conversations SET title = ? WHERE id = ? AND title_custom = 0'),
+    promptQueue: db.prepare(`INSERT INTO prompt_deliveries VALUES (?,'queued')
+      ON CONFLICT(source) DO UPDATE SET state='queued' WHERE state='not-sent'`),
     promptReserve: db.prepare(`INSERT INTO prompt_deliveries VALUES (?,'pending')
-      ON CONFLICT(source) DO UPDATE SET state='pending' WHERE state='not-sent'`),
+      ON CONFLICT(source) DO UPDATE SET state='pending' WHERE state IN ('not-sent','queued')`),
     promptSettle: db.prepare(`UPDATE prompt_deliveries SET state=? WHERE source=? AND state!='sent'`),
     promptUndeliveredOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state!='sent'"),
-    promptPendingOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state='pending'"),
+    promptPendingOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state IN ('queued','pending')"),
     promptNotSentOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state='not-sent'"),
     promptState: db.prepare('SELECT state FROM prompt_deliveries WHERE source=?'),
     promptText: db.prepare("SELECT text FROM messages WHERE source_id=? AND role='user' LIMIT 1"),
@@ -676,10 +680,10 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
           continue
         }
         if (op.kind === 'remove_last_assistant') {
-          const last = sql.lastMessage.get(id)
-          if (last && last.role === 'assistant' && (!op.key || last.source_key === op.key)) {
+          const target = op.key ? sql.messageByKey.get(id, op.key) : sql.lastMessage.get(id)
+          if (target && target.role === 'assistant' && (!op.key || target.source_key === op.key)) {
             ensureRow()
-            deleteAt(last.seq)
+            deleteAt(target.seq)
           }
         }
       }
@@ -914,6 +918,9 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     .all(Math.min(Math.max(1, Math.trunc(limit) || 1), QUESTION_TIMES_LIMIT))
     .map((row) => Number(row.created_at))
 
+  function queuePromptDelivery(sources: readonly string[]) {
+    return transaction(() => sources.reduce((count, source) => count + Number(sql.promptQueue.run(source).changes), 0))
+  }
   function reservePromptDelivery(sources: readonly string[]) {
     return transaction(() => sources.reduce((count, source) => count + Number(sql.promptReserve.run(source).changes), 0))
   }
@@ -923,8 +930,10 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
   const promptDeliverable = (source?: string | null) => !source || !sql.promptUndeliveredOne.get(source)
   const promptPending = (sources: readonly string[]) => sources.some(source => Boolean(sql.promptPendingOne.get(source)))
   const promptUndelivered = (sources: readonly string[]) => sources.filter(source => Boolean(sql.promptNotSentOne.get(source)))
-  const promptDelivery = (source: string): 'pending' | 'not-sent' | 'sent' | undefined =>
-    (sql.promptState.get(source) as { state: 'pending' | 'not-sent' | 'sent' } | undefined)?.state
+  const promptDelivery = (source: string): 'pending' | 'not-sent' | 'sent' | undefined => {
+    const state = (sql.promptState.get(source) as { state: 'queued' | 'pending' | 'not-sent' | 'sent' } | undefined)?.state
+    return state === 'queued' ? 'pending' : state
+  }
   function matchesPromptText(sources: readonly string[], text: string) {
     if (!sources.length || new Set(sources).size !== sources.length) return false
     const originals = sources.map(source => sql.promptText.get(source)?.text)
@@ -932,7 +941,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
   }
 
   return {
-    reservePromptDelivery, settlePromptDelivery, promptDeliverable, promptPending, promptUndelivered, promptDelivery, matchesPromptText,
+    queuePromptDelivery, reservePromptDelivery, settlePromptDelivery, promptDeliverable, promptPending, promptUndelivered, promptDelivery, matchesPromptText,
     addRecord, hasRecord, moveRecords, recordsOf, recordTimesOf, messageCount, hasConversation, conversationMeta, archiveLegacyFeed, bySession, detachNativeSession, rebindMessageSession,
     hasAnyConversation: (id: unknown) => {
       const cid = assertId(id)

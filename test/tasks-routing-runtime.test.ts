@@ -1,12 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { openAppDb } from '../src/backend/app-db.ts'
-import { openHistoryDb } from '../src/backend/history-db.ts'
-import type { HostMemoryApi, HostMemoryCaller } from '../src/memory/contracts/host.ts'
 import { createEventCore } from '../src/backend/event-core.ts'
 import { createRequestStore } from '../src/backend/request-store.ts'
 import { createRequestRuntime, type RequestTasks } from '../src/backend/request-runtime.ts'
@@ -45,16 +42,47 @@ test('a request is decided once, by its own session, through the protocol; task 
   assert.match(String((await requests.decide({ requestId: id, sessionId: 's1', plan: reply }) as { reason: string }).reason), /已经提交过/)
 })
 
-test('a turn\'s end fails what it left undecided, for the reason it ended; a decided request stays decided', async () => {
-  const requests = testRequests()
-  const decided = requests.receive({ ...where, kind: 'prompt' })
-  await requests.decide({ requestId: decided, sessionId: 's1', plan: reply })
-  const left = requests.receive({ ...where, kind: 'interjection' })
-  const elsewhere = requests.receive({ ...where, sessionId: 's2', kind: 'prompt' })
-  assert.deepEqual(requests.endTurn({ sessionId: 's1', reason: 'unrouted' }), [left])
-  assert.deepEqual([requests.store.get(decided)?.status, requests.store.get(left)?.status, requests.store.get(left)?.failure], ['decided', 'failed', 'unrouted'])
-  assert.equal(requests.store.get(elsewhere)?.status, 'received', 'another session\'s turn is its own')
-  assert.equal((await requests.decide({ requestId: left, sessionId: 's1', plan: reply })).accepted, false, 'nothing is decided after its turn')
+test('endTurn settles only the ending turn\'s undecided requests while preserving requests already registered for a newer turn, and refuses report-turn routing', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'requests-turn-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const app = openAppDb({ file: path.join(dir, 'app.db') })
+  t.after(() => app.close())
+  const core = createEventCore({ app, publish: () => {} })
+  const store = createRequestStore({ db: app.db })
+  let currentTurn: { id: string, by: '' | 'user' | 'task', stopping?: boolean } | null = { id: 'turn-1', by: 'user' }
+  const delegatedTurns: string[] = []
+  const requests = createRequestRuntime({
+    store,
+    apply: core.apply,
+    tasks: tasksDoing([]),
+    activeTurn: (sid) => (sid === 's1' ? currentTurn : null),
+    onDelegated: ({ turnId }) => { if (turnId) delegatedTurns.push(turnId) },
+  })
+
+  const decided = requests.receive({ ...where, turnId: 'turn-1', kind: 'prompt' })
+  await requests.decide({ requestId: decided, sessionId: 's1', plan: { goals: [{ goal: '简报', disposition: 'delegate' }], actions: [{ kind: 'start', brief: '做简报' }] } })
+  assert.deepEqual(delegatedTurns, ['turn-1'])
+
+  const leftInTurn1 = requests.receive({ ...where, turnId: 'turn-1', kind: 'interjection' })
+  const queuedForTurn2 = requests.receive({ ...where, turnId: 'turn-2', kind: 'prompt' })
+  const elsewhere = requests.receive({ ...where, sessionId: 's2', turnId: 'turn-x', kind: 'prompt' })
+
+  assert.deepEqual(requests.endTurn({ sessionId: 's1', turnId: 'turn-1', reason: 'unrouted' }), [leftInTurn1])
+  assert.deepEqual([store.get(decided)?.status, store.get(leftInTurn1)?.status, store.get(leftInTurn1)?.failure], ['decided', 'failed', 'unrouted'])
+  assert.equal(store.get(queuedForTurn2)?.status, 'received', 'a request registered for turn-2 is untouched by turn-1 ending')
+  assert.equal(store.get(elsewhere)?.status, 'received', 'another session\'s turn is its own')
+
+  // During a report turn (`by: 'task'`), commit_route is refused at the host boundary as well:
+  currentTurn = { id: 'turn-report', by: 'task' }
+  const refusedReport = await requests.decide({ requestId: queuedForTurn2, sessionId: 's1', plan: reply })
+  assert.equal(refusedReport.accepted, false)
+  assert.match(refusedReport.accepted ? '' : refusedReport.reason, /汇报轮/)
+
+  // Once turn-2 starts as a user turn, queuedForTurn2 can be decided cleanly; a stale turn-3 request cannot:
+  const futureTurn3 = requests.receive({ ...where, turnId: 'turn-3', kind: 'prompt' })
+  currentTurn = { id: 'turn-2', by: 'user' }
+  assert.equal((await requests.decide({ requestId: futureTurn3, sessionId: 's1', plan: reply })).accepted, false)
+  assert.equal((await requests.decide({ requestId: queuedForTurn2, sessionId: 's1', plan: reply })).accepted, true)
   assert.equal(requests.fail({ requestId: elsewhere, sessionId: 's1', reason: 'undelivered' }), false)
   assert.equal(requests.fail({ requestId: elsewhere, sessionId: 's2', reason: 'undelivered' }), true)
 })
@@ -63,13 +91,13 @@ test('a turn that ends while its decision is carried out stops what was not sent
   const log: string[] = []
   let release!: () => void
   const requests = testRequests({ tasks: { ...tasksDoing(log), start: ({ brief }) => new Promise(resolve => { log.push(`start:${brief}`); release = () => resolve({ taskId: 't-new' }) }) } })
-  const id = requests.receive({ ...where, kind: 'prompt' })
+  const id = requests.receive({ ...where, turnId: 'turn-1', kind: 'prompt' })
   const plan = { goals: [{ goal: '简报', disposition: 'delegate' }, { goal: '补充', disposition: 'update_task' }],
     actions: [{ kind: 'start', brief: '做今日简报' }, { kind: 'message', taskId: 't1', text: '加科技新闻' }] }
   const decided = requests.decide({ requestId: id, sessionId: 's1', plan })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(requests.endTurn({ sessionId: 's2', reason: 'cancelled' }), [], 'another session\'s turn stops nothing here')
-  requests.endTurn({ sessionId: 's1', reason: 'cancelled' })
+  requests.endTurn({ sessionId: 's1', turnId: 'turn-1', reason: 'cancelled' })
   release()
   const result = await decided
   assert.ok(result.accepted)
@@ -77,7 +105,7 @@ test('a turn that ends while its decision is carried out stops what was not sent
   assert.deepEqual(log, ['start:做今日简报'], 'the message is never sent')
   assert.match(String((result.receipts[1] as { error: string }).error), /本轮已结束/)
   assert.deepEqual(requests.store.actions(id).map(action => action.status), ['done', 'failed'])
-  const next = requests.receive({ ...where, kind: 'prompt' })
+  const next = requests.receive({ ...where, turnId: 'turn-2', kind: 'prompt' })
   const again = requests.decide({ requestId: next, sessionId: 's1', plan })
   await new Promise(resolve => setImmediate(resolve))
   release()
@@ -104,9 +132,6 @@ test('in the app database each change has its event, ids and kinds only; a relau
   const events = first.core.since(0)
   assert.deepEqual(events.map(event => event.kind), ['request.received', 'request.received', 'request.decided'])
   assert.doesNotMatch(JSON.stringify(events), /机密/)
-  assert.equal(first.requests.noteFast({ requestId: left, sessionId: 's1', outcome: 'deferred', reason: 'model', ms: 1400 }), true)
-  assert.equal(first.requests.noteFast({ requestId: left, sessionId: 'other', outcome: 'handed', reason: null, ms: 1 }), false, 'another session\'s request: nothing kept')
-  assert.deepEqual(first.core.since(events.at(-1)!.seq).map(event => [event.kind, event.data]), [['request.fast', { requestId: left, outcome: 'deferred', reason: 'model', ms: 1400 }]])
   first.app.close()
   release()
 

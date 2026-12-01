@@ -112,7 +112,8 @@ test('task-result turns preserve intentional silence but flag unfinished work af
   state = reduce(state, { type: 'user_steer', text: 'Check the tests too.' })
   state = reduce(state, { type: 'turn_end', stopReason: 'end_turn', finalReply: false, at: 120 })
   assert.equal(islandView(state).label, '未完成')
-  assert.match(state.messages.at(-1)!.text, /没有生成最终回复/)
+  assert.match(state.messages.at(-2)!.text, /没有生成最终回复/)
+  assert.equal(state.messages.at(-1)!.text, 'Check the tests too.')
 })
 
 test('the island keeps elapsed time during Stop and opens recovery without offering another prompt', () => {

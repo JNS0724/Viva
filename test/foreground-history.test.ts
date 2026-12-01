@@ -1341,3 +1341,51 @@ test('report-records defers recording when foreground plain flush fails transien
     'report record keeps its original anchor (after A, before B) even when B commits before report retry',
   )
 })
+
+test('deferred userPrompt during ReportTurn preserves ReportTurn receipt/silent cleanup and turnDelegated uses explicit turnId', t => {
+  const { history } = openMemoryHistory(t)
+  let current: Conversation = history.create({ sessionId: 's-rep-defer', mode: 'live', model: 'V4', cwd: '/w' })
+  const context = { conversationId: current.id, sessionId: 's-rep-defer' }
+  const delegatedSet = new Set(['turn-delegated'])
+  const writer = createForegroundHistory({
+    commit: history.commit,
+    current: () => current,
+    setCurrent: next => { current = next },
+    agentInfo: () => ({ mode: 'live', model: 'V4' }),
+    sourceSession: () => current.sessionId,
+    turnDelegated: (turnId) => Boolean(turnId && delegatedSet.has(turnId)),
+    onError: err => { throw err },
+  })
+  t.after(() => writer.close())
+
+  // 1) ReportTurn streams summary, user queues a deferred prompt before ReportTurn ends:
+  writer.receive({ type: 'turn_started', by: 'task', turnId: 'turn-rep-1', context })
+  writer.receive({ type: 'update', context, update: { sessionUpdate: 'viva_stream', key: 'rep-sum-1', kind: 'settle', blocks: [{ type: 'text', text: '后台任务已完成。' }] } })
+  writer.userPrompt({ text: '紧接着的新问题', sourceId: '550e8400-e29b-41d4-a716-446655440099', strict: true, deferred: true })
+  writer.receive({ type: 'turn_end', stopReason: 'end_turn', finalReply: true, context })
+
+  const afterReport = history.get(current.id)!.messages
+  assert.deepEqual(afterReport.map(m => [m.role, m.text, Boolean(m.receipt)]), [
+    ['assistant', '后台任务已完成。', true],
+    ['user', '紧接着的新问题', false],
+  ])
+
+  // 2) Silent ReportTurn with a deferred userPrompt removes only `[silent]` by stream key:
+  writer.receive({ type: 'turn_started', by: 'task', turnId: 'turn-rep-2', context })
+  writer.receive({ type: 'update', context, update: { sessionUpdate: 'viva_stream', key: 'rep-silent-2', kind: 'settle', blocks: [{ type: 'text', text: '[silent]' }] } })
+  writer.userPrompt({ text: '第二条排队问题', sourceId: '550e8400-e29b-41d4-a716-446655440098', strict: true, deferred: true })
+  writer.receive({ type: 'turn_end', stopReason: 'end_turn', finalReply: true, context })
+
+  const afterSilent = history.get(current.id)!.messages
+  assert.deepEqual(afterSilent.map(m => [m.role, m.text]), [
+    ['assistant', '后台任务已完成。'],
+    ['user', '紧接着的新问题'],
+    ['user', '第二条排队问题'],
+  ])
+
+  // 3) Delegated HumanTurn with `finalReply: false` uses explicit `turnId` receipt instead of `no_response`:
+  writer.receive({ type: 'turn_started', by: 'user', turnId: 'turn-delegated', context })
+  writer.receive({ type: 'turn_end', stopReason: 'end_turn', finalReply: false, context })
+  const lastMsg = history.get(current.id)!.messages.at(-1)!
+  assert.equal(lastMsg.receipt?.stopReason, 'end_turn')
+})

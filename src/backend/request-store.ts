@@ -12,6 +12,7 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS routing_requests (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
+    turn_id TEXT,
     conversation_id TEXT,
     cwd TEXT,
     kind TEXT NOT NULL,
@@ -57,6 +58,7 @@ export type ActionStatus = 'pending' | 'done' | 'failed' | 'uncertain'
 export interface StoredRequest {
   id: string
   sessionId: string
+  turnId: string | null
   conversationId: string | null
   cwd: string | null
   kind: RequestKind
@@ -66,7 +68,18 @@ export interface StoredRequest {
   receivedAt: number
 }
 
-type Row = { id: string, session_id: string, conversation_id: string | null, cwd: string | null, kind: string, status: string, failure: string | null, images: string | null, received_at: number }
+type Row = {
+  id: string
+  session_id: string
+  turn_id: string | null
+  conversation_id: string | null
+  cwd: string | null
+  kind: string
+  status: string
+  failure: string | null
+  images: string | null
+  received_at: number
+}
 function parseImages(raw: string | null | undefined): readonly ImageRef[] {
   if (!raw) return Object.freeze([])
   try {
@@ -76,7 +89,7 @@ function parseImages(raw: string | null | undefined): readonly ImageRef[] {
   }
 }
 const fromRow = (row: Row): StoredRequest => ({
-  id: row.id, sessionId: row.session_id, conversationId: row.conversation_id, cwd: row.cwd,
+  id: row.id, sessionId: row.session_id, turnId: row.turn_id ?? null, conversationId: row.conversation_id, cwd: row.cwd,
   kind: row.kind as RequestKind, status: row.status as RequestStatus, failure: row.failure,
   images: parseImages(row.images), receivedAt: Number(row.received_at),
 })
@@ -88,11 +101,10 @@ export function createRequestStore({ db }: { db: DatabaseSync }) {
   db.exec(SCHEMA)
   const columns = db.prepare('PRAGMA table_info(routing_requests)').all() as Array<{ name: string }>
   if (!columns.some(column => column.name === 'images')) db.exec('ALTER TABLE routing_requests ADD COLUMN images TEXT')
-  const insert = db.prepare(`INSERT INTO routing_requests (id, session_id, conversation_id, cwd, kind, status, images, received_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?)`)
+  if (!columns.some(column => column.name === 'turn_id')) db.exec('ALTER TABLE routing_requests ADD COLUMN turn_id TEXT')
+  const insert = db.prepare(`INSERT INTO routing_requests (id, session_id, turn_id, conversation_id, cwd, kind, status, images, received_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`)
   const putSource = db.prepare('INSERT INTO routing_request_sources VALUES (?, ?)')
-  const readSource = db.prepare(`SELECT source FROM routing_request_sources s JOIN routing_requests r ON r.id=s.request_id
-    WHERE r.id=? AND r.session_id=? AND r.status='received'`)
   const byId = db.prepare('SELECT * FROM routing_requests WHERE id = ?')
   const setStatus = db.prepare('UPDATE routing_requests SET status = ?, failure = ?, updated_at = ? WHERE id = ? AND status = ?')
   const putDecision = db.prepare('INSERT INTO routing_decisions (request_id, plan, decided_at) VALUES (?, ?, ?)')
@@ -100,14 +112,15 @@ export function createRequestStore({ db }: { db: DatabaseSync }) {
   const settleAction = db.prepare("UPDATE routing_actions SET status = ?, task_id = ?, error = ?, updated_at = ? WHERE request_id = ? AND idx = ? AND status = 'pending'")
   const actionsOf = db.prepare('SELECT idx, kind, status, task_id, error FROM routing_actions WHERE request_id = ? ORDER BY idx')
   const undecided = db.prepare("SELECT id FROM routing_requests WHERE status = 'received' ORDER BY received_at")
-  const undecidedOf = db.prepare("SELECT id FROM routing_requests WHERE status = 'received' AND session_id = ? ORDER BY received_at")
+  const undecidedOfSession = db.prepare("SELECT id FROM routing_requests WHERE status = 'received' AND session_id = ? ORDER BY received_at")
+  const undecidedOfTurn = db.prepare("SELECT id FROM routing_requests WHERE status = 'received' AND session_id = ? AND (turn_id = ? OR turn_id IS NULL) ORDER BY received_at")
   const unsettled = db.prepare("SELECT COUNT(*) AS n FROM routing_actions WHERE status = 'pending'")
   const markUncertain = db.prepare("UPDATE routing_actions SET status = 'uncertain', updated_at = ? WHERE status = 'pending'")
 
   return {
-    add(request: { id: string, sessionId: string, conversationId: string | null, cwd: string | null, kind: RequestKind, sourceId?: string, images?: readonly ImageRef[], at: number }) {
+    add(request: { id: string, sessionId: string, turnId?: string | null, conversationId: string | null, cwd: string | null, kind: RequestKind, sourceId?: string, images?: readonly ImageRef[], at: number }) {
       const checked = request.images?.length ? checkImages(request.images) : null
-      insert.run(request.id, request.sessionId, request.conversationId, request.cwd, request.kind, checked?.length ? JSON.stringify(checked) : null, request.at, request.at)
+      insert.run(request.id, request.sessionId, request.turnId ?? null, request.conversationId, request.cwd, request.kind, checked?.length ? JSON.stringify(checked) : null, request.at, request.at)
       if (request.sourceId) putSource.run(request.id, request.sourceId)
     },
     get(id: string): StoredRequest | null {
@@ -133,8 +146,13 @@ export function createRequestStore({ db }: { db: DatabaseSync }) {
     fail(id: string, failure: string, at: number): boolean {
       return Number(setStatus.run('failed', failure, at, id, 'received').changes) === 1
     },
-    /** Requests still waiting for a decision: of one session, or all of them. */
-    undecided: (sessionId?: string): string[] => ((sessionId === undefined ? undecided.all() : undecidedOf.all(sessionId)) as Array<{ id: string }>).map((row) => row.id),
+    /** Requests still waiting for a decision: of one turn, one session, or all of them. */
+    undecided: (sessionId?: string, turnId?: string | null): string[] => {
+      const rows = sessionId === undefined
+        ? undecided.all()
+        : turnId ? undecidedOfTurn.all(sessionId, turnId) : undecidedOfSession.all(sessionId)
+      return (rows as Array<{ id: string }>).map(row => row.id)
+    },
     /** How many task actions wait for their receipt. */
     unsettled: (): number => Number((unsettled.get() as { n: number }).n),
     /** Every action still pending (the app stopped before its receipt): uncertain from now on. */

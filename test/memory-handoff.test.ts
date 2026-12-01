@@ -204,43 +204,48 @@ function messageTexts(request: Request) {
     : (message.content ?? []).flatMap(part => part.text ? [part.text] : []))
 }
 
-test('a human prompt racing report busy delivery and its later steer both enter the same native turn once', { timeout: 45_000 }, async t => {
+test('a human prompt and later steer arriving during a report turn wait for the report turn to end and then run in order as isolated human turns', { timeout: 45_000 }, async t => {
   const question = '报告刚启动时到达的新用户请求', later = '紧随新请求到达的补充'
   const operation = randomUUID(), laterOperation = randomUUID()
   let release = () => {}, reportWaiting = false
   const gate = new Promise<void>(resolve => { release = resolve })
   let app: Awaited<ReturnType<typeof setup>> | undefined
   let incoming: Promise<IpcResults['agent:prompt']> | undefined, retry: typeof incoming
+  let laterSteer: Promise<IpcResults['agent:steer']> | undefined
   let offset = 0
+  const humanOrder: string[] = []
   app = await setup(t, request => {
-    if (reportWaiting || !questionOf(request.messages).startsWith('【后台任务结束】')) return null
-    reportWaiting = true
-    return { text: '后台结果已整理好', waitFor: gate }
+    const words = questionOf(request.messages)
+    if (!reportWaiting && words.startsWith('【后台任务结束】')) {
+      reportWaiting = true
+      return { text: '后台结果已整理好', waitFor: gate }
+    }
+    if ((words === question || words === later) && !JSON.stringify(request.messages.at(-1)).includes('tool_result')) {
+      humanOrder.push(words)
+    }
+    return null
   }, { onEvent(event) {
     if (!app || incoming || event.type !== 'turn_started' || event.by !== 'task') return
     offset = app.events.length
     incoming = app.call('agent:prompt', question, [], operation)
     retry = app.call('agent:prompt', question, [], operation)
+    laterSteer = app.call('agent:steer', later, laterOperation)
   } })
   app.defer(release)
   await app.ask('后台做：生成一份独立的报告')
-  assert.ok(await eventually(() => reportWaiting && incoming !== undefined))
-  assert.notEqual((await incoming)?.accepted, false)
-  assert.notEqual((await retry)?.accepted, false)
-  assert.deepEqual(await app.call('agent:steer', later, laterOperation), { ok: true, delivery: 'sent' })
-  await app.call('agent:prompt', question, [], operation)
+  assert.ok(await eventually(() => reportWaiting && incoming !== undefined && laterSteer !== undefined))
   await assert.rejects(async () => app!.call('agent:prompt', '同一操作不能改成其他原文', [], operation))
+  assert.deepEqual(humanOrder, [], 'neither human message enters the active ReportTurn before it finishes')
   assert.ok(!app.events.slice(offset).some(event => event.type === 'turn_end'))
   release()
-  assert.ok(await eventually(() => app!.events.slice(offset).some(event => event.type === 'turn_end')))
+  assert.notEqual((await incoming)?.accepted, false)
+  assert.notEqual((await retry)?.accepted, false)
+  assert.deepEqual(await laterSteer, { ok: true, delivery: 'sent' })
+  await app.call('agent:prompt', question, [], operation)
   const after = app.events.slice(offset)
-  assert.deepEqual(after.filter(event => event.type === 'turn_end').map(event => event.stopReason), ['end_turn'])
+  assert.deepEqual(after.filter(event => event.type === 'turn_end').map(event => event.stopReason), ['end_turn', 'end_turn', 'end_turn'])
   assert.equal(new Set(after.filter(event => event.type === 'report_delivered').map(event => event.reportId)).size, 1)
-  const messages = app.model.requests.map(raw => messageTexts(raw as Request)).findLast(texts =>
-    texts.some(text => text.includes('【插话】') && requestsIn(text).some(entry => entry.words.startsWith(later))))
-  assert.ok(messages)
-  const interjections = messages.flatMap(text => text.includes('【插话】') ? requestsIn(text).map(entry => entry.words) : [])
-  assert.deepEqual(interjections.flatMap(words => [question, later].filter(start => words.startsWith(start))), [question, later])
+  assert.deepEqual(humanOrder, [question, later], 'queued human prompts run in FIFO order after the report turn')
   const history = new DatabaseSync(join(app.directory, 'app.db'), { readOnly: true })
   const db = new DatabaseSync(join(app.directory, 'memory', 'memory.db'), { readOnly: true })
   try {
@@ -248,8 +253,9 @@ test('a human prompt racing report busy delivery and its later steer both enter 
     const promptSeq = history.prepare('SELECT seq FROM messages WHERE source_id=?').get(operation)?.seq
     assert.equal(typeof promptSeq, 'number')
     assert.equal(history.prepare('SELECT after_seq FROM report_records').get()?.after_seq, promptSeq)
+    assert.ok(await eventually(() => [operation, laterOperation].every(id =>
+      db.prepare('SELECT count(*) n FROM memory_sources WHERE id=?').get(id)?.n === 1)))
     for (const id of [operation, laterOperation]) {
-      assert.equal(db.prepare('SELECT count(*) n FROM memory_sources WHERE id=?').get(id)?.n, 1)
       assert.equal(history.prepare('SELECT count(*) n FROM routing_request_sources WHERE source=?').get(id)?.n, 1)
     }
   } finally { history.close(); db.close() }
@@ -289,33 +295,9 @@ test('a picture submitted while a report is opening stays below the report and s
   } finally { history.close() }
 })
 
-test('a report arriving during a human turn enters that native turn as a task result', { timeout: 45_000 }, async t => {
+test('a report arriving during a human turn waits for the human turn to end and then opens an isolated report turn', { timeout: 45_000 }, async t => {
   const brief = '生成稍后到达的独立报告', question = '先处理这个独立问题'
-  let finishTask = () => {}, finishHuman = () => {}, taskWaiting = false, humanWaiting = false
-  let promptOnWire = false, reportSawIdle = false, reportSteered = false, admitPrompt = () => {}
-  const emit = ChildProcess.prototype.emit
-  t.mock.method(ChildProcess.prototype, 'emit', function(this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'spawn' && this.stdin) {
-      const pipe = this.stdin, write = pipe.write
-      t.mock.method(pipe, 'write', function(chunk: unknown, ...rest: unknown[]) {
-        const wire = chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : String(chunk)
-        if (!promptOnWire && wire.includes('session/prompt') && wire.includes(question)) {
-          promptOnWire = true
-          admitPrompt = () => { Reflect.apply(write, pipe, [chunk, ...rest]) }
-          return true
-        }
-        return Reflect.apply(write, pipe, [chunk, ...rest])
-      })
-    }
-    if (event === 'message') {
-      const reply = args[0] as { type?: string, status?: string } | undefined
-      if (reply?.type === 'report_result' && promptOnWire) {
-        if (reply.status === 'idle') reportSawIdle = true
-        if (reply.status === 'steered') reportSteered = true
-      }
-    }
-    return Reflect.apply(emit, this, [event, ...args])
-  })
+  let finishTask = () => {}, finishHuman = () => {}, taskWaiting = false, humanWaiting = false, reportDelivered = false
   const taskGate = new Promise<void>(resolve => { finishTask = resolve })
   const humanGate = new Promise<void>(resolve => { finishHuman = resolve })
   const app = await setup(t, request => {
@@ -331,65 +313,110 @@ test('a report arriving during a human turn enters that native turn as a task re
       return { tool: { name: 'commit_route', input: { requestId: id, goals: [{ goal: question, disposition: 'answer' }],
         actions: [{ kind: 'reply', scope: question }] } }, waitFor: humanGate }
     }
+    if (words.startsWith('【后台任务结束】')) {
+      reportDelivered = true
+      return { text: '后台任务已完成：核对了三条记录。' }
+    }
     return null
   })
-  app.defer(() => { if (promptOnWire && !humanWaiting) admitPrompt(); finishTask(); finishHuman() })
+  app.defer(() => { finishTask(); finishHuman() })
   await app.ask(`后台做：${brief}`)
   assert.ok(await eventually(() => taskWaiting))
   const offset = app.events.length
   const answer = app.call<Promise<IpcResults['agent:prompt']>>('agent:prompt', question, [], randomUUID())
-  assert.ok(await eventually(() => promptOnWire), 'the host submitted the prompt before native admission')
+  assert.ok(await eventually(() => humanWaiting))
   finishTask()
-  assert.ok(await eventually(() => reportSawIdle), 'the report found no running native turn yet')
-  admitPrompt()
-  assert.ok(await eventually(() => humanWaiting && reportSteered), 'the actual native start wakes the report before the reply')
-  finishHuman(); await answer
+  await new Promise(resolve => setTimeout(resolve, 450))
+  assert.equal(reportDelivered, false, 'report never steers into the running HumanTurn')
+  assert.equal(app.events.slice(offset).some(event => event.type === 'report_delivered'), false)
+  finishHuman()
+  await answer
+  assert.ok(await eventually(() => reportDelivered && app.events.slice(offset).filter(event => event.type === 'turn_end').length >= 2))
   const after = app.events.slice(offset)
   const records = after.filter(event => event.type === 'report_delivered')
   assert.equal(new Set(records.map(event => event.reportId)).size, 1)
-  assert.ok(String(records[0]?.text).includes('它在你这一轮工作时到达'))
+  assert.ok(!String(records[0]?.text).includes('它在你这一轮工作时到达'))
   assert.ok(String(records[0]?.text).includes('已核对三条记录'))
-  assert.ok(!after.some(event => event.type === 'turn_started' && event.by === 'task'))
+  assert.ok(after.some(event => event.type === 'turn_started' && event.by === 'task'))
 })
 
-test('a missing native report agent keeps its user interjection retryable after restart', { timeout: 45_000 }, async t => {
-  const question = '等待原生会话恢复的用户插话', source = randomUUID()
-  const emit = ChildProcess.prototype.emit
-  let refused = false, waiting = false, release = () => {}
+test('a human message dequeued after a report turn stays queued across routing bind and recovers as retryable not-sent on crash before prompt', { timeout: 45_000 }, async t => {
+  const question = '等待报告轮结束且绑定挂起期间崩溃的用户原文', source = randomUUID()
+  let waiting = false, release = () => {}
+  let holdBind = false, bindSuspended = false
   const gate = new Promise<void>(resolve => { release = resolve })
+  const emit = ChildProcess.prototype.emit
   t.mock.method(ChildProcess.prototype, 'emit', function(this: ChildProcess, event: string | symbol, ...args: unknown[]) {
     if (event === 'spawn' && this.send) {
       const send = this.send
-      t.mock.method(this, 'send', (message: unknown, ...rest: unknown[]) => {
-        const request = message as { type?: string, id?: string, text?: string }
-        if (request.type === 'steer' && request.text?.includes(question) && !refused) {
-          refused = true
-          this.emit('message', { type: 'steer_result', id: request.id, ok: false, reason: 'missing' })
+      t.mock.method(this, 'send', function(this: ChildProcess, message: unknown, ...rest: unknown[]) {
+        const frame = message as { type?: string }
+        if (holdBind && frame?.type === 'routing_bind') {
+          bindSuspended = true
           return true
         }
-        return Reflect.apply(send, this, [message, ...rest])
+        return Reflect.apply(send, this, [message, ...rest]) as boolean
       })
     }
-    return Reflect.apply(emit, this, [event, ...args])
+    return Reflect.apply(emit, this, [event, ...args]) as boolean
   })
   const app = await setup(t, request => {
-    if (waiting || !questionOf(request.messages).startsWith('【后台任务结束】')) return null
-    waiting = true
-    return { text: '已完成', waitFor: gate }
+    if (!waiting && questionOf(request.messages).startsWith('【后台任务结束】')) {
+      waiting = true
+      return { text: '已完成', waitFor: gate }
+    }
+    return null
   })
   app.defer(release)
   await app.ask('后台做：汇报一个已完成的结果')
   assert.ok(await eventually(() => waiting))
-  const result = await app.call<Promise<IpcResults['agent:steer']>>('agent:steer', question, source)
-  assert.equal(result.ok, false)
-  assert.equal(result.delivery, 'not-sent')
+  const queued = app.call<Promise<IpcResults['agent:steer']>>('agent:steer', question, source)
+  await new Promise(resolve => setTimeout(resolve, 80))
+
+  // Finish the ReportTurn while holding `routing_bind` for the dequeued HumanTurn:
+  holdBind = true
   release()
-  assert.ok(await eventually(() => app.events.at(-1)?.type === 'turn_end' || app.events.findLast(event =>
-    event.type === 'turn_started' || event.type === 'turn_end')?.type === 'turn_end'))
-  await app.stopBackend(); await app.startBackend()
+  assert.ok(await eventually(() => bindSuspended), 'HumanTurn dequeued and entered routing_bind')
+  assert.equal(app.model.requests.some(raw => JSON.stringify(raw).includes(question)), false, 'ACP prompt has not been sent')
+
+  // Verify live SQLite still holds `'queued'` (not `'pending'`) and capture an exact pre-shutdown crash snapshot:
+  const snapshotDir = join(app.directory, 'crash-snapshot')
+  mkdirSync(snapshotDir)
+  const liveDb = new DatabaseSync(join(app.directory, 'app.db'), { readOnly: true })
+  try {
+    assert.equal(liveDb.prepare('SELECT state FROM prompt_deliveries WHERE source=?').get(source)?.state, 'queued')
+    assert.equal(liveDb.prepare('SELECT count(*) n FROM routing_request_sources WHERE source=?').get(source)?.n, 0)
+  } finally { liveDb.close() }
+  for (const suffix of ['', '-wal', '-shm']) {
+    const src = join(app.directory, `app.db${suffix}`)
+    if (fs.existsSync(src)) fs.copyFileSync(src, join(snapshotDir, `app.db${suffix}`))
+  }
+
+  holdBind = false
+  await app.stopBackend()
+  const stoppedResult = await queued
+  assert.equal(stoppedResult.ok, false)
+
+  // Restore exact mid-bind crash disk state (before graceful stopBackend retirement) and cold-boot:
+  for (const suffix of ['', '-wal', '-shm']) {
+    const dst = join(app.directory, `app.db${suffix}`)
+    const snap = join(snapshotDir, `app.db${suffix}`)
+    if (fs.existsSync(snap)) fs.copyFileSync(snap, dst)
+    else rmSync(dst, { force: true })
+  }
+  await app.startBackend()
+  const restored = await app.call<Promise<{ id: string, messages: Array<{ sourceId?: string, delivery?: 'pending' | 'not-sent' }> } | null>>('history:load')
+  assert.equal(restored?.messages.find(row => row.sourceId === source)?.delivery, 'not-sent')
+  const beforeRetry = app.model.requests.length
   const receipt = await app.call<Promise<IpcResults['agent:prompt']>>('agent:prompt', question, [], source)
   assert.notEqual(receipt?.accepted, false)
-  assert.ok(app.model.requests.some(raw => questionOf((raw as Request).messages) === question))
+  assert.ok(app.model.requests.slice(beforeRetry).some(raw =>
+    messageTexts(raw as Request).flatMap(requestsIn).some(entry => entry.words.startsWith(question))))
+  const checkDb = new DatabaseSync(join(app.directory, 'app.db'), { readOnly: true })
+  try {
+    assert.equal(checkDb.prepare('SELECT state FROM prompt_deliveries WHERE source=?').get(source)?.state, 'sent')
+    assert.equal(checkDb.prepare('SELECT count(*) n FROM routing_request_sources WHERE source=?').get(source)?.n, 1)
+  } finally { checkDb.close() }
 })
 
 function cancelCurrent(app: Awaited<ReturnType<typeof setup>>) {
@@ -483,7 +510,7 @@ test('cancelling a report rejects its queued human before any native source is d
   assert.ok(app.model.requests.slice(next).every(request => !JSON.stringify(request).includes(question)))
 })
 
-for (const duringReport of [false, true]) test(`a lost host receipt stays unknown after cancellation (${duringReport ? 'report interjection' : 'human prompt'})`, { timeout: 45_000 }, async t => {
+for (const queuedBehindReport of [false, true]) test(`a lost host receipt stays unknown after cancellation (${queuedBehindReport ? 'queued behind report' : 'direct human prompt'})`, { timeout: 45_000 }, async t => {
   const question = '已经进入原生请求但宿主回执写失败', operation = randomUUID()
   const prepare = DatabaseSync.prototype.prepare
   t.mock.method(DatabaseSync.prototype, 'prepare', function(this: DatabaseSync, sql: string) {
@@ -498,27 +525,40 @@ for (const duringReport of [false, true]) test(`a lost host receipt stays unknow
       return typeof value === 'function' ? value.bind(target) : value
     } })
   })
-  let release = () => {}, held = false
-  const gate = new Promise<void>(resolve => { release = resolve })
+  let releaseReport = () => {}, reportHeld = false
+  let releaseHuman = () => {}, humanHeld = false
+  const reportGate = new Promise<void>(resolve => { releaseReport = resolve })
+  const humanGate = new Promise<void>(resolve => { releaseHuman = resolve })
   const app = await setup(t, request => {
     const words = questionOf(request.messages)
-    if (!held && (duringReport ? words.startsWith('【后台任务结束】') : words === question)) { held = true; return { text: '等待这次请求结束', waitFor: gate } }
+    if (queuedBehindReport && !reportHeld && words.startsWith('【后台任务结束】')) {
+      reportHeld = true
+      return { text: '报告完成', waitFor: reportGate }
+    }
+    if (!humanHeld && words === question) {
+      humanHeld = true
+      return { text: '等待这次请求结束', waitFor: humanGate }
+    }
     return null
   })
-  app.defer(release)
-  if (duringReport) {
+  app.defer(() => { releaseReport(); releaseHuman() })
+  if (queuedBehindReport) {
     await app.ask('后台做：启动回执故障验证')
-    assert.ok(await eventually(() => held))
-    const receipt = await app.call<Promise<IpcResults['agent:prompt']>>('agent:prompt', question, [], operation)
-    assert.equal(receipt?.accepted, false)
-    assert.deepEqual(receipt?.sourceIds, [])
-    assert.match(receipt?.message ?? '', /Synthetic delivery receipt failure/)
-    await cancelCurrent(app); release()
+    assert.ok(await eventually(() => reportHeld))
+    const incoming = app.call<Promise<unknown>>('agent:prompt', question, [], operation)
+    const rejected = assert.rejects(incoming, /Synthetic delivery receipt failure/)
+    releaseReport()
+    assert.ok(await eventually(() => humanHeld))
+    await cancelCurrent(app)
+    releaseHuman()
+    await rejected
   } else {
     const incoming = app.call<Promise<unknown>>('agent:prompt', question, [], operation)
     const rejected = assert.rejects(incoming, /Synthetic delivery receipt failure/)
-    assert.ok(await eventually(() => held))
-    await cancelCurrent(app); release(); await rejected
+    assert.ok(await eventually(() => humanHeld))
+    await cancelCurrent(app)
+    releaseHuman()
+    await rejected
   }
   const db = new DatabaseSync(join(app.directory, 'app.db'), { readOnly: true })
   try { assert.equal(db.prepare('SELECT state FROM prompt_deliveries WHERE source=?').get(operation)?.state, 'pending') }

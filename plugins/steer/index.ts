@@ -10,12 +10,12 @@
  */
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, freezeMessage, MessageId, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, freezeMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-tools'
 import { createSteerChannel, REASONS } from './lib/channel.ts'
-import { createReportDesk, REPORT_SOURCE, reportMessageId, type ReportAgent, type ReportMessage } from './lib/reports.ts'
+import { createReportDesk, REPORT_SOURCE, type ReportAgent, type ReportMessage } from './lib/reports.ts'
 import {
   liftProvenanceDraft,
   type SteerMessageSource,
@@ -144,12 +144,6 @@ export function apply(ctx: Context, _config: object, port: NodeJS.Process = proc
       // A synchronous read of the live session, as plugins/fork does: a resumed session holds its whole stored log.
       history: () => agent.session.snapshotEvents().filter((event) => event.type === 'user/message').map((event) => event.data as ReportMessage),
       flush: () => ctx.sessions.flush(agent.session),
-      steer: (reportId, token, text) => agent.steer(freezeMessage({
-        id: MessageId(reportMessageId(reportId)),
-        role: 'user' as const,
-        content: [{ type: 'text' as const, text }],
-        source: { kind: REPORT_SOURCE, reportId, token, form: 'notice' as const, summary: '后台任务的结果' },
-      })),
     }
   }
   /** A session no agent holds now, as stored: its user messages; null when it is not stored at all. */

@@ -194,3 +194,65 @@ test('native cancellation and revoked unsent admission each settle once as cance
   assert.equal(sends, 1)
   assert.deepEqual(events.filter(e => e.event === 'operation.end').map(e => e.outcome), ['cancelled', 'cancelled'])
 })
+
+test('beforeSend stays deferred across prepare and stream bind, skips revoked admission, and runs right before prompt', async () => {
+  const prep = deferred<void>(), streamBind = deferred<void>()
+  const base = createAssistantStream({ send: () => {}, emit: () => {} })
+  const trace: string[] = []
+  let allowHeld = true
+  const operations = createAcpOperations({
+    streams: {
+      ...base,
+      begin: async id => {
+        trace.push('stream:begin')
+        const op = await base.begin(id)
+        await streamBind.promise
+        trace.push('stream:ready')
+        return op
+      },
+      complete: async () => true,
+    },
+    connection: () => ({
+      prompt: async () => { trace.push('prompt'); return { stopReason: 'end_turn' } },
+      cancel: async () => {},
+    }),
+    cancelPermissions() {},
+    streamUpdate() {},
+  })
+
+  const first = operations.run({
+    sessionId: 's',
+    prompt,
+    prepare: async () => { trace.push('prepare:start'); await prep.promise; trace.push('prepare:done') },
+    held: () => allowHeld,
+    beforeSend: () => trace.push('beforeSend'),
+    onStart: () => trace.push('onStart'),
+    onEnd: r => trace.push(`end:${r.stopReason}`),
+    onError: fail,
+  })
+  await flush()
+  assert.deepEqual(trace, ['prepare:start'], 'beforeSend does not fire while prepare is pending')
+  prep.resolve()
+  await flush()
+  assert.deepEqual(trace, ['prepare:start', 'prepare:done', 'stream:begin'], 'beforeSend does not fire while stream bind is pending')
+  allowHeld = false
+  streamBind.resolve()
+  await first
+  assert.deepEqual(trace, ['prepare:start', 'prepare:done', 'stream:begin', 'stream:ready', 'end:cancelled'],
+    'revoked admission before prompt never calls beforeSend or prompt')
+
+  trace.length = 0
+  allowHeld = true
+  await operations.run({
+    sessionId: 's',
+    prompt,
+    prepare: async () => { trace.push('prepare') },
+    held: () => allowHeld,
+    beforeSend: () => trace.push('beforeSend'),
+    onStart: () => trace.push('onStart'),
+    onEnd: r => trace.push(`end:${r.stopReason}`),
+    onError: fail,
+  })
+  assert.deepEqual(trace, ['prepare', 'stream:begin', 'stream:ready', 'beforeSend', 'prompt', 'onStart', 'end:end_turn'])
+  operations.dispose()
+})

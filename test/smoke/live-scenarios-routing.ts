@@ -51,15 +51,6 @@ function mainToolsSince(ctx: LiveContext, routed: readonly Routed[], since: numb
   } finally { db.close() }
 }
 
-/** What the fast lane made of interjections since `since` (request.fast events: outcome, reason code, milliseconds). */
-function fastSince(ctx: LiveContext, since: number): Array<{ outcome: string, reason: string | null, ms: number }> {
-  const db = new DatabaseSync(path.join(ctx.userData, 'app.db'), { readOnly: true })
-  try {
-    return (db.prepare(`SELECT data FROM app_events WHERE kind = 'request.fast' AND at >= ? ORDER BY seq`).all(since) as Array<{ data: string }>)
-      .map((row) => JSON.parse(row.data))
-  } finally { db.close() }
-}
-
 const actionsOf = (routed: readonly Routed[]) => routed.flatMap((request) => request.actions)
 function summary(ctx: LiveContext, since: number) {
   const routed = routedSince(ctx, since)
@@ -236,7 +227,7 @@ const routeInterject: LiveScenario = {
     expect((answer.match(/评审|审查|review/gi) ?? []).length >= 3 && answer.length > 400, 'the explanation should still be given in full', clip(answer, 300))
     const todo = await fileFromTask(ctx, `${dirOf(ctx)}/todo.md`, (text) => /李想/.test(text))
     expect(Boolean(todo && /李想/.test(todo) && /王敏/.test(todo)), 'todo.md should list the todos from the notes', clip(todo ?? '(no todo.md)', 300))
-    keep(ctx, 'numbers', { cardAfterMs: card ? card.at - said : null, answerCharsWhenCardShowed: answerAtCard, fast: fastSince(ctx, said - 1), ...brief(numbers) })
+    keep(ctx, 'numbers', { cardAfterMs: card ? card.at - said : null, answerCharsWhenCardShowed: answerAtCard, ...brief(numbers) })
     await ctx.shot('route-interject')
   },
 }

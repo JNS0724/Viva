@@ -29,7 +29,7 @@ import { createPluginsDesk, type PluginsOp, type PluginsResult } from './plugins
 import type { TaskAct, TaskRead } from './tasks-channel.ts'
 import { createQuestionDesk } from './question-channel.ts'
 import { ResumeError, resumeReason } from './resume-failure.ts'
-import { ForegroundRequestRetired } from './foreground-requests.ts'
+import { ForegroundRequestRetired } from './main-session-coordinator.ts'
 import { createAcpOperations } from './acp-operations.ts'
 import { createAcpTaskSessions } from './acp-task-sessions.ts'
 import { createAssistantStream } from './assistant-stream.ts'
@@ -218,10 +218,10 @@ export function createAcpBridge({
   // The main conversation routes every request (the viva-routing plugin); its role is bound before each prompt.
   const routingDesk = createRoutingDesk({ send: toPlugins, handlers: routing })
   /** The user's words as the main agent reads them: under the header of the request they are taken as. */
-  const asRequest = (words: string, session: string, kind: 'prompt' | 'interjection', sourceId?: string, sourceText = words, images?: readonly ImageRef[]) => {
+  const asRequest = (words: string, session: string, kind: 'prompt' | 'interjection', sourceId?: string, sourceText = words, images?: readonly ImageRef[], turnId?: string | null) => {
     const context = contextFor(session)
     const requestId = randomUUID()
-    const request = { id: requestId, sessionId: session, conversationId: context?.conversationId ?? null, cwd: sessionCwd, kind, sourceId, ...(images?.length ? { images } : {}) }
+    const request = { id: requestId, sessionId: session, turnId: turnId ?? null, conversationId: context?.conversationId ?? null, cwd: sessionCwd, kind, sourceId, ...(images?.length ? { images } : {}) }
     return { requestId, ...withRequestSource(words, requestId, sourceText), register: () => routing.receive(request) }
   }
   const operations = createAcpOperations({
@@ -553,8 +553,8 @@ export function createAcpBridge({
   const threadFor = (conversationId: string | null | undefined, sid: string | null, explicit?: string) =>
     explicit ?? (conversationId ? (topicOfConversation?.(conversationId, sid) ?? conversationId) : undefined)
 
-  async function prompt(text: string, images: Array<{ id?: string, data: string, mimeType: string }> = [], { request = true, userTurn = request, onStart, sourceId, sourceText, threadId, held }: {
-    request?: boolean, userTurn?: boolean, onStart?: () => void, sourceId?: string, sourceText?: string, threadId?: string, held?: () => boolean,
+  async function prompt(text: string, images: Array<{ id?: string, data: string, mimeType: string }> = [], { request = true, userTurn = request, onBeforeSend, onStart, sourceId, sourceText, threadId, turnId, held }: {
+    request?: boolean, userTurn?: boolean, onBeforeSend?: () => void, onStart?: () => void, sourceId?: string, sourceText?: string, threadId?: string, turnId?: string, held?: () => boolean,
   } = {}) {
     // Mid-switch (or while one is prepared) it would go to the session about to be left, cut off when that closes.
     if (recoveryRequired) throw new Error(t('conversation.stop.unconfirmed'))
@@ -570,7 +570,7 @@ export function createAcpBridge({
     const effectiveThreadId = threadFor(context?.conversationId, asked, threadId)
     const effectiveSourceText = sourceText !== undefined ? sourceText : text
     const imageRefs = checkImages(images.flatMap(item => typeof item.id === 'string' ? [{ id: item.id }] : [])) ?? []
-    const routed = request && asked ? asRequest(text, asked, 'prompt', sourceId, effectiveSourceText, imageRefs) : null
+    const routed = request && asked ? asRequest(text, asked, 'prompt', sourceId, effectiveSourceText, imageRefs, turnId) : null
     const words = routed
       ? withProvenanceHeader(routed.text, {
         origin: 'human',
@@ -592,7 +592,6 @@ export function createAcpBridge({
         : text)
     if (held && !held()) throw new ForegroundRequestRetired()
     if (asked !== sessionId || isSwitching() || disposed || recoveryRequired) throw new Error(switchingMessage())
-    routed?.register()
     const blocks: PromptBlocks = [
       ...images.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
       ...(words ? [{ type: 'text' as const, text: words }] : []),
@@ -600,6 +599,11 @@ export function createAcpBridge({
     await operations.run({
       sessionId: asked, prompt: blocks, context, userTurn, held, onStart,
       prepare: asked ? () => routingDesk.bind(asked) : undefined,
+      beforeSend: () => {
+        if (asked !== sessionId || isSwitching() || disposed || recoveryRequired) throw new Error(switchingMessage())
+        routed?.register()
+        onBeforeSend?.()
+      },
       onEnd: (response, finalReply) => {
         if (asked === sessionId) toolWatchdog.clear()
         if (isTask(asked)) emit({ type: 'task_end', taskId: asked, stopReason: response.stopReason })
@@ -761,7 +765,7 @@ export function createAcpBridge({
    * own; one that reached no turn fails, since the window asks the words anew.
    */
   async function steer(text: string, sourceId?: string, held: () => boolean = () => true,
-    retiredReason: () => 'idle' | 'unavailable' = () => 'unavailable', onDispatch?: () => void, threadId?: string) {
+    retiredReason: () => 'idle' | 'unavailable' = () => 'unavailable', onDispatch?: () => void, threadId?: string, turnId?: string) {
     const retired = () => ({ ok: false as const, reason: retiredReason(), delivery: 'not-sent' as const })
     if (!held()) return retired()
     if (!sessionId || recoveryRequired) return { ok: false as const, reason: 'unavailable', delivery: 'not-sent' as const }
@@ -770,7 +774,7 @@ export function createAcpBridge({
     if (asked !== sessionId || isSwitching() || disposed) return { ok: false as const, reason: 'unavailable', delivery: 'not-sent' as const }
     const context = contextFor(asked)
     const effectiveThreadId = threadFor(context?.conversationId, asked, threadId)
-    const request = asRequest(text, asked, 'interjection', sourceId)
+    const request = asRequest(text, asked, 'interjection', sourceId, undefined, undefined, turnId)
     const wrapped = interjection(request.text)
     const prefixLength = wrapped.length - request.text.length
     const spans = request.spans.map(({ start, end }) => ({ start: start + prefixLength, end: end + prefixLength }))
@@ -780,7 +784,6 @@ export function createAcpBridge({
     request.register()
     onDispatch?.()
     const result = await steering.steer(wrapped, asked, {
-      fast: true,
       source: {
         kind: 'viva-main-human-steer',
         ...(sourceId ? { sourceId } : {}),
@@ -794,12 +797,6 @@ export function createAcpBridge({
       undelivered()
     }
     return result
-  }
-  /** A background task's result into the running turn of `session`, at most once (task-reports.ts). */
-  const deliverReport = async (session: string, reportId: string, token: string, text: string, held: () => boolean = () => true) => {
-    if (recoveryRequired || !held()) return 'unavailable' as const
-    if (!held() || session !== sessionId || isSwitching() || disposed) return 'unavailable' as const
-    return steering.report(session, reportId, token, text)
   }
   /** How a background task's result stands in `session`: read, pending, or nowhere. */
   const reportStatus = (session: string, reportId: string, token: string) => steering.reportStatus(session, reportId, token)
@@ -907,5 +904,5 @@ export function createAcpBridge({
     return promptTask(taskId, text, meta, images)
   }
 
-  return { applyMcp, restartMcp, start, prompt, steer, deliverReport, reportStatus, currentSession, canSeeImages, pickImageModel, fork, resumeTask, startTask, startUnattendedTask, promptTask: promptTaskWithImages, canReadImages: () => seesImages, cancelTask, closeTask, steerTask, cancel, newSession, switchSession, reloadSession, setConfig, respondPermission, answerQuestion, taskWaits, sessionWaits, provideSecrets, plugins, workingTasks, busyTasks, needsRecovery: () => recoveryRequired, isSwitching, dispose, pid, memoryOwnerPid, memory }
+  return { applyMcp, restartMcp, start, prompt, steer, reportStatus, currentSession, canSeeImages, pickImageModel, fork, resumeTask, startTask, startUnattendedTask, promptTask: promptTaskWithImages, canReadImages: () => seesImages, cancelTask, closeTask, steerTask, cancel, newSession, switchSession, reloadSession, setConfig, respondPermission, answerQuestion, taskWaits, sessionWaits, provideSecrets, plugins, workingTasks, busyTasks, needsRecovery: () => recoveryRequired, isSwitching, dispose, pid, memoryOwnerPid, memory }
 }
