@@ -20,13 +20,23 @@ export type Gate = (sessionId: string, step: number) => boolean
 
 const visible = (block: Block) => Boolean(block) && (block.type === 'text' || block.type === 'reasoning') && typeof block.text === 'string'
 const shownBlocks = (content: readonly Block[]) => content.filter(visible).map(block => ({ type: block.type, text: block.text as string }))
+const isFinalTextMessage = (content: readonly Block[]) =>
+  content.some(block => block.type === 'text' && typeof block.text === 'string' && Boolean(block.text.trim()))
+  && !content.some(block => block.type === 'tool-call')
+const isReplacement = (event: object) =>
+  'surfaceOp' in event && (event as { surfaceOp?: unknown }).surfaceOp !== undefined && (event as { surfaceOp?: unknown }).surfaceOp !== 'append'
 
 export interface AssistantStream {
   /** Shows `text` in the session's running operation as an answer of its own; false when nothing is bound to show it in. */
   announce: (sessionId: string, text: string, requestId?: string) => boolean
 }
 
-export function installAssistantStream(ctx: Context, port: NodeJS.Process, gate: Gate): AssistantStream {
+export function installAssistantStream(
+  ctx: Context,
+  port: NodeJS.Process,
+  gate: Gate,
+  onFinalTextShown?: (sessionId: string) => void,
+): AssistantStream {
   if (typeof port.send !== 'function') return { announce: () => false }
   const send = (message: object) => { if (port.connected) port.send!(message, () => {}) }
   const bindings = new Map<string, Binding>()
@@ -40,21 +50,30 @@ export function installAssistantStream(ctx: Context, port: NodeJS.Process, gate:
     const binding = bound?.[1]
     const agent = bound && ctx.agents?.get(SessionId(bound[0]))
     if (!agent || !binding) return { messages: [], finalReply: false }
-    const answers = agent.session.snapshotEvents().filter(event => event.seq >= binding.from && event.type === 'assistant/message')
+    const answers = agent.session.snapshotEvents().filter(event => event.seq >= binding.from && event.type === 'assistant/message' && !isReplacement(event))
     const messages = [
-      ...answers.map(event => ({
-        key: binding.keys.get(event.seq) ?? `${operation}:committed:${event.seq}`,
-        blocks: wasShown(binding, event.seq) ? shownBlocks((event.data as StoredEvent['data']).message.content) : [],
+      ...answers.map((event, index) => ({
+        at: event.seq,
+        kind: 0,
+        index,
+        item: {
+          key: binding.keys.get(event.seq) ?? `${operation}:committed:${event.seq}`,
+          blocks: wasShown(binding, event.seq) ? shownBlocks((event.data as StoredEvent['data']).message.content) : [],
+        },
       })),
-      ...binding.notices.map(notice => ({ key: notice.key, blocks: [{ type: 'text', text: notice.text }] })),
-    ]
+      ...binding.notices.map((notice, index) => ({
+        at: notice.after,
+        kind: 1,
+        index,
+        item: { key: notice.key, blocks: [{ type: 'text', text: notice.text }] },
+      })),
+    ].sort((a, b) => a.at - b.at || a.kind - b.kind || a.index - b.index).map(entry => entry.item)
     const last = answers.at(-1)
     const notice = binding.notices.at(-1)
     // A notice given after the last answer is the turn's last word.
     if (notice && notice.after >= (last?.seq ?? -1)) return { messages, finalReply: true }
     const content = (last?.data as StoredEvent['data'] | undefined)?.message.content ?? []
-    const finalReply = Boolean(last && wasShown(binding, last.seq) && content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim())
-      && !content.some(block => block.type === 'tool-call'))
+    const finalReply = Boolean(last && wasShown(binding, last.seq) && isFinalTextMessage(content))
     return { messages, finalReply }
   }
 
@@ -76,21 +95,26 @@ export function installAssistantStream(ctx: Context, port: NodeJS.Process, gate:
   // A committed answer is shown if its attempt was; one committed without an attempt seen, if the gate lets its step
   // show now, while the turn is on (by the flush the turn is over).
   ctx.on('session/event', (session, event) => {
+    if (isReplacement(event)) return
     if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return
     const sessionId = String(session.id)
-    const data = event.data as { turn?: number, step?: number }
+    const data = event.data as { turn?: number, step?: number, message?: { content?: Block[] } }
     const attempt = active.get(session)
     const ofAttempt = attempt && data.turn === attempt.turn && data.step === attempt.step ? attempt : null
     if (ofAttempt) ofAttempt.event = event as unknown as StoredEvent
     const binding = bindings.get(sessionId)
-    if (event.type !== 'assistant/message' || !binding) return
-    if (!ofAttempt) {
-      if (gate(sessionId, data.step ?? 0)) binding.shown.add(event.seq)
-      return
+    if (event.type !== 'assistant/message') return
+    let shown = false
+    if (!binding) {
+      shown = gate(sessionId, data.step ?? 0)
+    } else if (!ofAttempt) {
+      if (gate(sessionId, data.step ?? 0)) { binding.shown.add(event.seq); shown = true }
+    } else {
+      if (binding.operation !== ofAttempt.operation) return
+      binding.keys.set(event.seq, ofAttempt.key)
+      if (ofAttempt.open) { binding.shown.add(event.seq); shown = true }
     }
-    if (binding.operation !== ofAttempt.operation) return
-    binding.keys.set(event.seq, ofAttempt.key)
-    if (ofAttempt.open) binding.shown.add(event.seq)
+    if (shown && isFinalTextMessage(data.message?.content ?? [])) onFinalTextShown?.(sessionId)
   })
   ctx.on('agent/disposed', ({ agent }) => { bindings.delete(String(agent.session.id)); active.delete(agent.session) })
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {

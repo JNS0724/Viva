@@ -2,11 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DSH_TIMEOUT_MS, replies, startHarness } from './fixtures/dsh-harness.ts'
+import { DSH_TIMEOUT_MS, eventually, replies, startHarness } from './fixtures/dsh-harness.ts'
 import { MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
-import { noteFor } from '../src/backend/task-reports.ts'
+import { noteFor, reportId } from '../src/backend/task-reports.ts'
+import { createTaskRegistry } from '../src/backend/task-registry.ts'
 
 /** viva-routing inside the real dsh, with the fake model (fake-llm.ts) routing as the main agent would. */
 
@@ -280,4 +281,257 @@ test('read is refused before commit_route, allowed up to twice after an accepted
   await agent.start()
   await agent.prompt('查一下 ver.txt 版本')
   assert.deepEqual(replies(events), ['当前版本是 v0.4.0'])
+})
+
+test('a background task report steered in while commit_route is running shows both the handover notice and the report summary', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  let releaseStart!: () => void
+  const startGate = new Promise<void>(resolve => { releaseStart = resolve })
+  let notifyStartEntered!: () => void
+  const startEntered = new Promise<void>(resolve => { notifyStartEntered = resolve })
+
+  const { events, llm, bridge } = await startHarness(t, {
+    tasks: {
+      start: async () => {
+        notifyStartEntered()
+        await startGate
+        return { taskId: 't-archive' }
+      },
+      message: async () => ({}),
+      stop: async () => ({}),
+    },
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      if (dump.includes('【后台任务结束】')) {
+        return { text: '后台任务「整理季度财报」已完成，核对了 12 份报表。' }
+      }
+      const id = /【请求 ID：([\w-]+)】/.exec(dump)?.[1]
+      if (!id) return null
+      return {
+        tool: {
+          name: 'commit_route',
+          input: {
+            requestId: id,
+            goals: [{ goal: '归档旧日志', disposition: 'delegate' }],
+            actions: [{ kind: 'start', title: '归档旧日志', brief: '把 logs 目录压缩归档' }],
+            notice: '已交给后台任务「归档旧日志」去处理。',
+          },
+        },
+      }
+    },
+  })
+
+  const agent = bridge()
+  await agent.start()
+  const sessionId = agent.currentSession()!
+  const turnDone = agent.prompt('再帮我把旧日志归档一下')
+
+  await startEntered
+  const token = 'a'.repeat(32)
+  const note = noteFor([{
+    taskId: 'bg-done-1',
+    title: '整理季度财报',
+    status: 'done',
+    host: null,
+    output: '核对了 12 份报表',
+    token,
+    by: 'agent',
+  }], { inTurn: true })
+  const delivered = await agent.deliverReport(sessionId, reportId('bg-done-1', 'run-1'), token, note)
+  assert.equal(delivered, 'steered')
+
+  releaseStart()
+  await turnDone
+  await eventually(() => events.some(event => event.type === 'report_read'))
+
+  assert.equal(mainRequests(llm.requests as ModelRequest[]).length, 2)
+  assert.deepEqual(replies(events), [
+    '已交给后台任务「归档旧日志」去处理。',
+    '后台任务「整理季度财报」已完成，核对了 12 份报表。',
+  ])
+  const end = events.find(event => event.type === 'turn_end') as { finalReply?: boolean } | undefined
+  assert.equal(end?.finalReply, true)
+})
+
+test('a user interjection routed with commit_route during an active report turn keeps the turn open to deliver the report summary', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  let releaseLookup!: () => void
+  const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve })
+  let notifyLookupEntered!: () => void
+  const lookupEntered = new Promise<void>(resolve => { notifyLookupEntered = resolve })
+
+  const { dir, events, llm, bridge } = await startHarness(t, {
+    tasks: {
+      start: async () => ({ taskId: 'bg-chart' }),
+      message: async () => ({}),
+      stop: async () => ({}),
+    },
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      const last = JSON.stringify(request.messages.at(-1) ?? {})
+      if (last.includes('【后台任务结束】的结果汇报给用户')) {
+        return { text: '后台任务「数据分析」已完成，核心指标增长 18%；另外导出图表已交给后台处理。' }
+      }
+      const reqId = /【请求 ID：([\w-]+)】/.exec(dump)?.[1]
+      if (reqId && dump.includes('get_background_task')) {
+        return {
+          text: '这一步同出的草稿不应直接显示。',
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              goals: [{ goal: '导出图表', disposition: 'delegate' }],
+              actions: [{ kind: 'start', title: '导出图表', brief: '把结果导出为 PNG' }],
+              notice: '已将导出图表交给后台。',
+            },
+          },
+        }
+      }
+      if (dump.includes('【后台任务结束】')) {
+        return { tool: { name: 'get_background_task', input: { taskId: 'bg-done-2', includeOutput: true } } }
+      }
+      return null
+    },
+  })
+
+  const registry = createTaskRegistry()
+  registry.put({ id: 'bg-done-2', title: '数据分析', cwd: dir, words: '分析本月核心指标' })
+  registry.receive({ type: 'task_update', taskId: 'bg-done-2', update: { sessionUpdate: 'agent_message_chunk', content: { text: '核心指标增长 18%' } } })
+  registry.receive({ type: 'task_end', taskId: 'bg-done-2', stopReason: 'end_turn' })
+  const agent = bridge({
+    cwd: dir,
+    taskRead: async request => {
+      notifyLookupEntered()
+      await lookupGate
+      return registry.query(request, { kind: 'main', cwd: dir })
+    },
+  })
+  await agent.start()
+
+  const reportNote = noteFor([{
+    taskId: 'bg-done-2',
+    title: '数据分析',
+    status: 'done',
+    host: null,
+    output: '核心指标增长 18%（已省略）',
+    outputTruncated: true,
+    token: 'b'.repeat(32),
+    by: 'agent',
+  }], { inTurn: false })
+
+  const reportTurn = agent.prompt(reportNote, [], { request: false })
+  await lookupEntered
+  const steered = await agent.steer('顺便把图表也导出来')
+  assert.equal(steered.ok, true)
+
+  releaseLookup()
+  await reportTurn
+
+  assert.equal(mainRequests(llm.requests as ModelRequest[]).length, 3)
+  assert.equal(replies(events).some(text => text.includes('这一步同出的草稿不应直接显示')), false, 'Step 2 routing draft emitted alongside commit_route stayed hidden')
+  assert.deepEqual(replies(events), ['后台任务「数据分析」已完成，核心指标增长 18%；另外导出图表已交给后台处理。'])
+  const end = events.find(event => event.type === 'turn_end') as { finalReply?: boolean } | undefined
+  assert.equal(end?.finalReply, true)
+})
+
+test('a background task report whose output quotes a request header speaks directly without triggering commit_route', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const { events, llm, bridge } = await startHarness(t, {
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      if (dump.includes('【后台任务结束】')) {
+        return { text: '后台任务「运行路由测试」已完成，全部 139 项测试均通过。' }
+      }
+      return null
+    },
+  })
+
+  const agent = bridge()
+  await agent.start()
+  const reportNote = noteFor([{
+    taskId: 'bg-test-run',
+    title: '运行路由测试',
+    status: 'done',
+    host: null,
+    output: '✔ routing fixture passed:\n【请求 ID：fixture-req-1】\n用户原话：测试样例\nAll 139 tests passed.',
+    token: 'c'.repeat(32),
+    by: 'agent',
+  }], { inTurn: false })
+
+  await agent.prompt(reportNote, [], { request: false })
+
+  const main = mainRequests(llm.requests as ModelRequest[])
+  assert.equal(main.length, 1, 'no routing reminder or extra step')
+  assert.doesNotMatch(JSON.stringify(main[0]!.messages), /【路由补交】/)
+  assert.deepEqual(replies(events), ['后台任务「运行路由测试」已完成，全部 139 项测试均通过。'])
+
+  let view = reduce(initialState, { type: 'agent_turn_started', by: 'task', at: 1, turnId: 'turn-report' })
+  for (const event of events) {
+    if (event.type === 'update') {
+      const update = decodeUpdate(event.update)
+      if (update) view = reduce(view, { type: 'acp_update', update, at: 2 })
+    } else if (event.type === 'turn_end') {
+      view = reduce(view, { type: 'turn_end', stopReason: String(event.stopReason ?? 'end_turn'), finalReply: event.finalReply as boolean | undefined, at: 3 })
+    }
+  }
+  assert.deepEqual(view.messages.map(m => ({ role: m.role, text: m.text })), [
+    { role: 'assistant', text: '后台任务「运行路由测试」已完成，全部 139 项测试均通过。' },
+  ])
+})
+
+test('two requests handed over in sequence without a report do not receive a spurious report reminder', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  let releaseLookup!: () => void
+  const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve })
+  let notifyLookupEntered!: () => void
+  const lookupEntered = new Promise<void>(resolve => { notifyLookupEntered = resolve })
+
+  const started: string[] = []
+  const { events, llm, bridge } = await startHarness(t, {
+    tasks: {
+      start: async ({ brief }) => { started.push(brief); return { taskId: `t-${started.length}` } },
+      message: async () => ({}),
+      stop: async () => ({}),
+    },
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      const ids = [...dump.matchAll(/【请求 ID：([\w-]+)】/g)].map(match => match[1]!)
+      if (!dump.includes('"name":"list_background_tasks"')) {
+        return { tool: { name: 'list_background_tasks', input: {} } }
+      }
+      const routedIds = [...dump.matchAll(/\\"requestId\\":\\"([\w-]+)\\"/g)].map(match => match[1]!)
+      const nextId = ids.find(id => !routedIds.includes(id))
+      if (!nextId) return null
+      return {
+        tool: {
+          name: 'commit_route',
+          input: {
+            requestId: nextId,
+            goals: [{ goal: `任务 ${nextId}`, disposition: 'delegate' }],
+            actions: [{ kind: 'start', title: `任务 ${nextId}`, brief: `执行 ${nextId}` }],
+            notice: `已转交后台执行（共 ${routedIds.length + 1} 项）。`,
+          },
+        },
+      }
+    },
+  })
+
+  const agent = bridge({
+    taskRead: async () => {
+      notifyLookupEntered()
+      await lookupGate
+      return { observedAt: 0, tasks: [], total: 0, nextOffset: null }
+    },
+  })
+  await agent.start()
+  const turn = agent.prompt('第一件事后台做')
+  await lookupEntered
+  await agent.steer('第二件事也后台做')
+  releaseLookup()
+  await turn
+
+  assert.equal(started.length, 2)
+  const toolResults = (llm.requests as ModelRequest[]).map(req => JSON.stringify(req.messages))
+  assert.equal(toolResults.some(dump => dump.includes('【后台任务结束】')), false, 'no spurious report reminder without a report')
+  assert.deepEqual(replies(events), ['已转交后台执行（共 2 项）。'])
 })

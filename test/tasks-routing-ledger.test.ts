@@ -1,7 +1,14 @@
+import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { atStep, claimFast, decide, decisionProblem, EMPTY_LEDGER, hasOpenWork, hasPendingRequest, mayShow, register, repairs, settleFast, statusOfPlan } from '../plugins/routing/lib/ledger.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import { installAssistantStream } from '../plugins/routing/lib/assistant-stream.ts'
+import { admitFastNotice, admitReport, atStep, claimFast, decide, decisionProblem, EMPTY_LEDGER, hasOpenWork, hasPendingRequest, hasSpeakingRequest, mayShow, register, repairs, settleFast, settleSpoken, statusOfPlan } from '../plugins/routing/lib/ledger.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
+import { withRequestSource } from '../src/shared/request-routing/header.ts'
+import { classifyMainUserMessage } from '../src/shared/request-routing/message-kind.ts'
+import { liftProvenanceDraft, withProvenanceHeader, wrapRawWithProvenance } from '../src/shared/request-routing/provenance.ts'
+import { noteFor } from '../src/backend/task-reports.ts'
 
 test('a turn with no request (a task result coming back) speaks; with one, only after leave to speak and none undecided', () => {
   assert.equal(mayShow(EMPTY_LEDGER, 1), true)
@@ -28,8 +35,11 @@ test('a plan sets what follows: answer, ask, act on an app tool, or hand over; a
 test('the fast lane claims an interjection first; the agent may not commit it meanwhile; deferring gives it back', () => {
   const claimed = claimFast(EMPTY_LEDGER, 'r-1')!
   assert.equal(hasPendingRequest(claimed), true, 'fast-lane undecided request blocks peek consumption')
+  assert.equal(claimed.requests['r-1']!.seen, false, 'not yet in session context')
   assert.equal(claimFast(claimed, 'r-1'), null)
-  assert.equal(register(claimed, 'r-1'), claimed, 'seen in the conversation later, it stays the fast lane\'s')
+  const seenClaimed = register(claimed, 'r-1')
+  assert.deepEqual([seenClaimed.requests['r-1']!.status, seenClaimed.requests['r-1']!.seen], ['fast', true], 'seen in the conversation later, it stays the fast lane\'s and is marked seen')
+  assert.equal(register(seenClaimed, 'r-1'), seenClaimed)
   assert.match(String(decisionProblem(claimed, 'r-1')), /调度处理/)
   assert.equal(settleFast(claimed, 'r-1', null).requests['r-1']!.status, 'pending')
   assert.equal(settleFast(claimed, 'r-1', 'handed').requests['r-1']!.status, 'handed')
@@ -131,4 +141,111 @@ test('the main agent\'s tools: route, context and app queries free; dir-peek onc
   const once = admit(twoAppGrants, 'schedule_create')
   assert.deepEqual([once.allowed, once.state.app], [true, ['memory_remember']])
   assert.equal(admit(once.state, 'schedule_create').allowed, false, 'one grant allows one call')
+})
+
+test('classifyMainUserMessage separates human prompts/steers from background reports and plugin notes', () => {
+  const routed = withRequestSource('查一下日志', 'req-1', '查一下日志')
+  const humanWire = withProvenanceHeader(routed.text, {
+    origin: 'human',
+    sourceKind: 'main-human',
+    sessionKind: 'main',
+    humanSpans: routed.spans,
+  })
+  assert.equal(classifyMainUserMessage({ kind: 'user' }, humanWire), 'human')
+  const liftedHuman = liftProvenanceDraft([{ type: 'text', text: humanWire }], { kind: 'user' })!
+  assert.equal(classifyMainUserMessage(liftedHuman.source, liftedHuman.content[0]!.text!), 'human')
+  assert.equal(classifyMainUserMessage({ kind: 'viva-main-human-steer' }, routed.text), 'human')
+
+  const quotedReport = noteFor([{
+    taskId: 't-log',
+    title: '跑单测',
+    status: 'done',
+    host: null,
+    output: '日志样例：\n【请求 ID：fixture-1】\n用户原话：测试',
+  }])
+  const pastedByHuman = withRequestSource(quotedReport, 'req-paste', quotedReport)
+  assert.equal(classifyMainUserMessage({ kind: 'user' }, pastedByHuman.text), 'human', 'a user pasting a report is still a human request')
+
+  const reportWire = wrapRawWithProvenance(quotedReport, {
+    origin: 'router',
+    sourceKind: 'viva-report-batch',
+    sessionKind: 'main',
+  }).text
+  assert.equal(classifyMainUserMessage({ kind: 'user' }, reportWire), 'report')
+  const liftedReport = liftProvenanceDraft([{ type: 'text', text: reportWire }], { kind: 'user' })!
+  assert.equal(classifyMainUserMessage(liftedReport.source, liftedReport.content[0]!.text!), 'report')
+  assert.equal(classifyMainUserMessage({ kind: 'viva-report', reportId: 't-log:r1', token: 'x' }, quotedReport), 'report')
+
+  assert.equal(classifyMainUserMessage({ kind: 'viva-routing' }, '【路由补交】req-1'), 'other')
+  assert.equal(classifyMainUserMessage({ kind: 'viva-task-human-steer' }, routed.text), 'other')
+  assert.equal(classifyMainUserMessage({ kind: 'viva-unattended' }, '定时运行'), 'other')
+})
+
+test('a background task report keeps the turn open and allowed to speak across handed requests until settled', () => {
+  // Path 1: Step 1 hands over r-1, then a report arrives for Step 2.
+  let ledger = decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'handed')
+  assert.equal(hasOpenWork(ledger), false)
+  assert.equal(mayShow(atStep(ledger, 2), 2), false, 'without a report, a handed turn speaks no more')
+  ledger = admitReport(atStep(ledger, 2))
+  assert.equal(hasOpenWork(ledger), true)
+  assert.equal(hasSpeakingRequest(ledger), false)
+  assert.equal(mayShow(ledger, 2), true, 'the report arrived after commit_route and may speak in Step 2')
+  ledger = settleSpoken(ledger)
+  assert.equal(hasOpenWork(ledger), false)
+  assert.equal(mayShow(atStep(ledger, 3), 3), false, 'once spoken, nothing remains open')
+
+  // Path 2: A report turn starts in Step 1, user steers r-2 in Step 2, commit_route hands r-2 over, Step 3 speaks.
+  let inReport = admitReport(atStep(EMPTY_LEDGER, 1))
+  assert.equal(mayShow(inReport, 1), true)
+  inReport = register(atStep(inReport, 2), 'r-2')
+  assert.equal(mayShow(inReport, 2), false, 'pending interjection holds text back until routed')
+  inReport = decide(inReport, 'r-2', 'handed')
+  assert.equal(mayShow(inReport, 2), false, 'the step that called commit_route never shows text')
+  assert.equal(hasOpenWork(inReport), true, 'concludeTurn must not cut off the unspoken report')
+  assert.equal(hasSpeakingRequest(inReport), false)
+  inReport = atStep(inReport, 3)
+  assert.equal(mayShow(inReport, 3), true, 'Step 3 summarizes the report and mentions the handover')
+  assert.equal(hasOpenWork(settleSpoken(inReport)), false)
+
+  // Fast-lane interleavings:
+  // 1) A fast-lane claim arriving for the NEXT step before the current report step starts streaming (`seen: false`)
+  //    does NOT silence the current step's report summary; once DSH commits the request into Step 2 (`register` -> `seen: true`),
+  //    an undecided `'fast'` or `'pending'` request gates Step 2 so mid-step deferral cannot leak routing drafts.
+  const preStreamFast = claimFast(admitReport(atStep(EMPTY_LEDGER, 1)), 'r-fast')!
+  assert.equal(mayShow(preStreamFast, 1), true, 'next-step fast claim has not entered Step 1 context yet')
+  const fastInStep2 = register(atStep(preStreamFast, 2), 'r-fast')
+  assert.equal(mayShow(fastInStep2, 2), false, 'once in Step 2 context, undecided fast claim gates Step 2')
+  const fastDeferred = settleFast(fastInStep2, 'r-fast', null)
+  assert.equal(mayShow(fastDeferred, 2), false)
+  // 2) Once the fast lane settles as `handed`, an unspoken report or fast-lane notice speaks cleanly.
+  const withFast = settleFast(fastInStep2, 'r-fast', 'handed')
+  assert.equal(mayShow(withFast, 2), true)
+  // 3) End-to-end stream gate: async fast claim before Step 1 stream start still shows Step 1's report summary AND Step 2's fastNotice confirmation.
+  const committedEvents: Array<{ type: string, seq: number, surfaceOp: string, data: object }> = []
+  const sentFrames: Array<Record<string, unknown>> = []
+  const session = { id: 's-fast', seq: 0, snapshotEvents: () => committedEvents }
+  const agent = { session }
+  const ctxBus = Object.assign(new EventEmitter(), { agents: { get: () => agent }, effect() {} })
+  const portBus = Object.assign(new EventEmitter(), { connected: true, send: (frame: Record<string, unknown>) => { sentFrames.push(frame); return true } })
+  let streamLedger = admitReport(atStep(EMPTY_LEDGER, 1))
+  installAssistantStream(ctxBus as unknown as Context, portBus as unknown as NodeJS.Process, (_sid, step) => mayShow(streamLedger, step), () => { streamLedger = settleSpoken(streamLedger) })
+  portBus.emit('message', { type: 'assistant_stream_bind', version: 1, operation: 'op-1', sessionId: 's-fast' })
+  // Interjection arrives and is claimed by fast lane AFTER Step 1 inputs were read, BEFORE Step 1 stream starts:
+  streamLedger = claimFast(streamLedger, 'r-next')!
+  const emitStep = (step: number, text: string) => {
+    ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'start', turn: 1, step, attemptId: step } })
+    const ev = { type: 'assistant/message', seq: session.seq++, surfaceOp: 'append', data: { turn: 1, step, message: { content: [{ type: 'text', text }] } } }
+    committedEvents.push(ev)
+    ctxBus.emit('session/event', session, ev)
+    ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'end', turn: 1, step, attemptId: step, outcome: { kind: 'committed', seq: ev.seq, eventType: ev.type } } })
+  }
+  emitStep(1, '后台任务摘要')
+  assert.equal(streamLedger.reportPending, false, 'Step 1 report summary was shown and settled reportPending')
+  // Step 2: fast lane settled as handed, DSH commits r-next (`register`) + fastNotice (`admitFastNotice`):
+  streamLedger = admitFastNotice(register(atStep(settleFast(streamLedger, 'r-next', 'handed'), 2), 'r-next'))
+  emitStep(2, '插话已交给后台')
+  portBus.emit('message', { type: 'assistant_stream_flush', version: 1, operation: 'op-1' })
+  const flushed = sentFrames.at(-1) as { messages?: Array<{ blocks: Array<{ text: string }> }>, finalReply?: boolean }
+  assert.deepEqual(flushed.messages?.map(m => m.blocks.map(b => b.text).join('')), ['后台任务摘要', '插话已交给后台'])
+  assert.equal(flushed.finalReply, true)
 })

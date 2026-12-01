@@ -1,5 +1,6 @@
 import { requestsIn } from '../../../src/shared/request-routing/header.ts'
-import { isScheduleTaskId, reportRecordOf } from '../../../src/shared/task-report.ts'
+import { stripLeadingProvenanceHeader } from '../../../src/shared/request-routing/provenance.ts'
+import { isScheduleTaskId, REPORT_HEAD, reportRecordOf } from '../../../src/shared/task-report.ts'
 
 /**
  * The tasks whose results came back to the main conversation a short while ago (docs/agent-routing-design.md §5), named
@@ -31,6 +32,7 @@ export function recentTasks(said: readonly string[], within = RECENT_REQUESTS): 
       const told = new Set(background.map(task => task.taskId))
       return [...background.map(({ taskId, title }) => ({ taskId, title, ago: 0 })), ...tasks.filter(task => !told.has(task.taskId))]
     }
+    if (stripLeadingProvenanceHeader(text).startsWith(REPORT_HEAD)) return tasks
     const asked = requestsIn(text).length
     return asked ? tasks.map(task => ({ ...task, ago: task.ago + asked })) : tasks
   }, [])
@@ -56,7 +58,7 @@ export function recentNote(tasks: readonly RecentTask[]): string {
 export function stepNote(logged: () => readonly string[], current: readonly string[], noted: ReadonlySet<string>): { note: string, noted: ReadonlySet<string> } {
   const fresh = new Set(current.filter(id => !noted.has(id)))
   if (!fresh.size) return { note: '', noted }
-  const said = logged().filter(text => !requestsIn(text).some(request => fresh.has(request.id)))
+  const said = logged().filter(text => stripLeadingProvenanceHeader(text).startsWith(REPORT_HEAD) || !requestsIn(text).some(request => fresh.has(request.id)))
   return { note: recentNote(recentTasks(said)), noted: new Set([...noted, ...fresh]) }
 }
 
