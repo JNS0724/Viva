@@ -226,19 +226,14 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     if (request.op === 'state') {
       const task = tasks.get(request.sessionId ?? '')
       if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
-      let draft = ''
-      if (task.status !== 'done') {
-        if (task.resultPreview) {
-          draft = task.resultPreview
-        } else {
-          const fallback = task.resultFromTerminal ? terminalMessages.get(task.taskId) : readOutput?.(task.taskId)
-          draft = typeof fallback === 'string' ? fallback : (fallback?.text ?? '')
-        }
-      }
+      const draft = task.status !== 'done'
+        ? (task.resultPreview || (task.resultFromTerminal ? terminalMessages.get(task.taskId) ?? '' : ''))
+        : ''
       const pendingPermission = task.waitingFor === 'permission' ? (readPermission?.(task.taskId) ?? null) : null
+      const includeUnsettled = task.status !== 'running' && task.status !== 'waiting' && task.status !== 'done'
       return projectTaskSessionState({
         task,
-        steps: readSteps?.(task.taskId, { limit: request.limit, beforeSeq: request.beforeSeq, startedAt: task.startedAt }) ?? [],
+        steps: readSteps?.(task.taskId, { limit: request.limit, beforeSeq: request.beforeSeq, startedAt: task.startedAt, includeUnsettled }) ?? [],
         draft,
         pendingPermission,
         limit: request.limit,

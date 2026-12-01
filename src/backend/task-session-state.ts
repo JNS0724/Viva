@@ -1,7 +1,7 @@
-import type { Step, ToolStepWindow } from '../../plugins/trace/lib/steps.ts'
+import { extractCommittedPatchFiles, parsePatchTargets, type Step, type ToolStepWindow } from '../../plugins/trace/lib/steps.ts'
 import type { TaskStatus } from '../shared/ipc-results.ts'
 
-export type TaskStepQueryOptions = { limit?: number, beforeSeq?: number, startedAt?: number }
+export type TaskStepQueryOptions = { limit?: number, beforeSeq?: number, startedAt?: number, includeUnsettled?: boolean }
 export type TaskStepSource = readonly Step[] | ToolStepWindow
 
 /**
@@ -20,8 +20,6 @@ const MAX_TODOS = 30
 const MAX_WORKTREES = 10
 const MAX_FILES = 50
 const MAX_SESSION_STATE_JSON_CHARS = 38_000
-const PATCH_FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm
-const PARTIAL_MOVE_DEST = /^  destination (.+) was written; source .+ remains$/
 
 export type ProjectedStepStatus = 'completed' | 'failed' | 'in_progress' | 'stopped' | 'interrupted'
 
@@ -81,35 +79,6 @@ function clip(value: unknown, max: number): string {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
 }
 
-function patchPaths(input: unknown): string[] {
-  if (typeof input !== 'string' || !input) return []
-  const paths: string[] = []
-  for (const match of input.matchAll(PATCH_FILE_LINE)) {
-    const file = match[1]?.trim()
-    if (file) paths.push(file)
-  }
-  return paths
-}
-
-function committedPatchPaths(rendered: string): string[] {
-  const paths: string[] = []
-  let inCompleted = true
-  for (const line of rendered.split('\n')) {
-    if (line === 'Failed:' || line === 'Outcome unknown:' || line === 'Not executed:') {
-      inCompleted = false
-      continue
-    }
-    if (inCompleted && (line.startsWith('A ') || line.startsWith('M ') || line.startsWith('D '))) {
-      const file = line.slice(2).trim()
-      if (file) paths.push(file)
-    } else if (!inCompleted) {
-      const moved = PARTIAL_MOVE_DEST.exec(line)?.[1]?.trim()
-      if (moved) paths.push(moved)
-    }
-  }
-  return paths
-}
-
 function mutatedPaths(step: ToolStep): string[] {
   const args = recordOf(step.args)
   if (step.name === 'write' || step.name === 'edit') {
@@ -119,9 +88,12 @@ function mutatedPaths(step: ToolStep): string[] {
     return typeof args.path === 'string' && args.path.trim() ? [args.path.trim()] : []
   }
   if (step.name === 'apply_patch') {
+    if (Array.isArray(args.files)) {
+      return args.files.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    }
     const rendered = contentText(step.result)
-    if (rendered) return committedPatchPaths(rendered)
-    return patchPaths(args.input)
+    if (rendered) return extractCommittedPatchFiles(rendered, step.result?.meta)
+    return parsePatchTargets(args.input)
   }
   return []
 }
@@ -196,8 +168,11 @@ export function summarizeToolStep(step: ToolStep): string {
     case 'str_replace_editor':
       return clip([args.command, args.path].filter(Boolean).join(' ') || step.name, MAX_SUMMARY_CHARS)
     case 'apply_patch': {
+      if (typeof args.summary === 'string' && args.summary) return clip(args.summary, MAX_SUMMARY_CHARS)
       const rendered = contentText(step.result)
-      const files = rendered ? committedPatchPaths(rendered) : patchPaths(args.input)
+      const files = Array.isArray(args.files)
+        ? args.files.filter((item): item is string => typeof item === 'string')
+        : (rendered ? extractCommittedPatchFiles(rendered, step.result?.meta) : parsePatchTargets(args.input))
       return files.length ? clip(files.join(', '), MAX_SUMMARY_CHARS) : (rendered ? clip(rendered.split('\n')[0], MAX_SUMMARY_CHARS) : 'apply_patch')
     }
     case 'bash':
@@ -420,17 +395,20 @@ export function projectTaskSessionState({
   })
 
   let result = buildResult()
-  if (JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS && modifiedFiles && modifiedFiles.length > 15) {
+  let jsonLen = JSON.stringify(result).length
+  if (jsonLen > MAX_SESSION_STATE_JSON_CHARS && modifiedFiles && modifiedFiles.length > 15) {
     modifiedFiles = modifiedFiles.slice(-15)
     result = buildResult()
+    jsonLen = JSON.stringify(result).length
   }
-  while (items.length > 1 && JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS) {
+  while (items.length > 1 && jsonLen > MAX_SESSION_STATE_JSON_CHARS) {
     items = items.slice(Math.ceil(items.length / 2))
     hasEarlier = true
     nextBeforeSeq = items[0]!.seq
     result = buildResult()
+    jsonLen = JSON.stringify(result).length
   }
-  if (JSON.stringify(result).length > MAX_SESSION_STATE_JSON_CHARS) {
+  if (jsonLen > MAX_SESSION_STATE_JSON_CHARS) {
     if (modifiedFiles && modifiedFiles.length > 5) modifiedFiles = modifiedFiles.slice(-5)
     if (todos && todos.length > 5) todos = todos.slice(0, 5)
     while (worktreeMap.size > 2) worktreeMap.delete(worktreeMap.keys().next().value!)

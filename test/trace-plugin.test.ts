@@ -108,10 +108,11 @@ test('viva-trace records live steps during an active turn before turn-stopping f
 
   emitEvent({ seq: 1, time: 101, type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '先跑测试' }] } } })
   emitEvent({ seq: 2, time: 102, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+  await Promise.resolve()
 
   const reader = openTraceDb({ file })
   t.after(() => reader.close())
-  // Even if DSH crashes right here without agent/turn-stopping, both steps are already committed in trace.db.
+  // Even if DSH crashes right here without agent/turn-stopping, both steps are already committed in trace.db on the microtask tick.
   assert.deepEqual(reader.stepsOf('bg-live').map(step => [step.kind, step.seq, step.kind === 'tool' ? step.status : step.text]), [
     ['thought', 1, '先跑测试'],
     ['tool', 2, 'in_progress'],
@@ -119,6 +120,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
 
   const fullOutput = `HEAD_LINE\n${'MIDDLE_DIAGNOSTIC_'.repeat(300)}\nTAIL_LINE`
   emitEvent({ seq: 3, time: 105, type: 'tool/result', surfaceOp: 'append', data: { turn: 1, step: 1, message: { toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: fullOutput }] } } })
+  handlers.get('session/flush')!(session)
   assert.deepEqual(reader.stepsOf('bg-live').map(step => step.kind === 'tool' ? [step.seq, step.status] : [step.seq, step.kind]), [
     [1, 'thought'],
     [2, 'completed'],
@@ -137,9 +139,35 @@ test('viva-trace records live steps during an active turn before turn-stopping f
     surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
     data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '被压缩摘要不应新增步骤' }] } },
   })
+  await Promise.resolve()
   const afterCompaction = reader.stepsOf('bg-live')
   assert.equal(afterCompaction.length, 2, 'replacement surface events never add duplicate steps')
   const toolStep = afterCompaction[1]
   assert.ok(toolStep?.kind === 'tool')
   assert.deepEqual(toolStep.result?.content, [{ type: 'text', text: fullOutput }], 'compaction replacement never overwrites original full tool result')
+
+  // Transient SQLite failure on initial tool/call flush followed by cancellation (no agent/turn-stopping) retains and commits the step on session/flush.
+  const faultInjector = new DatabaseSync(file)
+  faultInjector.exec(`CREATE TRIGGER fail_once BEFORE INSERT ON steps WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'simulated transient fault'); END`)
+  emitEvent({ seq: 10, time: 300, type: 'tool/call', data: { turn: 2, step: 1, callId: 'call-cancel', name: 'bash', arguments: '{"command":"sleep 30"}' } })
+  await Promise.resolve()
+  assert.equal(reader.stepsOf('bg-live').some(s => s.seq === 10), false, 'initial flush failed transiently')
+
+  faultInjector.exec('DROP TRIGGER fail_once')
+  faultInjector.close()
+  emitEvent({
+    seq: 11, time: 305, type: 'tool/result', surfaceOp: 'append',
+    data: { turn: 2, step: 1, message: { toolCallId: 'call-cancel', isError: true, content: [{ type: 'text', text: '[AbortError] Cancelled' }] }, error: { name: 'AbortError', code: 'ABORTED' } },
+  })
+  await Promise.resolve()
+  const recovered = reader.stepsOf('bg-live').find(s => s.seq === 10)
+  assert.ok(recovered?.kind === 'tool', 'retained call+settle auto-flushes on microtask without session/flush or turn-stopping')
+  assert.equal(recovered.status, 'failed')
+
+  const rawCheck = new DatabaseSync(file)
+  t.after(() => rawCheck.close())
+  assert.equal(
+    (rawCheck.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-live') as { from_seq?: number } | undefined)?.from_seq,
+    0,
+  )
 })

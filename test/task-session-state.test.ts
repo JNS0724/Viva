@@ -50,14 +50,16 @@ test('get_session_state folds todos, worktrees, modified files, draft preview, a
     },
   ]
 
+  let readOutputCalls = 0
   const registry = createTaskRegistry({
     now: () => 500,
     readSteps: (id) => (id === 'task-1' ? steps : []),
-    readOutput: (id) => (id === 'task-1' ? '已经改完 auth.ts，正在跑单测……' : null),
+    readOutput: () => { readOutputCalls += 1; return null },
   })
-  registry.put({ id: 'task-1', title: '修复鉴权刷新', cwd: '/work', startedAt: 100 }, true)
+  registry.put({ id: 'task-1', title: '修复鉴权刷新', cwd: '/work', startedAt: 100, resultPreview: '已经改完 auth.ts，正在跑单测……' }, true)
 
   const state = registry.query({ op: 'state', sessionId: 'task-1' }, { kind: 'main' })
+  assert.equal(readOutputCalls, 0, 'op=state uses live/restored resultPreview without reading full segment output')
   assert.equal(state.session.sessionId, 'task-1')
   assert.equal(state.session.status, 'interrupted')
   assert.equal(state.checkpoint.activeAction, null)
@@ -445,6 +447,70 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
     'src/huge-patch.ts',
   ], 'records committed files from partial/partial-move and >262KB apply_patch while excluding failed/skipped ops')
 
+  // Multi-file apply_patch (>9,000 chars) covering both a completed move (`meta.diffs` carries deleted source)
+  // and a partial-failed move (`destination ... was written`).
+  const longPatchCompleted = Array.from({ length: 44 }, (_, idx) =>
+    `M /work/repo/packages/feature-module-${String(idx).padStart(2, '0')}/${'subpath-segment/'.repeat(10)}component-${idx}.ts`)
+  const longPatchReport = [
+    'Patch stopped after 45 of 46 operations.',
+    'Completed:',
+    ...longPatchCompleted,
+    'M /work/repo/src/done-new.ts',
+    'Failed:',
+    '- operation 46 (move /work/repo/src/legacy-entry.ts -> /work/repo/src/final-moved-entry.ts, patch line 400): EPERM unlink',
+    '  destination /work/repo/src/final-moved-entry.ts was written; source /work/repo/src/legacy-entry.ts remains',
+  ].join('\n')
+  assert.ok(longPatchReport.length > 9_000, `expected >9000-char patch report, got ${longPatchReport.length}`)
+  traceDb.recordSteps('bg-long-patch', [{
+    seq: 1, at: 110, kind: 'tool', callId: 'ap-46', name: 'apply_patch',
+    args: { input: '*** Begin Patch\n*** Update File: src/done-old.ts\n*** Move to: src/done-new.ts\n@@\n-old\n+new\n*** End Patch' },
+    status: 'completed',
+    result: {
+      content: [{ type: 'text', text: longPatchReport }],
+      meta: {
+        diffs: [
+          { path: '/work/repo/src/done-old.ts', oldText: 'old\n', newText: '' },
+          { path: '/work/repo/src/done-new.ts', oldText: 'old\n', newText: 'new\n' },
+        ],
+        stopped: true,
+      },
+    },
+  }])
+  reg.put({ id: 'bg-long-patch', title: '长补丁报告', startedAt: 100 }, true)
+  const longPatchState = reg.query({ op: 'state', sessionId: 'bg-long-patch' }, { kind: 'main' })
+  assert.equal(longPatchState.modifiedFiles?.length, 47)
+  assert.equal(longPatchState.modifiedFiles?.includes('/work/repo/src/done-old.ts'), true, 'completed move records deleted source path from meta.diffs')
+  assert.equal(longPatchState.modifiedFiles?.includes('/work/repo/src/done-new.ts'), true, 'completed move includes destination path')
+  assert.equal(longPatchState.modifiedFiles?.at(-1), '/work/repo/src/final-moved-entry.ts')
+  assert.equal(longPatchState.modifiedFiles?.every(file => file.endsWith('.ts')), true, 'no path is truncated mid-line')
+
+  // Partial patch that updates `src/new.ts` and skips `old.ts -> new.ts` never includes skipped/failed operations.
+  traceDb.recordSteps('bg-skipped-move', [{
+    seq: 1, at: 110, kind: 'tool', callId: 'ap-skip-mv', name: 'apply_patch',
+    args: {
+      input: '*** Begin Patch\n*** Update File: src/new.ts\n@@\n-a\n+b\n*** Update File: bad.ts\n@@\n-missing\n+x\n*** Update File: old.ts\n*** Move to: new.ts\n*** End Patch',
+    },
+    status: 'completed',
+    result: {
+      content: [{
+        type: 'text',
+        text: [
+          'Patch stopped after 1 of 3 operations.',
+          'Completed:',
+          'M /repo/src/new.ts',
+          'Failed:',
+          '- operation 2 (update /repo/bad.ts, patch line 6): hunk failed',
+          'Not executed:',
+          '- operation 3 (move /repo/old.ts)',
+        ].join('\n'),
+      }],
+      meta: { diffs: [{ path: '/repo/src/new.ts', oldText: 'a', newText: 'b' }], stopped: true },
+    },
+  }])
+  reg.put({ id: 'bg-skipped-move', title: '跳过移动验证', startedAt: 100 }, true)
+  const skippedMoveState = reg.query({ op: 'state', sessionId: 'bg-skipped-move' }, { kind: 'main' })
+  assert.deepEqual(skippedMoveState.modifiedFiles, ['/repo/src/new.ts'])
+
   // Worst-case JSON-escaped characters (\u0001 -> 6x expansion) with limit=1 still respect the 38,000-char cap.
   const esc = '\u0001'.repeat(300)
   const escapedSteps: Step[] = [
@@ -467,4 +533,59 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
   escReg.put({ id: 'bg-esc', title: esc, cwd: esc, startedAt: 100, resultPreview: esc.repeat(4) }, true)
   const escJson = JSON.stringify(escReg.query({ op: 'state', sessionId: 'bg-esc', limit: 1 }, { kind: 'main' }))
   assert.ok(escJson.length <= 38_000, `expected escaped JSON <= 38000 chars, got ${escJson.length}`)
+
+  // Legacy pre-upgrade trace.db never rewrites `steps` rows on startup or read, and `toolStepsOf` stays 100% read-only under concurrent write locks.
+  const legacyFile = path.join(dir, 'legacy-trace.db')
+  const rawLegacy = new DatabaseSync(legacyFile)
+  rawLegacy.exec(`CREATE TABLE steps (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+    call_id TEXT, name TEXT, args TEXT, text TEXT, status TEXT, result TEXT, PRIMARY KEY (session_id, seq)
+  );
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  INSERT INTO meta VALUES ('contract_version', '2');
+  CREATE TRIGGER forbid_steps_rewrite BEFORE UPDATE ON steps BEGIN SELECT RAISE(ABORT, 'must never rewrite legacy steps rows'); END;`)
+  rawLegacy.exec('BEGIN')
+  const ins = rawLegacy.prepare('INSERT INTO steps VALUES (?,?,?,?,?,?,?,?,?,?)')
+  ins.run('bg-legacy', 1, 110, 'tool', 'c1', 'write', JSON.stringify({ file_path: 'src/legacy.ts', content: 'abc' }), null, 'completed', 'null')
+  ins.run('bg-legacy', 2, 111, 'tool', 'c-ap', 'apply_patch', '{}', null, 'completed', JSON.stringify({ content: [{ type: 'text', text: 'Success. Updated the following files:\nA /repo/src/big-add.ts\nM /repo/src/new-m.ts' }] }))
+  for (let i = 0; i < 505; i += 1) {
+    ins.run('bg-legacy', 3 + i, 112 + i, 'tool', `v-${i}`, 'str_replace_editor', JSON.stringify({ command: 'view', path: `src/ro-${i}.ts` }), null, 'completed', 'null')
+  }
+  ins.run('bg-legacy', 600, 700, 'tool', 'c-abort', 'bash', JSON.stringify({ command: 'npm test' }), null, 'failed', JSON.stringify({ error: { name: 'AbortError', code: 'ABORTED' } }))
+  for (let i = 0; i < 70; i += 1) {
+    ins.run('bg-legacy', 601 + i, 701 + i, 'tool', `q-${i}`, 'read', JSON.stringify({ file_path: 'README.md' }), null, 'failed', JSON.stringify({ error: { name: 'AbortError', code: 'ABORTED_BEFORE_DISPATCH' } }))
+  }
+  ins.run('chat-old', 1, 50, 'tool', 'chat-1', 'apply_patch', '{}', null, 'completed', JSON.stringify({ content: 'Success.', meta: { diffs: [{ path: 'a', oldText: 'B'.repeat(200_000), newText: '' }] } }))
+  rawLegacy.exec('COMMIT')
+  rawLegacy.close()
+
+  const upgradedDb = openTraceDb({ file: legacyFile })
+  t.after(() => upgradedDb.close())
+  upgradedDb.recordSteps('bg-legacy', [{
+    seq: 671, at: 750, kind: 'tool', callId: 'c-new', name: 'edit',
+    args: { file_path: 'src/resumed.ts', old_string: 'x', new_string: 'y' },
+    status: 'completed',
+  }])
+  const writerLock = new DatabaseSync(legacyFile)
+  writerLock.exec('PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;')
+  t.after(() => { try { writerLock.exec('ROLLBACK') } catch {} writerLock.close() })
+
+  const legacyReg = createTaskRegistry({ now: () => 900, readSteps: (id, opts) => upgradedDb.toolStepsOf(id, opts) })
+  legacyReg.put({ id: 'bg-legacy', title: '旧库升级兼容', startedAt: 100, endedAt: 800, status: 'stopped' }, true)
+  const legacyState = legacyReg.query({ op: 'state', sessionId: 'bg-legacy' }, { kind: 'main' })
+  assert.deepEqual(legacyState.modifiedFiles, ['src/legacy.ts', '/repo/src/big-add.ts', '/repo/src/new-m.ts', 'src/resumed.ts'])
+  assert.equal(legacyState.checkpoint.interruptedStep?.seq, 600)
+  assert.equal(legacyState.checkpoint.interruptedStep?.status, 'stopped')
+
+  // Thought-first new sessions keep `from_seq = 0` so they stay on the narrow `step_meta` fast path.
+  traceDb.recordSteps('bg-thought-first', [
+    { seq: 1, at: 100, kind: 'thought', text: '先思考再执行' },
+    { seq: 2, at: 101, kind: 'tool', callId: 'w-1', name: 'write', args: { file_path: 'src/first.ts', content: 'ok' }, status: 'completed' },
+  ])
+  const checkRaw = new DatabaseSync(path.join(dir, 'trace.db'))
+  t.after(() => checkRaw.close())
+  assert.equal(
+    (checkRaw.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-thought-first') as { from_seq?: number } | undefined)?.from_seq,
+    0,
+  )
 })

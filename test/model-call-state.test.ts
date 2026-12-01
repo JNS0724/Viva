@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
-import { initialState, reduce } from '../src/renderer/state.ts'
+import { initialState, reduce, trimConversationWindow } from '../src/renderer/state.ts'
 import { traceItemByKey, traceItems } from '../src/renderer/selectors.ts'
 import { createTraceActions } from '../src/renderer/trace-actions.ts'
 import { renderDrawer } from '../src/renderer/view/drawer.ts'
@@ -676,5 +676,28 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     assert.equal((tasksContainer as unknown as FakeElement).querySelector('.trace-detail-view'), tpView)
     assert.equal((tasksContainer as unknown as FakeElement).querySelector('.trace-back'), tpBack)
     assert.equal(focused().count, focusCountAfterOpen, 'streaming frames must not repeatedly steal focus back to .trace-back')
+
+    // Sliding-window trim releases traceDetail when the inspected item is evicted, while keeping it if still inside window.
+    const manyEntries = Array.from({ length: 505 }, (_, idx) => ({ kind: 'thought' as const, ref: `th-${idx}`, at: 1000 + idx }))
+    const manyThoughts = manyEntries.map(entry => ({ id: entry.ref, text: entry.ref }))
+    const evicted = trimConversationWindow({
+      ...initialState,
+      conversationId: 'conv-trim',
+      phase: 'idle',
+      timeline: manyEntries,
+      thoughts: manyThoughts,
+      traceDetail: { key: 'thought-th-0-0', conversationId: 'conv-trim', loading: false, request: detail, error: null },
+    })
+    assert.equal(evicted.traceDetail, null, 'evicted trace item clears retained traceDetail payload')
+
+    const retained = trimConversationWindow({
+      ...initialState,
+      conversationId: 'conv-trim',
+      phase: 'idle',
+      timeline: manyEntries,
+      thoughts: manyThoughts,
+      traceDetail: { key: 'thought-th-504-504', conversationId: 'conv-trim', loading: false, request: detail, error: null },
+    })
+    assert.ok(retained.traceDetail !== null, 'in-window trace item keeps traceDetail')
   })
 })

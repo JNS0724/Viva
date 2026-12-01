@@ -210,7 +210,12 @@ export function trimConversationWindow(state: State): State {
     const thoughts = next.thoughts.filter(item => keptThoughts.has(item.id))
     const tools = Object.fromEntries(Object.entries(next.tools).filter(([id]) => keptTools.has(id)))
     const modelCalls = Object.fromEntries(Object.entries(next.modelCalls).filter(([id]) => keptModels.has(id)))
-    next = { ...next, timeline, thoughts, tools, modelCalls }
+    const clearDetail = Boolean(next.traceDetail && (!next.traceDetail.conversationId || next.traceDetail.conversationId === next.conversationId) && (() => {
+      const dash = next.traceDetail.key.lastIndexOf('-')
+      const prefix = dash > 0 ? next.traceDetail.key.slice(0, dash) : ''
+      return !prefix || !timeline.some(item => `${item.kind}-${item.ref}` === prefix)
+    })())
+    next = { ...next, timeline, thoughts, tools, modelCalls, ...(clearDetail ? { traceDetail: null } : {}) }
   }
   return next
 }

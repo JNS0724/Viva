@@ -449,7 +449,8 @@ function createDetailView(initialState: State, initialItem: TraceItem, initialHa
     const text = currentState.thoughts.find(row => row.id === entry.ref)?.text ?? ''
     let more = sectionEl.querySelector<HTMLButtonElement>('.trace-expand')
     if (!thoughtExpanded && text.length > TRACE_TEXT_PREVIEW_CHARS) {
-      pre.textContent = `${text.slice(0, TRACE_TEXT_PREVIEW_CHARS)}…`
+      const preview = `${text.slice(0, TRACE_TEXT_PREVIEW_CHARS)}…`
+      if (pre.textContent !== preview) pre.textContent = preview
       const label = t('trace.expand.content', { count: text.length })
       if (!more) {
         more = h('button', { class: 'btn-text trace-expand', type: 'button', text: label })
@@ -522,6 +523,7 @@ function createDetailView(initialState: State, initialItem: TraceItem, initialHa
   let currentTime = initialItem.time
   let currentTone = initialItem.tone
   let currentTitle = initialItem.title
+  let currentTimeline = initialState.timeline
 
   function update(nextState: State, nextItem: TraceItem, nextHandlers: DetailHandlers) {
     currentHandlers = nextHandlers
@@ -530,6 +532,7 @@ function createDetailView(initialState: State, initialItem: TraceItem, initialHa
     const detailChanged = nextDetail !== currentDetail
     const sourceChanged = nextSource !== currentSource
     const summaryChanged = nextItem.time !== currentTime || nextItem.tone !== currentTone || nextItem.title !== currentTitle
+    const timelineChanged = nextState.timeline !== currentTimeline
     currentState = nextState
     currentItem = nextItem
     currentDetail = nextDetail
@@ -537,6 +540,7 @@ function createDetailView(initialState: State, initialItem: TraceItem, initialHa
     currentTime = nextItem.time
     currentTone = nextItem.tone
     currentTitle = nextItem.title
+    currentTimeline = nextState.timeline
 
     if (sourceChanged || summaryChanged) {
       const model = modelNow()
@@ -560,7 +564,7 @@ function createDetailView(initialState: State, initialItem: TraceItem, initialHa
       return
     }
 
-    const nextRelated = linkSpec ? relatedItem(nextState, nextItem, linkSpec.kinds) : null
+    const nextRelated = timelineChanged ? (linkSpec ? relatedItem(nextState, nextItem, linkSpec.kinds) : null) : currentRelated
     if (entry.kind === 'thought') {
       if (sourceChanged) {
         updateThoughtInPlace()
