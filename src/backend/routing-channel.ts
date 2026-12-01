@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { emitDiagnostic, withOperation } from '../diagnostics/node/context.ts'
 import { safeDiagnosticReason } from '../diagnostics/contracts.ts'
 import { t } from '../shared/i18n/translate.ts'
-import { asBound, asDecide, asFast, asTaskRouted, type Decided, type TaskModality } from '../shared/request-routing/channel.ts'
+import { asBound, asDecide, asTaskRouted, type Decided, type TaskModality } from '../shared/request-routing/channel.ts'
 import type { RequestRuntime } from './request-runtime.ts'
 
 /**
@@ -14,8 +14,8 @@ import type { RequestRuntime } from './request-runtime.ts'
 const BIND_WAIT_MS = 3_000
 const TASK_ROUTE_WAIT_MS = 1_500
 
-/** The request runtime as the bridge uses it: each request taken as it is sent, each decision and fast-lane outcome passed on. */
-export type RoutingHandlers = Pick<RequestRuntime, 'receive' | 'decide' | 'fail' | 'noteFast' | 'endTurn'>
+/** The request runtime as the bridge uses it: each request taken as it is sent, and each decision passed on. */
+export type RoutingHandlers = Pick<RequestRuntime, 'receive' | 'decide' | 'fail' | 'endTurn'>
 
 export function createRoutingDesk({ send, handlers, timeoutMs = BIND_WAIT_MS, taskRouteTimeoutMs = TASK_ROUTE_WAIT_MS }: {
   send: (message: object) => void
@@ -101,16 +101,7 @@ export function createRoutingDesk({ send, handlers, timeoutMs = BIND_WAIT_MS, ta
       return
     }
     const decide = asDecide(message)
-    if (decide) { void answer(decide.id, { requestId: decide.requestId, sessionId: decide.sessionId, plan: decide.plan }); return }
-    const fast = asFast(message)
-    if (!fast) return
-    try {
-      withOperation('task.route', () => handlers.noteFast({ requestId: fast.requestId, sessionId: fast.sessionId, outcome: fast.outcome, reason: fast.reason, ms: fast.ms }),
-        { stage: 'settled', identities: { requestId: fast.requestId, sessionId: fast.sessionId } })
-    } catch (error) {
-      emitDiagnostic({ event: 'operation.progress', operation: 'task.route', stage: 'failed', reason: safeDiagnosticReason(error),
-        identities: { requestId: fast.requestId, sessionId: fast.sessionId } })
-    }
+    if (decide) { void answer(decide.id, { requestId: decide.requestId, sessionId: decide.sessionId, plan: decide.plan }) }
   }
 
   /** dsh is going away: nothing will answer a bind. */

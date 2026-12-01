@@ -110,12 +110,21 @@ function updateConversation(view: ConversationView, update: AcpUpdate, at: numbe
   }
 }
 
-function attachReceipt(messages: readonly ThreadMessage[], receipt: Receipt, offset = 0): ThreadMessage[] {
-  const last = messages[messages.length - 1]
+function attachReceipt(
+  messages: readonly ThreadMessage[],
+  receipt: Receipt,
+  offset = 0,
+  targetIndex = messages.length - 1,
+  insertIndex = messages.length,
+): ThreadMessage[] {
+  const last = targetIndex >= 0 ? messages[targetIndex] : undefined
   const problem = turnProblem(receipt.stopReason)
-  if (!problem && receipt.stopReason !== 'cancelled' && last?.role === 'assistant') return [...messages.slice(0, -1), { ...last, receipt }]
+  if (!problem && receipt.stopReason !== 'cancelled' && last?.role === 'assistant') {
+    return [...messages.slice(0, targetIndex), { ...last, receipt }, ...messages.slice(targetIndex + 1)]
+  }
   const text = problem ?? (receipt.stopReason === 'cancelled' ? t("state.this.turn.was.stopped") : t("state.no.text.response.this.turn"))
-  return [...messages, { id: `m${nextMessageSeq(messages, offset)}`, role: 'note', text, open: false, receipt }]
+  const note: ThreadMessage = { id: `m${nextMessageSeq(messages, offset)}`, role: 'note', text, open: false, receipt }
+  return [...messages.slice(0, insertIndex), note, ...messages.slice(insertIndex)]
 }
 
 /** The conversation's own actions: what is said, asked and done in it, and how its turns go. */
@@ -238,7 +247,18 @@ export const CONVERSATION_ACTIONS = {
   turn_end: (view, { stopReason, finalReply, at }) => {
     const closed = closeStreams(view)
     const turn = closed.turn ?? { startedAt: at, tools: 0, thoughts: 0 }
-    const last = closed.messages.slice(turn.messageCount ?? 0).at(-1)
+    const from = turn.messageCount ?? 0
+    const slice = closed.messages.slice(from)
+    let targetOffset = slice.length - 1
+    let insertOffset = slice.length
+    // Report turns never accept human steer: trailing steered user bubbles belong to the queued next HumanTurn.
+    if (turn.by === 'task') {
+      while (targetOffset >= 0 && slice[targetOffset]?.role === 'user' && slice[targetOffset]?.steered) {
+        insertOffset = targetOffset
+        targetOffset -= 1
+      }
+    }
+    const last = slice.length ? (targetOffset >= 0 ? slice[targetOffset] : undefined) : undefined
     const silentTask = stopReason === 'end_turn' && turn.by === 'task'
       && (!last || (last.role === 'assistant' && isSilentReply(last.text)))
     const reason = stopReason === 'end_turn' && finalReply === false && !silentTask ? 'no_response' : stopReason
@@ -246,8 +266,12 @@ export const CONVERSATION_ACTIONS = {
     const ended = { ...closed, phase: 'idle' as const, permission: null, question: null, secret: null, turn: null, stopUnconfirmed: stopReason === 'cancel_unconfirmed', lastReceipt: receipt, doneNotice: 'fresh' as const,
       completedTurn: { startedAt: turn.startedAt, endedAt: at } }
     // A task's result the model had nothing to add to: the turn leaves nothing in the conversation.
-    if (silentTask) return { ...ended, messages: last?.role === 'assistant' ? closed.messages.slice(0, -1) : closed.messages }
-    return { ...ended, messages: attachReceipt(closed.messages, receipt, closed.historyOffset ?? 0) }
+    if (silentTask) {
+      const removeAt = last?.role === 'assistant' ? from + targetOffset : -1
+      return { ...ended, messages: removeAt >= 0 ? [...closed.messages.slice(0, removeAt), ...closed.messages.slice(removeAt + 1)] : closed.messages }
+    }
+    const targetIndex = slice.length ? (targetOffset >= 0 ? from + targetOffset : -1) : closed.messages.length - 1
+    return { ...ended, messages: attachReceipt(closed.messages, receipt, closed.historyOffset ?? 0, targetIndex, from + insertOffset) }
   },
 
   /** Her done pose has played a while with nobody looking: it rests on its still, still 已完成. */

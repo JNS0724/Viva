@@ -10,29 +10,22 @@ import { stripLeadingTaskHeader } from '../../../src/shared/request-routing/task
  *   app → plugin  { type: 'steer', id, sessionId, text, source? }  what was said while the agent works
  *   plugin → app  { type: 'steer_result', id, ok, reason? }        reason when not ok: see REASONS
  *
- * A background task's result (lib/reports.ts), at most once and confirmed read:
+ * Background task report status & durable flush confirmation (lib/reports.ts):
  *
- *   app → plugin  { type: 'report', id, sessionId, reportId, token, text }   into the running turn, unless already there
- *   app → plugin  { type: 'report_status', id, sessionId, reportId, token }  how it stands, before the app opens a turn
- *   plugin → app  { type: 'report_result', id, status }              read · pending · none · steered · idle · missing · failed
- *   plugin → app  { type: 'report_read' | 'report_dropped', sessionId, reportId }   written and flushed, or lost
+ *   app → plugin  { type: 'report_status', id, sessionId, reportId, token }
+ *   plugin → app  { type: 'report_result', id, status }            read · pending · none · missing · failed
+ *   plugin → app  { type: 'report_written' | 'report_read' | 'report_dropped', sessionId, reportId }
  */
 export const REASONS = Object.freeze({
-  /** The agent is not running a turn (it just ended): the app sends the words as a new question instead. */
   idle: 'idle',
-  /** No live agent for that session. */
   missing: 'missing',
-  /** dsh refused the words (closing, disposed); the app says it could not send them. */
   failed: 'failed',
 })
 const MAX_ID_CHARS = 128
 const MAX_TEXT_CHARS = 20_000
-// A user message on the wire also includes quoted request markers, routing and memory receipts.
 const MAX_STEER_WIRE_CHARS = MAX_TEXT_CHARS * 2
 
-/** Why the words did not reach the turn. */
 export type SteerReason = (typeof REASONS)[keyof typeof REASONS]
-/** What arrives over IPC: anything at all, so every field is checked before it is used. */
 type Incoming = any
 
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
@@ -77,13 +70,7 @@ function parseSteerSource(raw: unknown, wireText: string): SteerMessageSource | 
   return null
 }
 
-/**
- * @param port the IPC channel to the app
- * @param steer null once dsh has the words
- */
-/** The report requests (lib/reports.ts createReportDesk): null when no live agent has that session. */
 export interface ReportHandlers {
-  deliver: (sessionId: string, reportId: string, token: string, text: string) => Promise<string | null>
   status: (sessionId: string, reportId: string, token: string) => Promise<string | null>
 }
 
@@ -93,23 +80,22 @@ export function createSteerChannel(
   log: (message: string) => void,
   reports: ReportHandlers | null = null,
 ): { close: () => void } {
-  function onReport(message: Incoming) {
-    if (!isText(message.id, MAX_ID_CHARS)) return log('ignored a report request without an id')
+  function onReportStatus(message: Incoming) {
+    if (!isText(message.id, MAX_ID_CHARS)) return log('ignored a report_status request without an id')
     const reply = (status: string) => port.send({ type: 'report_result', id: message.id, status })
     const valid = reports && isText(message.sessionId, MAX_ID_CHARS) && isReportId(message.reportId) && isToken(message.token)
-      && (message.type === 'report_status' || isText(message.text, MAX_STEER_WIRE_CHARS))
     if (!valid) return reply(REASONS.failed)
-    const asked = message.type === 'report'
-      ? reports.deliver(message.sessionId, message.reportId, message.token, message.text)
-      : reports.status(message.sessionId, message.reportId, message.token)
-    asked.then((status) => reply(status ?? REASONS.missing), (err: any) => {
-      log(`could not handle a report: ${err?.message ?? err}`)
-      reply(REASONS.failed)
-    })
+    reports.status(message.sessionId, message.reportId, message.token).then(
+      (status) => reply(status ?? REASONS.missing),
+      (err: any) => {
+        log(`could not handle report_status: ${err?.message ?? err}`)
+        reply(REASONS.failed)
+      },
+    )
   }
 
   function onMessage(message: Incoming) {
-    if (message?.type === 'report' || message?.type === 'report_status') return onReport(message)
+    if (message?.type === 'report_status') return onReportStatus(message)
     if (message?.type !== 'steer') return
     if (!isText(message.id, MAX_ID_CHARS)) return log('ignored a steer without an id')
     const reply = (reason: SteerReason | null) => port.send({ type: 'steer_result', id: message.id, ok: !reason, ...(reason ? { reason } : {}) })

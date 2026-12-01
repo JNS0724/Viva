@@ -3,7 +3,24 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Context } from '@deepseek-ai/cordis'
 import { installAssistantStream } from '../plugins/routing/lib/assistant-stream.ts'
-import { admitFastNotice, admitReport, atStep, claimFast, decide, decisionProblem, EMPTY_LEDGER, hasOpenWork, hasPendingRequest, hasSpeakingRequest, mayShow, register, repairs, settleFast, settleSpoken, statusOfPlan } from '../plugins/routing/lib/ledger.ts'
+import {
+  admitReport,
+  atStep,
+  decide,
+  dequeue,
+  EMPTY_LEDGER,
+  enqueue,
+  hasHumanRequest,
+  hasOpenWork,
+  hasPendingRequest,
+  hasQueuedOrPendingRequest,
+  hasSpeakingRequest,
+  mayShow,
+  register,
+  repairs,
+  settleSpoken,
+  statusOfPlan,
+} from '../plugins/routing/lib/ledger.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
 import { withRequestSource } from '../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../src/shared/request-routing/message-kind.ts'
@@ -32,20 +49,33 @@ test('a plan sets what follows: answer, ask, act on an app tool, or hand over; a
   assert.equal(hasOpenWork(decide(handed, 'r-2', 'answering')), true)
 })
 
-test('the fast lane claims an interjection first; the agent may not commit it meanwhile; deferring gives it back', () => {
-  const claimed = claimFast(EMPTY_LEDGER, 'r-1')!
-  assert.equal(hasPendingRequest(claimed), true, 'fast-lane undecided request blocks peek consumption')
-  assert.equal(claimed.requests['r-1']!.seen, false, 'not yet in session context')
-  assert.equal(claimFast(claimed, 'r-1'), null)
-  const seenClaimed = register(claimed, 'r-1')
-  assert.deepEqual([seenClaimed.requests['r-1']!.status, seenClaimed.requests['r-1']!.seen], ['fast', true], 'seen in the conversation later, it stays the fast lane\'s and is marked seen')
-  assert.equal(register(seenClaimed, 'r-1'), seenClaimed)
-  assert.match(String(decisionProblem(claimed, 'r-1')), /调度处理/)
-  assert.equal(settleFast(claimed, 'r-1', null).requests['r-1']!.status, 'pending')
-  assert.equal(settleFast(claimed, 'r-1', 'handed').requests['r-1']!.status, 'handed')
-  const undone = settleFast(atStep(claimed, 3), 'r-1', statusOfPlan(['start'], true)).requests['r-1']!
-  assert.deepEqual([undone.status, undone.decidedAt], ['answering', 3], 'decided by the host but not done: the agent says so, it does not route it again')
-  assert.equal(decisionProblem(settleFast(claimed, 'r-1', 'answering'), 'r-1'), null, 'the host refuses a second commit; nothing here pretends otherwise')
+test('three-stage inbox -> step -> routed lifecycle preserves current-step output while holding turn finality open for queued steer', () => {
+  // Step 1 hands r-1 over, while r-2 is already queued in `inbox.nextStep` (`seen: false`).
+  let ledger = decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'answering')
+  ledger = atStep(ledger, 2)
+  assert.equal(mayShow(ledger, 2), true, 'Step 2 answers r-1')
+
+  // Mid-step steer places r-2 into `inbox.nextStep` (`enqueue`):
+  const withQueued = enqueue(ledger, 'r-2')
+  assert.equal(withQueued.requests['r-2']?.seen, false)
+  assert.equal(hasPendingRequest(withQueued), false, 'unseen next-step steer does not block current-step peek tools')
+  assert.equal(hasQueuedOrPendingRequest(withQueued), true)
+  assert.equal(mayShow(withQueued, 2), true, 'current step output stays visible until Step 3 admits r-2')
+
+  // If r-1 was `handed`, a queued r-2 in `inbox.nextStep` keeps `hasOpenWork` true so `concludeTurn` is not called early:
+  const handedWithQueued = enqueue(decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'handed'), 'r-2')
+  assert.equal(hasOpenWork(handedWithQueued), true)
+  assert.deepEqual(repairs(handedWithQueued, 2).retry, [], 'unseen next-step requests are not repair-reminded before entering context')
+
+  // Discarding inbox before Step 3 removes unseen r-2 cleanly, while seen requests are never dequeued:
+  const discarded = dequeue(handedWithQueued, 'r-2')
+  assert.equal(hasOpenWork(discarded), false)
+  assert.equal(dequeue(handedWithQueued, 'r-1'), handedWithQueued)
+
+  // Admitting r-2 into Step 3 (`register`) marks `seen: true`, gating Step 3 text and peeks until routed:
+  const inStep3 = register(atStep(withQueued, 3), 'r-2')
+  assert.equal(hasPendingRequest(inStep3), true)
+  assert.equal(mayShow(inStep3, 3), false)
 })
 
 test('undecided requests are reminded at most twice, then left for the host to fail', () => {
@@ -60,8 +90,18 @@ test('undecided requests are reminded at most twice, then left for the host to f
   assert.equal(hasOpenWork(last.ledger), false)
 })
 
-test('the main agent\'s tools: route, context and app queries free; dir-peek once pre-route; peek gated on reply; app changes need a grant each; execution never', () => {
+test('the main agent\'s tools: route, context and app queries free; commit_route denied on report-only turns; peeks and app changes gated', () => {
   assert.equal(layerOf('commit_route'), 'route')
+  assert.equal(admit(INITIAL_TURN_GRANTS, 'commit_route').allowed, true)
+  const reportOnlyCheck = admit(INITIAL_TURN_GRANTS, 'commit_route', { reportOnly: true })
+  assert.equal(reportOnlyCheck.allowed, false, 'report-only turn refuses commit_route')
+  assert.match(String(reportOnlyCheck.reason), /汇报轮/)
+
+  const reportLedger = admitReport(EMPTY_LEDGER)
+  assert.equal(hasHumanRequest(reportLedger), false)
+  assert.equal(admit(INITIAL_TURN_GRANTS, 'get_background_task', { reportOnly: true }).allowed, true)
+  assert.equal(admit(INITIAL_TURN_GRANTS, 'get_session_state', { reportOnly: true }).allowed, true)
+
   for (const tool of ['memory_recall', 'memory_read', 'memory_node_search', 'list_background_tasks', 'get_background_task', 'get_session_state']) {
     assert.equal(layerOf(tool), 'context')
     assert.ok(MAIN_SCOPE.includes(tool))
@@ -181,71 +221,32 @@ test('classifyMainUserMessage separates human prompts/steers from background rep
   assert.equal(classifyMainUserMessage({ kind: 'viva-unattended' }, '定时运行'), 'other')
 })
 
-test('a background task report keeps the turn open and allowed to speak across handed requests until settled', () => {
-  // Path 1: Step 1 hands over r-1, then a report arrives for Step 2.
-  let ledger = decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'handed')
-  assert.equal(hasOpenWork(ledger), false)
-  assert.equal(mayShow(atStep(ledger, 2), 2), false, 'without a report, a handed turn speaks no more')
-  ledger = admitReport(atStep(ledger, 2))
-  assert.equal(hasOpenWork(ledger), true)
-  assert.equal(hasSpeakingRequest(ledger), false)
-  assert.equal(mayShow(ledger, 2), true, 'the report arrived after commit_route and may speak in Step 2')
-  ledger = settleSpoken(ledger)
-  assert.equal(hasOpenWork(ledger), false)
-  assert.equal(mayShow(atStep(ledger, 3), 3), false, 'once spoken, nothing remains open')
-
-  // Path 2: A report turn starts in Step 1, user steers r-2 in Step 2, commit_route hands r-2 over, Step 3 speaks.
-  let inReport = admitReport(atStep(EMPTY_LEDGER, 1))
-  assert.equal(mayShow(inReport, 1), true)
-  inReport = register(atStep(inReport, 2), 'r-2')
-  assert.equal(mayShow(inReport, 2), false, 'pending interjection holds text back until routed')
-  inReport = decide(inReport, 'r-2', 'handed')
-  assert.equal(mayShow(inReport, 2), false, 'the step that called commit_route never shows text')
-  assert.equal(hasOpenWork(inReport), true, 'concludeTurn must not cut off the unspoken report')
-  assert.equal(hasSpeakingRequest(inReport), false)
-  inReport = atStep(inReport, 3)
-  assert.equal(mayShow(inReport, 3), true, 'Step 3 summarizes the report and mentions the handover')
-  assert.equal(hasOpenWork(settleSpoken(inReport)), false)
-
-  // Fast-lane interleavings:
-  // 1) A fast-lane claim arriving for the NEXT step before the current report step starts streaming (`seen: false`)
-  //    does NOT silence the current step's report summary; once DSH commits the request into Step 2 (`register` -> `seen: true`),
-  //    an undecided `'fast'` or `'pending'` request gates Step 2 so mid-step deferral cannot leak routing drafts.
-  const preStreamFast = claimFast(admitReport(atStep(EMPTY_LEDGER, 1)), 'r-fast')!
-  assert.equal(mayShow(preStreamFast, 1), true, 'next-step fast claim has not entered Step 1 context yet')
-  const fastInStep2 = register(atStep(preStreamFast, 2), 'r-fast')
-  assert.equal(mayShow(fastInStep2, 2), false, 'once in Step 2 context, undecided fast claim gates Step 2')
-  const fastDeferred = settleFast(fastInStep2, 'r-fast', null)
-  assert.equal(mayShow(fastDeferred, 2), false)
-  // 2) Once the fast lane settles as `handed`, an unspoken report or fast-lane notice speaks cleanly.
-  const withFast = settleFast(fastInStep2, 'r-fast', 'handed')
-  assert.equal(mayShow(withFast, 2), true)
-  // 3) End-to-end stream gate: async fast claim before Step 1 stream start still shows Step 1's report summary AND Step 2's fastNotice confirmation.
+test('assistant stream latches per-attempt gate visibility across mid-stream next-step steering and orders handover notices chronologically', () => {
   const committedEvents: Array<{ type: string, seq: number, surfaceOp: string, data: object }> = []
   const sentFrames: Array<Record<string, unknown>> = []
-  const session = { id: 's-fast', seq: 0, snapshotEvents: () => committedEvents }
+  const session = { id: 's-main', seq: 0, snapshotEvents: () => committedEvents }
   const agent = { session }
   const ctxBus = Object.assign(new EventEmitter(), { agents: { get: () => agent }, effect() {} })
   const portBus = Object.assign(new EventEmitter(), { connected: true, send: (frame: Record<string, unknown>) => { sentFrames.push(frame); return true } })
-  let streamLedger = admitReport(atStep(EMPTY_LEDGER, 1))
-  installAssistantStream(ctxBus as unknown as Context, portBus as unknown as NodeJS.Process, (_sid, step) => mayShow(streamLedger, step), () => { streamLedger = settleSpoken(streamLedger) })
-  portBus.emit('message', { type: 'assistant_stream_bind', version: 1, operation: 'op-1', sessionId: 's-fast' })
-  // Interjection arrives and is claimed by fast lane AFTER Step 1 inputs were read, BEFORE Step 1 stream starts:
-  streamLedger = claimFast(streamLedger, 'r-next')!
-  const emitStep = (step: number, text: string) => {
-    ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'start', turn: 1, step, attemptId: step } })
-    const ev = { type: 'assistant/message', seq: session.seq++, surfaceOp: 'append', data: { turn: 1, step, message: { content: [{ type: 'text', text }] } } }
-    committedEvents.push(ev)
-    ctxBus.emit('session/event', session, ev)
-    ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'end', turn: 1, step, attemptId: step, outcome: { kind: 'committed', seq: ev.seq, eventType: ev.type } } })
-  }
-  emitStep(1, '后台任务摘要')
-  assert.equal(streamLedger.reportPending, false, 'Step 1 report summary was shown and settled reportPending')
-  // Step 2: fast lane settled as handed, DSH commits r-next (`register`) + fastNotice (`admitFastNotice`):
-  streamLedger = admitFastNotice(register(atStep(settleFast(streamLedger, 'r-next', 'handed'), 2), 'r-next'))
-  emitStep(2, '插话已交给后台')
+  let streamLedger = decide(register(atStep(EMPTY_LEDGER, 1), 'r-1'), 'r-1', 'answering')
+  const stream = installAssistantStream(ctxBus as unknown as Context, portBus as unknown as NodeJS.Process, (_sid, step) => mayShow(streamLedger, step), () => { streamLedger = settleSpoken(streamLedger) })
+  portBus.emit('message', { type: 'assistant_stream_bind', version: 1, operation: 'op-1', sessionId: 's-main' })
+
+  // Step 2 starts streaming r-1's answer, and mid-stream r-2 enters `inbox.nextStep` (`enqueue`):
+  streamLedger = atStep(streamLedger, 2)
+  ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'start', turn: 1, step: 2, attemptId: 2 } })
+  streamLedger = enqueue(streamLedger, 'r-2')
+  const ev2 = { type: 'assistant/message', seq: session.seq++, surfaceOp: 'append', data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: '第一件事的完整回答' }] } } }
+  committedEvents.push(ev2)
+  ctxBus.emit('session/event', session, ev2)
+  ctxBus.emit('agent/assistant-stream', { agent, frame: { type: 'end', turn: 1, step: 2, attemptId: 2, outcome: { kind: 'committed', seq: ev2.seq, eventType: ev2.type } } })
+
+  // Step 3 routes r-2 as `start` with a `notice`:
+  streamLedger = decide(register(atStep(streamLedger, 3), 'r-2'), 'r-2', 'handed')
+  stream.announce('s-main', '第二件事已交给后台任务处理。', 'r-2')
+
   portBus.emit('message', { type: 'assistant_stream_flush', version: 1, operation: 'op-1' })
   const flushed = sentFrames.at(-1) as { messages?: Array<{ blocks: Array<{ text: string }> }>, finalReply?: boolean }
-  assert.deepEqual(flushed.messages?.map(m => m.blocks.map(b => b.text).join('')), ['后台任务摘要', '插话已交给后台'])
+  assert.deepEqual(flushed.messages?.map(m => m.blocks.map(b => b.text).join('')), ['第一件事的完整回答', '第二件事已交给后台任务处理。'])
   assert.equal(flushed.finalReply, true)
 })

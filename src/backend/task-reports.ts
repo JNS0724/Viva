@@ -10,32 +10,13 @@ import type { ReportState } from './steer-channel.ts'
 /**
  * Results back to the main conversation (system-design §11.5): when a background task's run ends, a `report`
  * effect is queued with its end (task-runtime.ts, effects.ts), keyed by the run (`reportId`), so it is still there
- * after a restart. The model is given a note (which task, how it ended, the end of what it said) and decides what to
- * tell the user:
- *
- * The main conversation owns the background tasks, whatever topic it is on now: a result goes to it, the note saying
- * what the task was asked and the topic it was started from, so the model can place it.
- *
- * - A turn is running: the note goes into that turn (viva-steer), which takes it at its next step.
- * - It is idle: a turn of its own is opened with the note (reports due together share it).
- * - A run asked again or taken up since is let go.
- *
- * A report is done only once it is read: its message written in the session's history and flushed (viva-steer
- * `report_read`, then `finish`). Each try first asks how it stands, so one already there is never sent again; one
- * lost (the turn stopped first) is sent again once the conversation is idle.
- *
- * A pass is bound to the conversation and session it began on: after every answer it waits for, and before anything
- * is sent, it checks again that they are the same, the run not superseded and the effect still queued at its
- * generation. Anything changed, the report waits for a pass of its own.
+ * after a restart. Reports never steer into a running foreground turn; once the main conversation is idle and no
+ * human prompt is queued ahead of it, an isolated `ReportTurn` is opened with the gathered batch.
  */
 
-/** A task that ended, as the note gives it; `token` is its report's, by which the note is known (plugins/steer/lib/reports.ts). */
 export interface EndedTask {
   taskId: string, title: string, status: string, host: string | null, output: string, token?: string
-  /** Whether `output` was already windowed into head + tail when queued. */
   outputTruncated?: boolean
-  /** Its background, for a note given while the conversation is on another topic: what it was asked (its purpose),
-   * the topic it was started from, when and by whom. */
   request?: string, topic?: string | null, startedAt?: number | null, by?: 'agent' | 'user' | 'schedule' | null
 }
 
@@ -53,49 +34,32 @@ export const reportsOf = (taskId: string): string => `${taskId}:`
 /** What a report keeps, from the moment the run ended: enough to word its note after a restart. */
 export interface ReportPayload {
   taskId: string, runId: string, title: string, status: string, host: string | null, output: string
-  /** Workspace folder when the run has no persistent history segment of its own (e.g. a scheduled run). */
   cwd?: string | null
-  /** True when `output` already contains the head+tail window with an omission marker. */
   outputTruncated?: boolean
-  /** The task run's immutable readset, and sources used in the report header. */
-  /** A random secret kept with the report, by which its note is known again (plugins/steer/lib/reports.ts). */
   token?: string
-  /** What the task was asked (its words, the start of them), and the title of the topic it was started from. */
   request?: string, topic?: string | null
-  /** When it was started, and by whom: the model (start_background_task), a schedule, or 'user' from before 后台做 was removed. */
   startedAt?: number | null, by?: 'agent' | 'user' | 'schedule' | null
-  /** The session it was delivered to (steered in, or a turn opened), kept before it is sent: asked there first after. */
   deliveredTo?: string | null
-  /** Unsaved foreground conversation snapshot when delivered to a blank topic not yet written to `conversations`. */
   deliveredConversation?: Conversation | null
-  /** How it went there: into a running turn, or a turn of its own. */
+  /** Kept optional `'steer'` union for lossless rendering/recovery of historical rows persisted before turn isolation. */
   via?: 'steer' | 'turn'
-  /** When its record came (ms): drawn as the note was written, written so when read (report-records.ts). */
   recordedAt?: number
-  /** First user message following the opening report, if it raced the report receipt. */
   beforeSource?: string
 }
-/** The start of what a task was asked, as much as a report keeps and its note gives. */
+
 export const REQUEST_CHARS = 1000
-/** Head + tail window budgets for `<task-output>`: preserve both leading summary and trailing evidence/errors. */
 export const REPORT_OUTPUT_HEAD_CHARS = 1000
 export const REPORT_OUTPUT_TAIL_CHARS = 1400
 export const REPORT_OUTPUT_MAX_CHARS = REPORT_OUTPUT_HEAD_CHARS + REPORT_OUTPUT_TAIL_CHARS
-/** Schedule runs close their unattended session on completion, so the report record preserves the full output while the model prompt stays bounded within steer/prompt wire limits. */
 export const SCHEDULE_REPORT_HEAD_CHARS = 7_500
 export const SCHEDULE_REPORT_TAIL_CHARS = 7_500
 export const SCHEDULE_REPORT_MAX_CHARS = SCHEDULE_REPORT_HEAD_CHARS + SCHEDULE_REPORT_TAIL_CHARS
 export const SCHEDULE_RECORD_HEAD_CHARS = 90_000
 export const SCHEDULE_RECORD_TAIL_CHARS = 89_000
 export const SCHEDULE_RECORD_MAX_CHARS = 180_000
-/** Batch limits for opening an idle report turn or steering into a busy turn so a backlog never blows up model context. */
 export const MAX_REPORTS_PER_TURN = 10
 export const MAX_TURN_NOTE_CHARS = 80_000
-export const MAX_STEER_REPORTS_PER_TURN = 5
-export const MAX_STEER_TURN_CHARS = 45_000
-/** Maximum native status() RPC probes issued in a single effects pass so a large backlog never stalls the channel. */
 export const MAX_STATUS_PROBES_PER_PASS = 20
-/** Maximum time an idle report turn waits while the user is actively typing in the composer. */
 export const TYPING_DEFER_MS = 8_000
 
 const STATUS_WORDS: Readonly<Record<string, string>> = { done: '做完了', stopped: '停下了', error: '出错了' }
@@ -178,54 +142,25 @@ function composeNote(tasks: readonly EndedTask[], blocks: readonly string[], { i
   ].join('\n\n')
 }
 
-/**
- * Model instruction, not UI copy: what the model is given of tasks that ended, independent of the interface language.
- * `inTurn`: put into a turn running on something else, rather than a turn of its own.
- * `fullOutput`: preserve full schedule output verbatim for the persisted conversation `report_records` entry.
- */
 export function noteFor(tasks: readonly EndedTask[], { inTurn = false, fullOutput = false } = {}): string {
   return composeNote(tasks, tasks.map((task) => taskBlock(task, { fullOutput })), { inTurn })
 }
 
 export interface TaskReportsDeps {
-  /** The conversation on screen: the main conversation, which every report goes to, whatever topic it is on. */
   currentConversation: () => string
-  /** The main conversation's session now (acp-bridge.ts currentSession); null while there is none. */
   session: () => string | null
-  /** Snapshot of the foreground conversation when it has not been saved to `conversations` yet, so crash recovery can still record a read receipt. */
   unsavedConversation?: (sessionId: string) => Conversation | null
-  /** Whether that run's result is moot: the task asked again or taken up since (task-runtime.ts superseded). */
   superseded: (taskId: string, runId: string) => boolean | Promise<boolean>
-  /** Whether the effect is still queued at the generation this pass took (effects.ts holds). */
   holds?: (effect: Effect) => boolean
-  /** A locally submitted opening prompt can be absent from the native catalog until its first message is written. */
   opening?: (reportId: string) => boolean
-  /** The main conversation now: free for a turn, running one (a report goes into it), or not to be reached. */
   conversation: () => 'idle' | 'busy' | 'away' | Promise<'idle' | 'busy' | 'away'>
-  /** Identifier of the currently running foreground turn when `conversation()` is `'busy'`, so repeated wakes share one steer budget. */
-  activeTurnId?: () => string | null
-  /** Whether the user is actively typing in the composer; defers opening a new idle report turn briefly. */
   typing?: () => boolean
-  /** Clock for bounding the typing deferral window. */
   now?: () => number
-  /** Schedule a future wake when an idle report defers for typing or a capped status sweep needs another slice. */
   wakeLater?: (ms: number) => void
-  /** Invoked when a runner pass begins so any pending slice timer can be disarmed before re-evaluating at pass end. */
   onPassStart?: () => void
-  /** Whether a report's context can be used in the receiving session. */
-  /** How a report stands in a session (acp-bridge.ts reportStatus). */
   status: (session: string, reportId: string, token: string) => Promise<ReportState>
-  /** A report into that session's running turn, unless it is there already (acp-bridge.ts deliverReport). */
-  deliver: (session: string, reportId: string, token: string, text: string, taskId: string, held: () => boolean, cwd?: string | null) => Promise<ReportState>
-  /** Opens a turn with the note in the main conversation; false when it could not be opened now. */
   report: (note: string, reports: ReadonlyArray<Pick<ReportPayload, 'taskId' | 'cwd'> & { reportId: string }>, held: () => boolean) => boolean | Promise<boolean>
-  /** Writes what a try learned into the effect at its generation (effects.ts amend); false when it is gone. */
   amend: (effect: Effect<ReportPayload>, payload: ReportPayload) => boolean
-  /**
-   * A report found read: its record kept in the conversation it went to, then it is done (report-records.ts read). The
-   * same as for viva-steer's `report_read`, so a report read before a restart gets its record too. One that throws
-   * (the record could not be kept) is tried again after a wait.
-   */
   onRead: (effect: Effect<ReportPayload>) => void
 }
 
@@ -236,27 +171,29 @@ const endedOf = (effect: Effect<ReportPayload>): EndedTask => {
     request: payload.request ?? '', topic: payload.topic ?? null, startedAt: payload.startedAt ?? null, by: payload.by ?? null }
 }
 
-/**
- * The runner of the `report` effects (effects.ts). A report is only `done` once read; delivered, it waits for that
- * (`finish` on viva-steer's `report_read`); failed to be asked, it is tried again later.
- *
- * A report delivered before is asked about where it went first (`deliveredTo`, kept before sending), even when the
- * conversation has moved to another topic since: there, read is done and pending waits; only one lost there is sent
- * again, to the main conversation as it is now. A report queued before tokens (#84) has one made and kept before it
- * is first sent, so every later try knows it by the same token.
- */
 export type TaskReportsRunner = Runner & {
-  /** Marks a specific report key for immediate front-of-line re-probing (e.g. on viva-steer `report_dropped`). */
   onDropped: (reportId: string) => void
-  /** Advances the sweep epoch on an external wake so every queued item is probed at least once after that event. */
   onExternalWake: () => void
 }
 
-export function createTaskReports({ currentConversation, session, unsavedConversation = () => null, superseded, holds = () => true, opening = () => false, conversation,
-  activeTurnId = () => null, typing = () => false, now = Date.now, wakeLater = () => {}, onPassStart = () => {}, status, deliver, report, amend, onRead }: TaskReportsDeps): TaskReportsRunner {
-  /** effect.key → timestamp when an idle report first deferred for an actively typing composer. */
+export function createTaskReports({
+  currentConversation,
+  session,
+  unsavedConversation = () => null,
+  superseded,
+  holds = () => true,
+  opening = () => false,
+  conversation,
+  typing = () => false,
+  now = Date.now,
+  wakeLater = () => {},
+  onPassStart = () => {},
+  status,
+  report,
+  amend,
+  onRead,
+}: TaskReportsDeps): TaskReportsRunner {
   const typingDeferSince = new Map<string, number>()
-  /** Monotonic external-wake epoch and last epoch at which each queued key+generation was probed. */
   let sweepEpoch = 0
   const probedEpoch = new Map<string, { generation: number, epoch: number }>()
   const priorityKeys = new Set<string>()
@@ -264,20 +201,7 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
     const entry = probedEpoch.get(effect.key)
     return entry && entry.generation === effect.generation ? entry.epoch : -1
   }
-  /** Cumulative steer budget shared across repeated wakes within the same busy foreground turn. */
-  let busyBudget: { key: string, sentKeys: Set<string>, chars: number } = { key: '', sentKeys: new Set(), chars: 0 }
-  const budgetFor = (sessionKey: string, turnId: string | null) => {
-    const nextKey = `${sessionKey}:${turnId ?? 'busy'}`
-    if (busyBudget.key !== nextKey) busyBudget = { key: nextKey, sentKeys: new Set(), chars: 0 }
-    return busyBudget
-  }
-  const creditBudget = (sessionKey: string, turnId: string | null, effectKey: string, chars: number) => {
-    const current = budgetFor(sessionKey, turnId)
-    if (!current.sentKeys.has(effectKey)) {
-      current.sentKeys.add(effectKey)
-      current.chars += chars
-    }
-  }
+
   const runner: Runner = (effects: readonly Effect[]) => withOperation('task.report', async () => {
     onPassStart()
     const outcomes = new Map<string, Outcome>()
@@ -286,7 +210,6 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
     const mine: Array<Effect<ReportPayload>> = []
     for (const effect of effects as ReadonlyArray<Effect<ReportPayload>>) {
       const { taskId, runId } = effect.payload
-      // Superseded (asked again, taken up, closed): let go. Any other goes to the main conversation, on any topic.
       if (await superseded(taskId, runId)) {
         probedEpoch.delete(effect.key)
         priorityKeys.delete(effect.key)
@@ -307,25 +230,16 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
     for (const key of typingDeferSince.keys()) if (!mineKeys.has(key)) typingDeferSince.delete(key)
 
     const state = await conversation()
-    const passTurn = state === 'busy' ? activeTurnId() : null
-    if (state !== 'busy') {
-      if (busyBudget.key) busyBudget = { key: '', sentKeys: new Set(), chars: 0 }
-    } else if (bound) {
-      budgetFor(bound, passTurn)
-    }
     if (state === 'away' || !bound) {
       probedEpoch.clear()
       for (const effect of mine) outcomes.set(effect.key, 'wait')
       return outcomes
     }
-    const sameBusyTurn = () => activeTurnId() === passTurn
-    /** Still this pass's moment: the same conversation and session, the run not superseded, its effect still queued. */
     const still = async (effect: Effect<ReportPayload>) => {
       if (currentConversation() !== here || session() !== bound || !holds(effect)) return false
       const obsolete = await superseded(effect.payload.taskId, effect.payload.runId)
       return !obsolete && currentConversation() === here && session() === bound && holds(effect)
     }
-    /** The effect with what this try learned, kept first; null when it could not be kept (its generation gone). */
     const held = (effect: Effect<ReportPayload>) => currentConversation() === here && session() === bound && holds(effect)
     const fields = (effect: Effect<ReportPayload>) => ({ identities: { jobId: effect.key, generation: effect.generation,
       taskId: effect.payload.taskId, taskRunId: effect.payload.runId }, metrics: { attempt: effect.attempts } })
@@ -335,7 +249,6 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
       return { ...effect, payload }
     }
 
-    /** Read: its record kept, and so done (onRead); not kept now (the database busy), tried again after a wait. */
     const readOutcome = (effect: Effect<ReportPayload>): Outcome => {
       try {
         onRead(effect)
@@ -343,7 +256,6 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
         return 'wait'
       } catch (error) {
         emitDiagnostic({ ...fields(effect), event: 'operation.progress', operation: 'task.report', stage: 'waiting', reason: safeDiagnosticReason(error) })
-        // Said where it failed (compose.ts onRead); here only when to try again.
         return 'retry'
       }
     }
@@ -361,7 +273,7 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
         if (currentAt - since >= TYPING_DEFER_MS) priorityKeys.add(deferredKey)
       }
     }
-    const turnCap = state === 'busy' ? MAX_STEER_REPORTS_PER_TURN : MAX_REPORTS_PER_TURN
+
     let freshProbes = 0
     let settledFreshProbes = 0
     let totalProbes = 0
@@ -372,7 +284,8 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
       .map(({ effect }) => effect)
     const unsent: Array<Effect<ReportPayload>> = []
     for (const original of orderedMine) {
-      if (!original.payload.deliveredTo && freshProbes - settledFreshProbes >= turnCap) {
+      // While the main conversation is busy, never probe or prepare fresh unsent reports: they wait for idle.
+      if (!original.payload.deliveredTo && (state === 'busy' || freshProbes - settledFreshProbes >= MAX_REPORTS_PER_TURN)) {
         outcomes.set(original.key, 'wait')
         continue
       }
@@ -385,21 +298,14 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
       probedEpoch.set(original.key, { generation: original.generation, epoch: passEpoch })
       if (wasFresh) freshProbes += 1
       totalProbes += 1
-      // A token before anything else, kept: the same on every try from now on.
       const effect = original.payload.token ? original : kept(original, { ...original.payload, token: randomUUID().replaceAll('-', '') })
       if (!effect) { outcomes.set(original.key, 'wait'); continue }
       const token = effect.payload.token as string
       const where: string = effect.payload.deliveredTo ?? bound
-      const now = await still(effect) ? await withOperation('task.report', () => status(where, effect.key, token),
+      const nowState = await still(effect) ? await withOperation('task.report', () => status(where, effect.key, token),
         { ...fields(effect), stage: 'recovering', identities: { ...fields(effect).identities, sessionId: where } }) : 'unavailable'
       if (!await still(effect)) outcomes.set(effect.key, 'wait')
-      // Read: done once its record is kept (onRead), not before; kept where it was read, which is where it went (one
-      // queued before `deliveredTo` was kept says so now).
-      else if (now === 'read') {
-        if (state === 'busy' && sameBusyTurn() && where === bound && effect.payload.via === 'steer'
-          && !budgetFor(bound, passTurn).sentKeys.has(effect.key)) {
-          creditBudget(bound, passTurn, effect.key, noteFor([endedOf(effect)], { inTurn: true }).length)
-        }
+      else if (nowState === 'read') {
         const outcome = readOutcome(effect.payload.deliveredTo ? effect : { ...effect, payload: { ...effect.payload, deliveredTo: where, deliveredConversation: unsavedConversation(where) } })
         if (outcome !== 'retry') {
           settledKeys.add(effect.key)
@@ -409,51 +315,29 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
         }
         outcomes.set(effect.key, outcome)
       }
-      // Lost where it went (or never sent): to the main conversation as it is now.
-      else if (now === 'none' && !opening(effect.key)) unsent.push(effect)
+      else if (nowState === 'none' && !opening(effect.key)) {
+        if (state === 'busy') outcomes.set(effect.key, 'wait')
+        else unsent.push(effect)
+      }
       else {
-        if (state === 'busy' && sameBusyTurn() && now === 'pending' && where === bound && effect.payload.via === 'steer'
-          && !budgetFor(bound, passTurn).sentKeys.has(effect.key)) {
-          creditBudget(bound, passTurn, effect.key, noteFor([endedOf(effect)], { inTurn: true }).length)
-        }
-        outcomes.set(effect.key, now === 'failed' ? 'retry' : 'wait')
+        outcomes.set(effect.key, nowState === 'failed' ? 'retry' : 'wait')
       }
-    }
-    const forTurn: Array<Effect<ReportPayload>> = []
-    for (const effect of unsent) {
-      if (!await still(effect)) { outcomes.set(effect.key, 'wait'); continue }
-      if (state !== 'busy') { forTurn.push(effect); continue }
-      if (!sameBusyTurn() || await conversation() !== 'busy') { outcomes.set(effect.key, 'wait'); continue }
-      const steerNote = noteFor([endedOf(effect)], { inTurn: true })
-      const budget = budgetFor(bound, passTurn)
-      if (budget.sentKeys.size >= MAX_STEER_REPORTS_PER_TURN
-        || (budget.sentKeys.size > 0 && budget.chars + steerNote.length > MAX_STEER_TURN_CHARS)) {
-        outcomes.set(effect.key, 'wait')
-        continue
-      }
-      // Where it goes is kept before it is sent: a later try asks there, whatever the conversation is on by then.
-      const sending = sameBusyTurn() && await still(effect)
-        ? kept(effect, { ...effect.payload, deliveredTo: bound, deliveredConversation: unsavedConversation(bound), via: 'steer', beforeSource: undefined })
-        : null
-      const sent = sending ? await withOperation('task.report', () => deliver(bound, sending.key, sending.payload.token as string,
-        steerNote, sending.payload.taskId, () => held(sending) && sameBusyTurn(), sending.payload.cwd),
-        { ...fields(sending), stage: 'sending', identities: { ...fields(sending).identities, sessionId: bound } }) : 'unavailable'
-      if (sending && (sent === 'steered' || sent === 'pending' || sent === 'read')) {
-        creditBudget(bound, activeTurnId(), sending.key, steerNote.length)
-        typingDeferSince.delete(sending.key)
-      }
-      if (sent === 'read' && sending && await still(sending)) outcomes.set(effect.key, readOutcome(sending))
-      else if (sent === 'idle' && sending) forTurn.push(sending)
-      else outcomes.set(effect.key, sent === 'failed' ? 'retry' : 'wait')
     }
 
     const needsFollowUpSlice = () => {
+      if (state === 'busy') {
+        return mine.some((effect) => Boolean(effect.payload.deliveredTo)
+          && !settledKeys.has(effect.key)
+          && outcomes.get(effect.key) !== 'retry'
+          && outcomes.get(effect.key) !== 'done'
+          && (priorityKeys.has(effect.key) || epochOf(effect) < sweepEpoch))
+      }
       if (priorityKeys.size > 0) return true
       return mine.some((effect) => !settledKeys.has(effect.key)
         && outcomes.get(effect.key) !== 'retry'
         && outcomes.get(effect.key) !== 'done'
         && epochOf(effect) < sweepEpoch
-        && (Boolean(effect.payload.deliveredTo) || freshProbes - settledFreshProbes < turnCap))
+        && (Boolean(effect.payload.deliveredTo) || freshProbes - settledFreshProbes < MAX_REPORTS_PER_TURN))
     }
     const finalizeOutcomes = () => {
       for (const [key, outcome] of outcomes) {
@@ -462,12 +346,11 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
       return outcomes
     }
 
-    // A turn of its own, once nothing runs, for those still theirs right now: done when their reading is confirmed.
-    if (forTurn.length && await conversation() === 'idle') {
+    if (unsent.length && state === 'idle' && await conversation() === 'idle') {
       if (typing()) {
         const at = now()
         let remaining = Infinity
-        for (const effect of forTurn) {
+        for (const effect of unsent) {
           if (!typingDeferSince.has(effect.key)) typingDeferSince.set(effect.key, at)
         }
         for (const since of typingDeferSince.values()) {
@@ -475,7 +358,7 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
         }
         if (remaining > 0) {
           wakeLater(needsFollowUpSlice() ? Math.min(remaining, 50) : remaining)
-          for (const effect of forTurn) outcomes.set(effect.key, 'wait')
+          for (const effect of unsent) outcomes.set(effect.key, 'wait')
           return finalizeOutcomes()
         }
       }
@@ -483,7 +366,7 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
       const selectedEnded: EndedTask[] = []
       const selectedBlocks: string[] = []
       const blocksByKey = new Map<string, { ended: EndedTask, block: string }>()
-      for (const effect of forTurn) {
+      for (const effect of unsent) {
         if (!await still(effect)) continue
         const candidate = endedOf(effect)
         const block = taskBlock(candidate)
@@ -499,12 +382,17 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
         blocksByKey.set(effect.key, { ended: candidate, block })
       }
       for (const effect of selectedBatch) typingDeferSince.delete(effect.key)
-      const opening: Array<Effect<ReportPayload>> = []
+      const openingBatch: Array<Effect<ReportPayload>> = []
       for (const effect of selectedBatch) if (await still(effect)) {
+        // Register the token in DSH before opening the turn when `deliveredTo` moved from an earlier lost session.
+        if (effect.payload.deliveredTo && effect.payload.deliveredTo !== bound && effect.payload.token) {
+          await status(bound, effect.key, effect.payload.token)
+          if (!await still(effect)) continue
+        }
         const saved = kept(effect, { ...effect.payload, deliveredTo: bound, deliveredConversation: unsavedConversation(bound), via: 'turn', beforeSource: undefined })
-        if (saved) opening.push(saved)
+        if (saved) openingBatch.push(saved)
       }
-      const ready = opening.filter(held)
+      const ready = openingBatch.filter(held)
       if (ready.length) {
         const readyTasks = ready.map((effect) => blocksByKey.get(effect.key)?.ended ?? endedOf(effect))
         const readyBlocks = ready.map((effect, i) => blocksByKey.get(effect.key)?.block ?? taskBlock(readyTasks[i]!))
@@ -513,7 +401,7 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
           { stage: 'sending', identities: { sessionId: bound }, metrics: { count: ready.length } })
       }
     }
-    for (const effect of forTurn) outcomes.set(effect.key, 'wait')
+    for (const effect of unsent) outcomes.set(effect.key, 'wait')
     if (needsFollowUpSlice()) wakeLater(50)
     else if (typing() && typingDeferSince.size > 0 && state === 'idle') {
       const at = now()
@@ -535,11 +423,6 @@ export function createTaskReports({ currentConversation, session, unsavedConvers
   })
 }
 
-/**
- * The conversation's record of a report read (renderer/view/report-record.ts): the note as the model was given it,
- * without its token, as it went (into a running turn, or a turn of its own); schedule runs preserve their full output
- * here so the user can expand and read the complete result even after the unattended session closes.
- */
 export const recordedNote = (payload: ReportPayload): string =>
   shownNote(noteFor(
     [endedOf({ kind: REPORT, key: reportId(payload.taskId, payload.runId), payload: { ...payload, token: undefined }, generation: 0, attempts: 0 })],
@@ -557,10 +440,6 @@ const KNOWN_SAFE_SCHEDULE_REASONS: ReadonlyMap<string, () => string> = new Map([
   ['Memory used during this run changed before the result could be saved.', () => t('main.schedule-runs.memory.result.stale')],
 ])
 
-/**
- * Restricts failed schedule bodies entering model-facing `report` payloads to a closed allowlist of safe localized
- * reasons so raw ACP errors, dsh stderr tails, or local file paths never enter main-conversation context.
- */
 export function modelSafeScheduleFailure(body: string): string {
   const trimmed = body.trim()
   for (const prefix of ['这次定时任务试了几次都没做成：', 'This scheduled run did not finish after several tries: ']) {

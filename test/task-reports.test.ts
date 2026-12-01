@@ -2,12 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Effect, Outcome } from '../src/backend/effects.ts'
 import type { ReportState } from '../src/backend/steer-channel.ts'
-import { boundScheduleRecordOutput, createTaskReports, MAX_REPORTS_PER_TURN, MAX_STEER_REPORTS_PER_TURN, MAX_STEER_TURN_CHARS, MAX_TURN_NOTE_CHARS, modelSafeScheduleFailure, noteFor, recordedNote, REPORT_OUTPUT_HEAD_CHARS, REPORT_OUTPUT_TAIL_CHARS, reportId, SCHEDULE_RECORD_MAX_CHARS, TYPING_DEFER_MS, windowReportOutput, type ReportPayload } from '../src/backend/task-reports.ts'
+import { boundScheduleRecordOutput, createTaskReports, MAX_REPORTS_PER_TURN, MAX_TURN_NOTE_CHARS, modelSafeScheduleFailure, noteFor, recordedNote, REPORT_OUTPUT_HEAD_CHARS, REPORT_OUTPUT_TAIL_CHARS, reportId, SCHEDULE_RECORD_MAX_CHARS, TYPING_DEFER_MS, windowReportOutput, type ReportPayload } from '../src/backend/task-reports.ts'
 import { earlierRows, historyMessages } from '../src/renderer/selectors.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { recordsAt } from '../src/renderer/report-state.ts'
 import { isSilentReply, reportRecordOf, shownNote, SILENT_REPLY } from '../src/shared/task-report.ts'
-import { createForegroundRequests, ForegroundRequestRetired } from '../src/backend/foreground-requests.ts'
+import { createMainSessionCoordinator, ForegroundRequestRetired } from '../src/backend/main-session-coordinator.ts'
 import { installDiagnosticPort } from '../src/diagnostics/node/context.ts'
 import { recordingDiagnosticPort } from './fixtures/diagnostic-port.ts'
 import type { DiagnosticEvent } from '../src/diagnostics/contracts.ts'
@@ -19,87 +19,148 @@ const admissionGate = () => {
 }
 
 test('a synchronous human reservation excludes a report throughout asynchronous admission', async () => {
-  const requests = createForegroundRequests(), gate = admissionGate()
+  const coordinator = createMainSessionCoordinator(), gate = admissionGate()
   let entered = false
-  const prompt = requests.human(() => true, async () => { entered = true; await gate.promise })
-  assert.equal(requests.reserveReport(['r']), null, 'the human owns the start before its first await')
+  const prompt = coordinator.human(() => true, async () => { entered = true; await gate.promise })
+  assert.equal(coordinator.reserveReport(['r']), null, 'the human owns the start before its first await')
   await Promise.resolve(); await Promise.resolve()
-  assert.equal(requests.reserveReport(['r']), null)
+  assert.equal(coordinator.reserveReport(['r']), null)
   gate.release(); await prompt
   assert.equal(entered, true)
-  const report = requests.reserveReport(['r'])
+  const report = coordinator.reserveReport(['r'])
   assert.ok(report); report.finish()
 })
 
-test('human requests waiting on a report keep arrival order and cannot be overtaken by another report', async () => {
-  const requests = createForegroundRequests(), report = requests.reserveReport(['r'])!, gate = admissionGate()
+test('human requests waiting on a report keep arrival order, never steer into the report turn, and cannot be overtaken by another report', async () => {
+  const coordinator = createMainSessionCoordinator(), report = coordinator.reserveReport(['r'])!, gate = admissionGate()
+  coordinator.startTurn({ id: 'turn-report', by: 'task', startedAt: 10 })
+  assert.equal(coordinator.canSteerHuman(), false, 'human steer is forbidden during a ReportTurn')
+  assert.equal(coordinator.deferred(), true)
   const started: number[] = []
-  const first = requests.human(() => true, async held => { assert.ok(held()); started.push(1); await gate.promise })
-  const next = requests.human(() => true, async held => { assert.ok(held()); started.push(2) })
+  const first = coordinator.human(() => true, async held => { assert.ok(held()); started.push(1); await gate.promise })
+  const next = coordinator.human(() => true, async held => { assert.ok(held()); started.push(2) })
   assert.deepEqual(started, [])
-  assert.equal(requests.deferred(), true)
+  assert.equal(coordinator.deferred(), true)
+  coordinator.finishTurn('turn-report')
   report.finish()
   await report.done; await Promise.resolve(); await Promise.resolve()
   assert.deepEqual(started, [1])
-  assert.equal(requests.reserveReport(['r']), null)
+  assert.equal(coordinator.reserveReport(['r']), null)
   gate.release(); await Promise.all([first, next])
   assert.deepEqual(started, [1, 2])
-  assert.equal(requests.busy(), false)
+  assert.equal(coordinator.busy(), false)
 })
 
-test('cancelled or reselected queued prompts cannot cross a bridge generation', async () => {
-  const requests = createForegroundRequests(), report = requests.reserveReport(['r'])!
+test('cancelled or reselected queued prompts cannot cross a bridge generation, and HumanTurn preserves native canSteerHuman', async () => {
+  const coordinator = createMainSessionCoordinator(), report = coordinator.reserveReport(['r'])!
   let sent = false
-  const old = requests.human(() => true, async () => { sent = true })
+  const old = coordinator.human(() => true, async () => { sent = true })
   const refused = assert.rejects(old, ForegroundRequestRetired)
-  requests.invalidate()
+  coordinator.invalidate()
   await refused
   assert.equal(sent, false)
-  const fresh = requests.reserveReport(['r'])!
+  const fresh = coordinator.reserveReport(['r'])!
   report.finish()
   assert.equal(fresh.current(), true, 'a late old report cannot release its replacement')
   let selected = true
-  const changed = requests.human(() => selected, async () => { sent = true })
+  const changed = coordinator.human(() => selected, async () => { sent = true })
   const changedRejected = assert.rejects(changed, ForegroundRequestRetired)
   selected = false; fresh.finish()
   await changedRejected
   assert.equal(sent, false)
-  assert.equal(requests.busy(), false)
+  assert.equal(coordinator.busy(), false)
+
+  // During an active HumanTurn with no queued items, canSteerHuman() is true until stopping or unconfirmed stop:
+  const userTurn = coordinator.startTurn({ id: 'turn-user-1', by: 'user', startedAt: 100 })
+  assert.equal(coordinator.canSteerHuman(), true)
+  coordinator.noteDelegation(userTurn.id)
+  assert.equal(coordinator.hasDelegation(userTurn.id), true)
+  coordinator.markStopping()
+  assert.equal(coordinator.canSteerHuman(), false)
+  coordinator.finishTurn(userTurn.id)
+  assert.equal(coordinator.turn().active, false)
 })
 
-test('user interjections enter a running report in arrival order as each is acknowledged', async () => {
-  const requests = createForegroundRequests(), report = requests.reserveReport(['r'])!, ack = admissionGate()
-  const entered: number[] = []
-  const send = (n: number) => requests.human(() => true, async () => assert.fail('unexpected new turn'), async held => {
-    assert.ok(held())
-    entered.push(n)
-    await ack.promise
-    return { result: undefined }
+test('stopping a ReportTurn rejects incoming human admission while native ACP cancel is pending so no second prompt overtakes the session', async () => {
+  const { createAcpOperations } = await import('../src/backend/acp-operations.ts')
+  const coordinator = createMainSessionCoordinator()
+  const trace: string[] = []
+  let closeReport!: (res: { stopReason: string }) => void
+  const acp = createAcpOperations({
+    connection: () => ({
+      prompt: () => {
+        trace.push('prompt')
+        return new Promise(resolve => { closeReport = resolve })
+      },
+      cancel: async () => { trace.push('cancel') },
+    }) as never,
+    streams: { begin: async () => ({}), complete: async () => true, finish: () => {}, close: () => {} } as never,
+    cancelPermissions: () => {},
+    streamUpdate: () => {},
   })
-  const first = send(1), next = send(2)
-  await Promise.resolve()
-  assert.deepEqual(entered, [])
-  requests.reportWritten('r')
+
+  const reportClaim = coordinator.reserveReport(['r-stop'])!
+  const startedReport = coordinator.startTurn({ id: 'turn-rep-stop', by: 'task', startedAt: 1 })
+  const oldRun = acp.run({
+    sessionId: 's1',
+    prompt: [],
+    onEnd: () => trace.push('report ended'),
+    onError: () => trace.push('report errored'),
+  }).finally(() => {
+    coordinator.finishTurn(startedReport.id)
+    reportClaim.finish()
+  })
+
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(entered, [1])
-  ack.release()
-  await Promise.all([first, next])
-  assert.deepEqual(entered, [1, 2])
-  assert.ok(report.current())
-  report.finish()
+  const cancelPending = acp.cancelInTime('s1', () => trace.push('stop unconfirmed'), {
+    graceMs: 80,
+    onRequested: () => {
+      coordinator.markStopping()
+      coordinator.invalidate()
+    },
+  })
+
+  assert.equal(coordinator.deferred(), false, 'stopping ReportTurn no longer advertises deferred queueing')
+  await assert.rejects(
+    coordinator.human(() => true, async () => {
+      trace.push('unexpected human prompt')
+    }),
+    ForegroundRequestRetired,
+  )
+  assert.deepEqual(trace, ['prompt', 'cancel'], 'no second ACP prompt is sent while cancel is pending')
+
+  closeReport({ stopReason: 'cancelled' })
+  await Promise.all([oldRun, cancelPending])
+  assert.deepEqual(trace, ['prompt', 'cancel', 'report ended'], 'original ReportTurn settles cleanly')
+
+  // Once the cancelled ReportTurn has settled, the next HumanTurn can proceed cleanly:
+  await coordinator.human(() => true, async () => { trace.push('clean next human') })
+  assert.deepEqual(trace, ['prompt', 'cancel', 'report ended', 'clean next human'])
 })
 
-test('an idle steer receipt starts one human turn after the report releases its claim', async () => {
-  const requests = createForegroundRequests(), report = requests.reserveReport(['r'])!, attempted = admissionGate()
-  const starts: string[] = []
-  requests.reportWritten('r')
-  const delivered = requests.human(() => true, async () => { starts.push('prompt') }, async () => {
-    starts.push('steer'); attempted.release(); return null
-  })
-  await attempted.promise
-  assert.deepEqual(starts, ['steer'])
-  report.finish(); await delivered
-  assert.deepEqual(starts, ['steer', 'prompt'])
+test('ReportTurn turn_end in renderer attaches receipt or drops [silent] without clobbering trailing queued human messages', () => {
+  const loaded = reduce(initialState, { type: 'history_loaded', conversationId: 'c1', messages: [{ role: 'user', text: '旧问题' }, { role: 'assistant', text: '旧回答' }], savedAt: 1 })
+  const reportTurn = reduce(loaded, { type: 'agent_turn_started', by: 'task', turnId: 't-rep-1', at: 10 })
+  const summaryStreamed = reduce(reportTurn, { type: 'acp_update', update: { sessionUpdate: 'viva_stream', key: 's:rep:1', kind: 'settle', blocks: [{ type: 'text', text: '后台任务已完成。' }] }, at: 11 })
+  const userQueued = reduce(summaryStreamed, { type: 'user_steer', text: '接着帮我导出图表', sourceId: 'op-next' })
+  const reportEnded = reduce(userQueued, { type: 'turn_end', stopReason: 'end_turn', finalReply: true, at: 12 })
+
+  assert.deepEqual(reportEnded.messages.map(m => [m.role, m.text, Boolean(m.receipt)]), [
+    ['user', '旧问题', false],
+    ['assistant', '旧回答', false],
+    ['assistant', '后台任务已完成。', true],
+    ['user', '接着帮我导出图表', false],
+  ], 'receipt attaches to ReportTurn assistant summary above the queued user message; no bogus no-response note')
+
+  // Silent ReportTurn with a queued user message removes only [silent] and keeps the queued user message:
+  const silentStreamed = reduce(reportTurn, { type: 'acp_update', update: { sessionUpdate: 'viva_stream', key: 's:rep:silent', kind: 'settle', blocks: [{ type: 'text', text: SILENT_REPLY }] }, at: 11 })
+  const silentWithUser = reduce(silentStreamed, { type: 'user_steer', text: '新问题', sourceId: 'op-silent-next' })
+  const silentEnded = reduce(silentWithUser, { type: 'turn_end', stopReason: 'end_turn', finalReply: true, at: 12 })
+  assert.deepEqual(silentEnded.messages.map(m => [m.role, m.text]), [
+    ['user', '旧问题'],
+    ['assistant', '旧回答'],
+    ['user', '新问题'],
+  ])
 })
 
 /**
@@ -120,19 +181,17 @@ const t3 = effect(payload('t3', '别处的任务', 'c9', '做完了'))
 type State = 'idle' | 'busy' | 'away'
 
 function setup({ state = 'idle' as State, here = 'c1', atWork = new Set<string>(), known = {} as Record<string, ReportState>,
-  steered = 'steered' as ReportState, whileAsking = (_reportId: string) => {}, keeps = true,
+  whileAsking = (_reportId: string) => {}, keeps = true,
   opening = (_id: string): boolean => false,
-  typing = false, now = 0, turnId = 'turn-1' as string | null } = {}) {
+  typing = false, now = 0 } = {}) {
   const turns: string[] = []
-  const delivered: Array<[string, string, string]> = []
   const asked: Array<[string, string, string]> = []
   const kept: ReportPayload[] = []
   const reads: Array<[string, string | null | undefined]> = []
   const wakes: number[] = []
-  const world = { here, session: 's1' as string | null, released: new Set<string>(), atWork, amends: true, state, typing, now, turnId }
+  const world = { here, session: 's1' as string | null, released: new Set<string>(), atWork, amends: true, state, typing, now }
   const run = createTaskReports({
     conversation: () => world.state,
-    activeTurnId: () => (world.state === 'busy' ? world.turnId : null),
     currentConversation: () => world.here,
     session: () => world.session,
     superseded: (taskId) => world.atWork.has(taskId),
@@ -142,7 +201,6 @@ function setup({ state = 'idle' as State, here = 'c1', atWork = new Set<string>(
     wakeLater: (ms) => { wakes.push(ms) },
     opening,
     status: async (session, reportId, token) => { asked.push([session, reportId, token]); whileAsking(reportId); return known[`${session} ${reportId}`] ?? known[reportId] ?? 'none' },
-    deliver: async (session, reportId, _token, text) => { delivered.push([session, reportId, text]); return steered },
     report: (note) => { turns.push(note); return true },
     amend: (_effect, payload) => { if (world.amends) kept.push(payload); return world.amends },
     onRead: (effect) => {
@@ -151,14 +209,13 @@ function setup({ state = 'idle' as State, here = 'c1', atWork = new Set<string>(
     },
   })
   const outcomes = async (effects: Effect[]) => Object.fromEntries(await run(effects)) as Record<string, Outcome>
-  return { outcomes, run, turns, delivered, world, asked, kept, reads, wakes }
+  return { outcomes, run, turns, world, asked, kept, reads, wakes }
 }
 
-test('a second pass cannot steer an opening report into its own turn before the native write', async () => {
-  const { outcomes, delivered, turns, kept } = setup({ state: 'busy', opening: id => id === t1.key })
+test('a second pass while busy holds unsent or opening reports in wait without opening or steering', async () => {
+  const { outcomes, turns, kept } = setup({ state: 'busy', opening: id => id === t1.key })
   const result = await outcomes([t1])
   assert.equal(result[t1.key], 'wait')
-  assert.deepEqual(delivered, [])
   assert.deepEqual(turns, [])
   assert.ok(kept.every(payload => !payload.via))
 })
@@ -194,29 +251,23 @@ test('idle: reports due together for the conversation on screen share one turn, 
 })
 
 
-test('a turn running: each report goes into it, as not the user\'s words; read, it is done', async () => {
-  const { outcomes, turns, delivered } = setup({ state: 'busy' })
-  assert.deepEqual(await outcomes([t1, t2]), { 't1:run-1': 'wait', 't2:run-1': 'wait' })
-  assert.deepEqual(delivered.map(([session, reportId]) => `${session} ${reportId}`), ['s1 t1:run-1', 's1 t2:run-1'], 'into the session the pass began on')
-  assert.match(delivered[0][2], /^【后台任务结束】这不是用户说的话/)
-  assert.match(delivered[0][2], /在你这一轮工作时到达/, 'told it came into a turn on something else')
-  assert.equal(turns.length, 0, 'no turn of its own')
+test('a turn running: unsent reports wait without steering into the running turn, then open a ReportTurn once idle', async () => {
+  const busy = setup({ state: 'busy' })
+  assert.deepEqual(await busy.outcomes([t1, t2]), { 't1:run-1': 'wait', 't2:run-1': 'wait' })
+  assert.equal(busy.turns.length, 0, 'no ReportTurn opened and no in-turn steering while busy')
+  assert.equal(busy.asked.length, 0, 'fresh unsent reports are not even probed while busy')
+  busy.world.state = 'idle'
+  await busy.outcomes([t1, t2])
+  assert.equal(busy.turns.length, 1, 'opened together once idle')
 })
 
-test('there already (pending, or read): never sent again', async () => {
-  const { outcomes, turns, delivered, reads } = setup({ state: 'busy', known: { 't1:run-1': 'pending', 't2:run-1': 'read' } })
-  assert.deepEqual(await outcomes([t1, t2]), { 't1:run-1': 'wait', 't2:run-1': 'wait' })
-  assert.deepEqual([delivered.length, turns.length], [0, 0])
+test('already delivered reports (pending, or read) settle while busy without opening a new turn', async () => {
+  const d1 = { ...t1, payload: { ...(t1.payload as ReportPayload), token: 'a'.repeat(32), deliveredTo: 's1', via: 'turn' as const } }
+  const d2 = { ...t2, payload: { ...(t2.payload as ReportPayload), token: 'b'.repeat(32), deliveredTo: 's1', via: 'turn' as const } }
+  const { outcomes, turns, reads } = setup({ state: 'busy', known: { 't1:run-1': 'pending', 't2:run-1': 'read' } })
+  assert.deepEqual(await outcomes([d1, d2]), { 't1:run-1': 'wait', 't2:run-1': 'wait' })
+  assert.equal(turns.length, 0)
   assert.deepEqual(reads.map(([key]) => key), ['t2:run-1'], 'read: its record is kept, then it is done')
-})
-
-test('steering finds the turn just ended: a turn of its own instead, once the conversation is free', async () => {
-  const busy = setup({ state: 'busy', steered: 'idle' })
-  assert.deepEqual(await busy.outcomes([t1]), { 't1:run-1': 'wait' })
-  assert.equal(busy.turns.length, 0, 'still busy by the app: the turn-ended wake opens it')
-  const idle = setup({ state: 'idle' })
-  await idle.outcomes([t1])
-  assert.equal(idle.turns.length, 1)
 })
 
 test('the agent away, or switching: the reports wait; asking failed: tried again later', async () => {
@@ -275,10 +326,10 @@ test('idle reports defer briefly while the user is typing, release when typing s
   await starved.outcomes([t1])
   assert.equal(starved.turns.length, 1, 'opens once the deferral cap elapses')
 
-  // In-turn steering while busy is never delayed by composer typing.
+  // While busy, unsent reports wait without scheduling typing deferral timers.
   const busy = setup({ state: 'busy', typing: true, now: 1_000 })
   await busy.outcomes([t1])
-  assert.equal(busy.delivered.length, 1)
+  assert.equal(busy.turns.length, 0)
   assert.deepEqual(busy.wakes, [])
 })
 
@@ -310,12 +361,13 @@ test('a run asked again or taken up before its result came back does not report 
 })
 
 test('what changed while a report was asked about is checked before it is sent: switched away, superseded, cancelled', async () => {
-  const switched = setup({ state: 'busy', whileAsking: () => { switched.world.here = 'c9' } })
+  const switched = setup({ state: 'idle', whileAsking: () => { switched.world.here = 'c9' } })
   assert.deepEqual(await switched.outcomes([t1, t2]), { 't1:run-1': 'wait', 't2:run-1': 'wait' })
-  assert.deepEqual([switched.delivered.length, switched.turns.length], [0, 0], 'the conversation on screen changed: nothing sent into it')
-  const rerun = setup({ state: 'busy', whileAsking: (reportId) => { if (reportId === 't1:run-1') rerun.world.atWork.add('t1') } })
+  assert.equal(switched.turns.length, 0, 'the conversation on screen changed: nothing sent into it')
+  const rerun = setup({ state: 'idle', whileAsking: (reportId) => { if (reportId === 't1:run-1') rerun.world.atWork.add('t1') } })
   await rerun.outcomes([t1, t2])
-  assert.deepEqual(rerun.delivered.map(([, reportId]) => reportId), ['t2:run-1'], 'asked again meanwhile: its old result not sent')
+  assert.equal(rerun.turns.length, 1)
+  assert.ok(!rerun.turns[0]!.includes('整理发布说明') && rerun.turns[0]!.includes('核对发票'), 'asked again meanwhile: its old result not sent')
   const cancelled = setup({ whileAsking: (reportId) => { cancelled.world.released.add(reportId) } })
   await cancelled.outcomes([t1])
   assert.equal(cancelled.turns.length, 0, 'its effect gone (closed): no turn for it')
@@ -358,14 +410,16 @@ test('delivered before to another session (the conversation on another topic sin
   assert.deepEqual(await read.outcomes([elsewhere]), { 't1:run-1': 'wait' }, 'read where it went: not sent again')
   assert.deepEqual(read.reads, [['t1:run-1', 's-old']], 'its record goes where it was read, not to the topic on screen')
   assert.deepEqual(read.asked.map(([session]) => session), ['s-old'])
-  assert.equal(read.delivered.length, 0)
   const pending = setup({ state: 'busy', known: { 's-old t1:run-1': 'pending' } })
   assert.deepEqual(await pending.outcomes([elsewhere]), { 't1:run-1': 'wait' }, 'waiting where it went: not sent here as well')
-  assert.equal(pending.delivered.length, 0)
-  const lost = setup({ state: 'busy' })
-  await lost.outcomes([elsewhere])
-  assert.deepEqual(lost.delivered.map(([session]) => session), ['s1'], 'lost where it went: to the main conversation as it is now')
-  assert.equal(lost.kept.at(-1)?.deliveredTo, 's1', 'where it goes now kept before it is sent')
+  const lostWhileBusy = setup({ state: 'busy' })
+  assert.deepEqual(await lostWhileBusy.outcomes([elsewhere]), { 't1:run-1': 'wait' }, 'lost where it went while busy: waits for idle')
+  assert.equal(lostWhileBusy.turns.length, 0)
+  const lostOnceIdle = setup({ state: 'idle' })
+  await lostOnceIdle.outcomes([elsewhere])
+  assert.equal(lostOnceIdle.turns.length, 1, 'lost where it went: opens a ReportTurn on the current session once idle')
+  assert.equal(lostOnceIdle.kept.at(-1)?.deliveredTo, 's1', 'where it goes now kept before it is sent')
+  assert.deepEqual(lostOnceIdle.asked.map(([session]) => session), ['s-old', 's1'], 'registers token on new session before opening ReportTurn')
 })
 
 test('a report queued before tokens gets one, kept before it is first asked about or sent; the same on the next pass', async () => {
@@ -476,8 +530,9 @@ test('a conversation loaded with its records: each after the messages before it,
 test('read, but its record cannot be kept now: tried again after a wait, not left waiting for a wake that may not come', async () => {
   const found = setup({ known: { 't1:run-1': 'read' }, keeps: false })
   assert.deepEqual(await found.outcomes([t1]), { 't1:run-1': 'retry' })
-  const steered = setup({ state: 'busy', steered: 'read', keeps: false })
-  assert.deepEqual(await steered.outcomes([t1]), { 't1:run-1': 'retry' }, 'the same when it is found read as it is sent')
+  const deliveredT1 = tokened(t1, { deliveredTo: 's1', via: 'turn' })
+  const busyRead = setup({ state: 'busy', known: { 't1:run-1': 'read' }, keeps: false })
+  assert.deepEqual(await busyRead.outcomes([deliveredT1]), { 't1:run-1': 'retry' })
 })
 
 test('a blank new topic (no id in the window yet): a record for its session is drawn; for another session, or a topic being left, not', () => {
@@ -567,7 +622,7 @@ test('recordedNote and shownNote preserve task output lines that start with 回�
   assert.match(shownNote(rawNote), /回报凭据：这是业务正文不是系统令牌/)
 })
 
-test('busy foreground turns enforce a cumulative steer budget across repeated wakes, and titles with corner brackets parse cleanly', async () => {
+test('busy foreground turns hold unsent backlog in wait without probing, then deliver bounded batches once idle, and titles with corner brackets parse cleanly', async () => {
   const known: Record<string, ReportState> = {}
   const harness = setup({ state: 'busy', known })
   const backlog = Array.from({ length: 25 }, (_, i) => effect({
@@ -581,58 +636,21 @@ test('busy foreground turns enforce a cumulative steer budget across repeated wa
     by: 'schedule',
   }))
   await harness.outcomes(backlog)
-  const firstPassCount = harness.delivered.length
-  const firstPassChars = harness.delivered.reduce((sum, [, , text]) => sum + text.length, 0)
-  assert.ok(firstPassCount > 0 && firstPassCount <= MAX_STEER_REPORTS_PER_TURN)
-  assert.ok(firstPassChars <= MAX_STEER_TURN_CHARS, `steered chars (${firstPassChars}) stays within ${MAX_STEER_TURN_CHARS}`)
+  assert.equal(harness.turns.length, 0, 'busy foreground turn never steers or opens reports')
+  assert.equal(harness.asked.length, 0, 'fresh unsent backlog skips status RPCs while busy')
 
-  // Mark the first-pass reports as pending/read and wake again while still in the same busy turn: no extra reports enter.
-  for (let i = 0; i < firstPassCount; i++) {
-    known[`s1 ${backlog[i]!.key}`] = 'pending'
-    backlog[i] = { ...backlog[i]!, payload: { ...(backlog[i]!.payload as ReportPayload), deliveredTo: 's1', via: 'steer' } }
-  }
-  await harness.outcomes(backlog)
-  assert.equal(harness.delivered.length, firstPassCount, 'second wake in the same busy turn does not steer remaining backlog')
-
-  // Once the turn finishes and becomes idle, the budget resets and remaining reports go out in bounded turns.
+  // Once the turn finishes and becomes idle, reports go out in bounded turns.
   harness.world.state = 'idle'
-  await harness.outcomes(backlog.slice(firstPassCount))
+  await harness.outcomes(backlog)
   assert.equal(harness.turns.length, 1)
+  assert.ok(harness.turns[0]!.length <= MAX_TURN_NOTE_CHARS)
 
-  const parsed = reportRecordOf(harness.delivered[0]![2])
-  assert.deepEqual(parsed?.tasks, [{ title: '整理「项目 0」周报', taskId: 'schedule:s-0' }])
+  const parsed = reportRecordOf(harness.turns[0]!)
+  assert.equal(parsed?.tasks[0]?.title, '整理「项目 0」周报')
+  assert.equal(parsed?.tasks[0]?.taskId, 'schedule:s-0')
 })
 
-test('foreground turn switch during async status check does not steer under stale turn A or leak extra budget into turn B, and >180k outputs keep head+tail', async () => {
-  let turnSwitchOnStatus = false
-  const harness = setup({
-    state: 'busy',
-    turnId: 'turn-A',
-    whileAsking: () => {
-      if (turnSwitchOnStatus) harness.world.turnId = 'turn-B'
-    },
-  })
-  const reports = Array.from({ length: 6 }, (_, i) => effect({
-    taskId: `schedule:t-${i}`,
-    runId: `t-${i}@2026-11-06T08:00:00.000Z`,
-    title: `任务 ${i}`,
-    status: 'done',
-    host: null,
-    output: '文'.repeat(8_000),
-    token: `${String(i + 10).padStart(32, '0')}`,
-    by: 'schedule',
-  }))
-
-  turnSwitchOnStatus = true
-  const firstOutcomes = await harness.outcomes([reports[0]!])
-  assert.equal(harness.delivered.length, 0, 'pass bound to turn-A holds back when turn-B starts mid-status')
-  assert.equal(firstOutcomes[reports[0]!.key], 'wait')
-
-  turnSwitchOnStatus = false
-  await harness.outcomes(reports)
-  const turnBChars = harness.delivered.reduce((sum, [, , text]) => sum + text.length, 0)
-  assert.ok(harness.delivered.length <= MAX_STEER_REPORTS_PER_TURN, `turn-B received ${harness.delivered.length} <= ${MAX_STEER_REPORTS_PER_TURN}`)
-  assert.ok(turnBChars <= MAX_STEER_TURN_CHARS, `turn-B chars ${turnBChars} <= ${MAX_STEER_TURN_CHARS}`)
+test('schedule >180k outputs keep head+tail, fast tag scanning stays sub-200ms, and multi-slice status sweeps remain bounded', async () => {
 
   const over180k = `${'首'.repeat(20_000)}MID_HEAD_MARKER${'首'.repeat(SCHEDULE_RECORD_MAX_CHARS)}FINAL_TAIL_MARKER`
   const bounded = boundScheduleRecordOutput(over180k)

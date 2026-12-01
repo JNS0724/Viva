@@ -21,7 +21,7 @@ Requests often need different destinations. "Make today's briefing, then analyze
 1. Independent work goes to tasks, and the main conversation stays free. The user can keep talking while tasks run.
 2. Additions, changes, and stops reach the right task, without starting a duplicate.
 3. An agreement made dozens of turns ago, or in another topic, and later changed, is applied in its last valid version.
-4. When the user interjects during an answer, they see where it went within seconds; the result can come later.
+4. When the user interjects during an answer, the interjection queues into the next step via native `steer` without interrupting the current stream; background task reports run in dedicated report turns, isolated in both directions from human turns.
 
 ### 2.2 Non-goals
 
@@ -29,8 +29,8 @@ Requests often need different destinations. "Make today's briefing, then analyze
 | --- | --- |
 | A separate index or database for routing items | Chat search, memory retrieval, and compaction already supply context. The [memory system](memory-owner-isolation.md) owns its local semantic index |
 | Task queues and automatic dependencies | At most 5 tasks run at once; when all are taken, the user is told |
-| Interrupting the current answer for an interjection | DSH can only cancel a whole turn, and output from the next turn never reaches the window; the fast lane already shows where an interjection went within seconds |
-| Withdrawing a sent addition, rolling back a task's changes, task snapshots | These need new DSH or task interfaces; damage is limited by visible handovers, stops, and corrections (9.5) |
+| Interrupting the current answer for an interjection | DSH can only cancel a whole turn; interjections enter the next step via native `steer`, while user messages arriving during a report turn queue for a fresh human turn |
+| Withdrawing a sent addition, rolling back a task's changes, task snapshots | These need new DSH or task interfaces; damage is limited by visible handovers, stops, and corrections (9.3) |
 | Moving confirmations of configuration changes out of the main session | The existing confirmation flow stays (10.3) |
 | Lowering reasoning effort for the routing step | The first token arrives about 2.5 seconds later, which is acceptable |
 | Tuning for other models | Behavior is promised only on the model that passed acceptance; rerun acceptance before enabling another |
@@ -43,7 +43,7 @@ Requests often need different destinations. "Make today's briefing, then analyze
 | --- | --- |
 | Main agent | Understanding requests, recovering context, submitting a route (`commit_route`), answering and asking, calling the app tools it has been allowed |
 | Host request runtime | Numbering requests; storing requests, decisions, and actions; accepting or refusing decisions; carrying out handovers through TaskRuntime and returning receipts. It is the authority on request state |
-| Routing plugin (`viva-routing`) | Runs inside DSH: narrows the main session's tools, stops out-of-scope calls, keeps the turn's request ledger, provides `commit_route`, decides which text may show, and runs the fast lane for interjections |
+| Routing plugin (`viva-routing`) | Runs inside DSH: narrows the main session's tools, stops out-of-scope calls, tracks requests and interjections in a three-stage ledger, provides `commit_route`, and decides which text may show |
 | Background task | Does the handed-over work in its own session, with its tools, permissions, and approvals unchanged |
 | Scheduled run | A separate unattended session that runs at the user's permission level; anything that needs confirmation is refused |
 
@@ -87,13 +87,13 @@ sequenceDiagram
 | `src/shared/request-routing/header.ts`, `protocol.ts`, `channel.ts` | What the host and the plugin share: the request header, the routing protocol and receipts, the routing channel's messages |
 | `src/backend/request-store.ts`, `request-runtime.ts` | Requests, decisions, and actions in `app.db`; receiving requests, accepting decisions, carrying out task actions with a receipt each, ending a turn's requests, recovering at launch |
 | `src/backend/routing-channel.ts` | The host side of the channel: role binding with confirmation; decisions passed to the request runtime and answered |
-| `src/backend/acp-bridge.ts` | Binds the main session before every prompt; puts each request header on the user's words and on interjections; ends a turn's requests when the user stops it or the session is left |
+| `src/backend/main-session-coordinator.ts` | Single scheduler for the main session: isolates human turns and report turns, prioritizes queued human prompts ahead of background reports, and owns turn identity and stop recovery |
+| `src/backend/acp-bridge.ts` | Binds the main session before every prompt; puts each request header on the user's words and on interjections; ends a turn's requests by `turnId` when the user stops it or the session is left |
 | `src/backend/app-plugins.ts` | Two personas built from the same parts: the profile's, for tasks and scheduled runs; the main session's, swapped in by `viva-routing` rather than layered on top |
-| `plugins/routing/lib/ledger.ts` | The turn's request ledger, pure and immutable |
+| `plugins/routing/lib/ledger.ts` | The turn's three-stage request ledger (`enqueue` → `register` → `decide`), pure and immutable |
 | `plugins/routing/lib/policy.ts` | Tool layers and the grants for app changes |
 | `plugins/routing/lib/commit.ts`, `host.ts` | `commit_route` as the model sees it; the plugin side of the channel |
 | `plugins/routing/lib/assistant-stream.ts` | The stream contract with the output gate, the only way an answer reaches the app |
-| `plugins/routing/lib/fast-lane.ts` | The fast lane for interjections |
 | `plugins/routing/index.ts` | Wires DSH events to the modules above |
 
 The plugin does not import the app's composition root; contracts shared by the host and the plugin live only in `src/shared/request-routing`; modules have no import cycles. The module boundary tests check all three.
@@ -103,7 +103,7 @@ The plugin does not import the app's composition root; contracts shared by the h
 - The window, the desktop island, text, and images share one entry point. Answering a permission card, answering a task's question, and stopping the current reply are control events, not new requests.
 - A request record holds: the `requestId` (generated by the host); the session, topic, and working directory at receipt; the kind (question or interjection); the status; the failure reason; timestamps. The session, topic, and working directory are fixed at receipt, and later work acts on this record. When it starts a task, the host also checks the topic on screen: if it is not the request's topic, the task is not started. The record does not store the user's words.
 - The request header is `【请求 ID：…】`, then a new line and `用户原话：…`, for questions and interjections alike. Header-like text inside the user's words (a pasted log, for example) gets a zero-width space after its `【`, so only the app's own headers are recognized. The words are restored when read back.
-- One main session understands and decides requests in the order received, because the main agent has a single sequential model session. A new message is either handled by the main agent after the current step, or handed over at once by the fast lane (section 9). Neither waits for background tasks.
+- One main session understands and decides requests in the order received, because the main agent has a single sequential model session. Interjections arriving during a human turn enter via native `steer` and are handled by the main agent after the current step; messages arriving during a report turn never interleave into the report turn and instead start a fresh human turn right after the report finishes (section 9). Neither waits for background tasks.
 - Stopping the current reply cancels only the main agent's current call. It does not stop background tasks.
 
 ## 5 Recovering context
@@ -214,57 +214,32 @@ When a handover fails (for example, all 5 task slots are taken), the turn does n
 
 ### 8.2 The output gate
 
-Text shows only for steps after permission to answer was given, and a step shows nothing while any request waits for the main agent's decision. An interjection the fast lane is handling does not hold back the current answer. Whether a streaming attempt shows is decided when it starts, so an interjection that arrives later does not cut it off. A turn with no request (a background result coming back, for example) shows as usual. For a step without permission, a streaming attempt keeps its start and end and only its content is emptied.
+Text shows only for steps after permission to answer was given, and a step shows nothing while any request already absorbed into the turn waits for the main agent's decision. An interjection still queued in `next-step` for the upcoming step does not hold back the current step's streaming answer. Whether a streaming attempt shows is decided when it starts, so an interjection that arrives later does not cut it off. A dedicated background report turn (which carries no user requests) shows as usual and refuses `commit_route` so `<task-output>` cannot be misrouted into new actions. For a step without permission, a streaming attempt keeps its start and end and only its content is emptied.
 
 The app never shows ACP's copy of the text. A call whose output the plugin did not confirm withdraws what it showed and ends in an error. Request headers, routing JSON, and dispatch notices never appear in the window or in the conversation database.
 
-## 9 Interjections
+## 9 Interjections and turn isolation
 
-### 9.1 The fast lane
+### 9.1 Native steer and the three-stage ledger
 
-When an interjection arrives, the plugin makes one model call with reasoning off. The input is the last 12 messages of the conversation (each cut to 1,200 characters), the task list, and the interjected words. It hands over directly in only two cases:
+When the user adds something during an active human turn (`canSteerHuman`), the host assigns a new `requestId` and sends it into the main session via native `steer` (`inbox.nextStep`), with no sidecar model call. The ledger tracks each request across three stages:
 
-- the words are clearly a new, independent job;
-- they are clearly an addition to, or a stop of, exactly one task.
+- `enqueue`: when an interjection enters `inbox`, it is recorded as queued and does not block the step currently streaming;
+- `register`: when DSH emits `agent/inbox/spliced` (`next-step`) before the next step, the request moves to pending decision (if the turn ends early or is cancelled and DSH emits `agent/inbox/discarded`, it is removed from the ledger);
+- `decide`: settled once the main agent calls `commit_route` for the absorbed request and the host accepts it.
 
-Everything else goes back to the main agent and is handled after the current step: a correction to the current answer, an ordinary question, an unclear reference, or anything that needs history or the user's confirmation.
+### 9.2 Bidirectional isolation of human and report turns
 
-The fast lane's decision goes to the host for checking like the main agent's, through the same task interface and task ID checks. Deciding has a 20-second limit; once the plan is sent, the host's answer is awaited as for any submission.
+`MainSessionCoordinator` keeps every main-session turn single-role:
 
-### 9.2 What is handed over
+- Background `<task-output>` reports never steer into a running human turn; they wait until the main session is idle and open a dedicated report turn (`ReportTurn`, `reportOnly: true`).
+- User messages sent during a report turn never steer into the report turn; they persist immediately in `queued` state (recovering to retryable `not-sent` if the app crashes before dispatch, and advancing to `pending` right before sending the native request) and open a fresh human turn (`HumanTurn`) right after the report finishes, ahead of any remaining background reports.
+- A turn in `stopping` state rejects new turn admission until native cancellation finishes, preventing concurrent prompts from overwriting the session.
 
-- The model gives a task name and a brief. Without a task name, the first 20 characters of the interjection are used.
-- The user's words are always appended to the brief as said. The model's paraphrase can drop exact requirements such as a file name or a format; in validation, a task once wrote the wrong file because of it.
-- A short brief is no reason to send the request back, because the words go along.
+### 9.3 Limiting misrouting
 
-### 9.3 Telling the main agent
-
-After a handover, the plugin injects a notice into the main session. The main agent does not submit for that interjection again, and mentions at the end of its answer that the work went to the background.
-
-- The notice goes only to the turn the interjection was said in, while that turn still runs. If that turn was stopped and a new one has started, the notice is not sent.
-- When the host accepted the decision but the task action failed (for example, every slot is taken), the request is already decided and cannot be submitted again. The notice carries the failure, and the main agent tells the user at the end of its answer, as it does when an action fails after its own submission.
-- When the submission got no answer (7.3), the notice says it was submitted and is not yet confirmed.
-
-### 9.4 Observability
-
-Each fast-lane outcome is recorded as a `request.fast` event: the outcome (handed over, sent back, already taken by the main agent, failed), a reason code when sent back (the model's own choice, or which field of its output was invalid), and the time taken. The user's words are not recorded.
-
-These codes are how slow interjections were traced. The task name and the brief used to share one field; the model sometimes wrote only the name, the brief was judged too short, the request went back to the main agent, and the task card took more than 10 seconds to appear.
-
-### 9.5 Limiting misrouting
-
-- Prevent: hand over directly only on a unique match; task IDs must come from the tasks the host listed.
-- Show: a handover immediately shows a task card and one line about it.
+- Show: a handover immediately shows a task card and one `notice` line about it.
 - Correct: when the user points out a mistake, it becomes a new request that refers to the original action. A task started by mistake is stopped; an addition sent to the wrong task is followed by a correction to that task.
-
-### 9.6 Results
-
-| Path | Task card appears |
-| --- | --- |
-| Handed over by the fast lane | 1.2 to 3.2 seconds after the interjection (5 runs) |
-| Sent back to the main agent, handled after the current step | 10.5 to 18 seconds |
-
-The fast lane decides in about 1.4 seconds. Corrections to the current answer went back to the main agent in 10 runs out of 10.
 
 ## 10 Task handover and app operations
 
@@ -295,13 +270,11 @@ A turn can end normally, end in an error, be stopped by the user, or disappear w
 | --- | --- | --- |
 | Normal end, with requests still not submitted | The plugin reminds the main agent to submit, at most twice; then the host fails them (`unrouted`) | "The assistant didn't get to handle this message. Send it again." |
 | Error, for example tool arguments that are not valid JSON | Fails them (`turn_error`) | Same as above |
-| The user presses Stop | The host ends the turn's requests at once (`cancelled`) without waiting for the turn to wind down, and refuses every later decision, the fast lane's included; the plugin stops waiting for the fast lane and sends no reminders | Nothing |
+| The user presses Stop | The host ends the turn's requests by `turnId` at once (`cancelled`) without waiting for the turn to wind down, and refuses any later decision from that retired turn; the plugin sends no reminders | Nothing |
 | Switching topics, dsh exiting or restarting | The old session's `turn_end` no longer arrives, so the bridge ends its turn when it closes the session, and the host does so when dsh exits (`cancelled`) | Nothing |
 | The app quits | At the next launch, requests without a decision fail (`interrupted`) | Nothing |
 
 A decision still being carried out finishes the action in hand. The rest are not sent, and their receipts read "the turn has ended; this step was not carried out."
-
-Before a normal end, the plugin waits for every fast-lane handover to settle. Each fast-lane step has its own limit (20 seconds to decide, 60 seconds for the host to answer), so the wait is bounded. Without it, the outcome would arrive after the main agent went idle, and nobody would tell the user whether the handover succeeded or why it failed.
 
 ## 12 Persistence and recovery
 
@@ -309,17 +282,17 @@ Before a normal end, the plugin waits for every fast-lane handover to settle. Ea
 
 | Table | Contents |
 | --- | --- |
-| `routing_requests` | Session, topic, and working directory at receipt; kind; status; failure reason; received and updated times. No user words |
-| `routing_decisions` | The accepted goals and actions, and when they were accepted. Task briefs and additions often quote the user's words; those from the fast lane always carry them |
+| `routing_requests` | Session, owning `turn_id`, topic, and working directory at receipt; kind; status; failure reason; received and updated times. No user words |
+| `routing_decisions` | The accepted goals and actions, and when they were accepted. Task briefs and additions often quote the user's words |
 | `routing_actions` | Each action's status, the task it touched, and the error when it failed |
 
 - A decision is accepted in one transaction with its event. Task actions run after the commit, and each receipt is stored with its event.
 - If the app quits after a task action and before its receipt is stored, exactly-once cannot be guaranteed. The next launch marks that action uncertain and never sends it again; actions of the same decision that already succeeded are not redone.
-- Events record only IDs, kinds, and codes: `request.received`, `request.decided`, `request.acted`, `request.failed`, `request.uncertain`, `request.fast`. The request table and the events hold no user words, and no routing record holds the model's reasoning.
+- Events record only IDs, kinds, and codes: `request.received`, `request.decided`, `request.acted`, `request.failed`, `request.uncertain`. The request table and the events hold no user words, and no routing record holds the model's reasoning.
 
 ## 13 Result reports and control events
 
-Result reports reuse the [task reports](../src/backend/task-reports.ts) and their effects queue, including deduplication by task and run, read confirmation, and naming the source topic across topics. A completion notice is a typed event, not a new instruction from the user, and never starts a task. The main agent reports results when it fits; a new message from the user comes before a report that has not started.
+Result reports reuse the [task reports](../src/backend/task-reports.ts) and their effects queue, including deduplication by task and run, read confirmation, and naming the source topic across topics. A completion notice is a typed event that opens a dedicated report turn only when the main session is idle; it never interleaves into an active human turn and never starts a task. Queued user messages always come before a report that has not started.
 
 Stopping the current reply affects only the main agent's current call. Stopping background work requires naming the task; "stop everything" first needs the user's scope confirmed. Answers to approvals and questions go back to the task that asked, regardless of where the user is looking.
 
@@ -331,12 +304,11 @@ Stopping the current reply affects only the main agent's current call. Stopping 
 | Narrow tools only at `pre-step` | The first request still carried every tool, and validation saw a call to `bash`; the role is now bound before every prompt and tools are narrowed before the first step is assembled |
 | Stop out-of-scope calls with DSH's guard | The guard runs after approval, so an out-of-scope call showed an approval card first; the check moved to `tools/pre-execute`, which runs before approval |
 | Put the tool's full arguments in `app_action` | Nested free-form arguments made the model produce invalid JSON; `app_action` now names only the tool, and the arguments go to the original tool's call |
-| Always handle interjections after the main agent's current step | Task cards took 10.5 to 18 seconds; the fast lane handles the clear cases |
-| Interrupt the current answer and start a new turn | DSH can only cancel a whole turn, and output from the next turn never reaches the window |
+| Run a separate sidecar model call (fast lane) on interjections for early handover | Two brains raced the same `requestId`, the sidecar saw only truncated history, and combining it with report interleaving tangled ledger and turn state; retired in favor of native `steer` and the three-stage ledger |
+| Interrupt the current answer and start a new turn | DSH can only cancel a whole turn, losing valid content already streamed in the current step |
 | Refuse an action without a `kind` and let the model resubmit | Each time cost 5 to 13 seconds (7.2) |
 | Refuse every omission, and reword the tool description to make them rarer | After rewording, requests with several goals still left out a `reply` or a `message` (7.2, section 15) |
 | One list instead of goals and actions, each item holding a goal, its disposition and that disposition's fields | Writing the same thing twice does invite mismatches, but with one list the host cannot see a goal the model drops: the replay showed an answer dropped whole while the `notice` said it was done. Kept apart, the goals are the checklist the host verifies against |
-| Put the fast lane's task name and brief in one field | The model sometimes wrote only the name and the request went back (9.4); they are now two fields, and the user's words go along separately |
 
 ## 15 Validation
 
@@ -361,7 +333,6 @@ To investigate slowness or failures, start in two places. The routing tables and
 | Recall of production search on real history is unknown | Validation used synthetic data | Watch for recall failures, then decide whether to add an index |
 | Several versions of one rule in long-term memory | Validation picked the wrong one once | Verify validity and evidence for the requested time and scope. Ask for clarification when an unresolved dispute changes the outcome (section 5) |
 | Several identical `app_action`s in one submission | Seen in 2 of 5 schedule runs | The protocol description was rewritten; extra grants are dropped when the turn ends |
-| Cost of the fast lane | One more model call per interjection | Triggered only by interjections |
 | Filling in omissions loosens the check | Plans with omissions can be accepted | Only omissions with a certain meaning are filled in: a `kind` is inferred only when the fields match exactly one, fields are split off only to fill in a missing action, and no task action is made up; protocol tests and DSH-level tests cover each case |
 
 Open items:

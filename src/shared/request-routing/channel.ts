@@ -6,7 +6,6 @@
  *   plugin → app   routing_bound     done
  *   plugin → app   routing_decide    the agent committed a decision for a request; the app accepts or rejects it
  *   app → plugin   routing_decided   the app's answer: accepted, with what became of each action, or why not
- *   plugin → app   routing_fast      what the fast lane made of words said mid-turn, for the app's record
  */
 import type { Receipt } from './protocol.ts'
 
@@ -18,14 +17,6 @@ export type RoutingDecide = { type: 'routing_decide', version: 1, id: string, se
 /** The app's answer to a decision: accepted, with what became of each action, or refused and why. */
 export type Decided = { accepted: true, receipts: Receipt[] } | { accepted: false, reason: string }
 export type RoutingDecided = { type: 'routing_decided', version: 1, id: string } & Decided
-/**
- * The fast lane's outcome for an interjection: handed over; deferred to the main agent (`reason` a code: the model's
- * own choice, or what of its answer could not be used, or the app refusing it); too late (the main agent had read it
- * first); or failed (the call went wrong).
- */
-export const FAST_OUTCOMES = ['handed', 'deferred', 'late', 'failed'] as const
-export type FastOutcome = (typeof FAST_OUTCOMES)[number]
-export type RoutingFast = { type: 'routing_fast', version: 1, sessionId: string, requestId: string, outcome: FastOutcome, reason: string | null, ms: number }
 export const TASK_MODALITIES = ['any', 'require-image'] as const
 export type TaskModality = (typeof TASK_MODALITIES)[number]
 export type RoutingForeground = { type: 'routing_foreground', version: 1, sessionId: string | null }
@@ -83,14 +74,6 @@ export function asDecided(value: unknown): RoutingDecided | null {
   if (m.accepted === true) return Array.isArray(m.receipts) && m.receipts.every(isReceipt) ? { type: 'routing_decided', version: 1, id: m.id, accepted: true, receipts: m.receipts } : null
   return m.accepted === false && typeof m.reason === 'string' ? { type: 'routing_decided', version: 1, id: m.id, accepted: false, reason: m.reason.slice(0, MAX_REASON_CHARS) } : null
 }
-const MAX_CODE_CHARS = 40
-export function asFast(value: unknown): RoutingFast | null {
-  const m = of(value, 'routing_fast')
-  const outcome = FAST_OUTCOMES.find(known => known === m?.outcome)
-  const reason = typeof m?.reason === 'string' ? m.reason.slice(0, MAX_CODE_CHARS) : null
-  return m && id(m.sessionId) && id(m.requestId) && outcome && typeof m.ms === 'number' && Number.isFinite(m.ms) && m.ms >= 0
-    ? { type: 'routing_fast', version: 1, sessionId: m.sessionId, requestId: m.requestId, outcome, reason, ms: Math.round(m.ms) } : null
-}
 export function asForeground(value: unknown): RoutingForeground | null {
   const m = of(value, 'routing_foreground')
   if (!m) return null
@@ -121,14 +104,7 @@ export function asTaskRoute(value: unknown): RoutingTaskRoute | null {
 export function asTaskRouted(value: unknown): RoutingTaskRouted | null {
   const m = of(value, 'routing_task_routed')
   if (!m || !id(m.id) || typeof m.ok !== 'boolean') return null
-  const provider = id(m.provider) ? m.provider : undefined
-  const model = id(m.model) ? m.model : undefined
-  return {
-    type: 'routing_task_routed',
-    version: 1,
-    id: m.id,
-    ok: m.ok,
-    ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
-  }
+  if (!m.ok) return { type: 'routing_task_routed', version: 1, id: m.id, ok: false }
+  if (!id(m.provider) || !id(m.model)) return null
+  return { type: 'routing_task_routed', version: 1, id: m.id, ok: true, provider: m.provider, model: m.model }
 }

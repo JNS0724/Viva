@@ -138,7 +138,7 @@ for (const [where, session] of [['another conversation', 's-old'], ['the convers
     const records = createReportRecords({ history: () => history, effects: () => effects, apply: core.apply, current: () => here, show: () => {}, now: () => clock })
     effects.runs(REPORT, createTaskReports({
       conversation: () => 'idle', currentConversation: () => here.id, session: () => 's-new', superseded: () => false,
-      holds: (effect) => effects.holds(effect), status: async () => 'read', deliver: async () => 'read', report: () => true,
+      holds: (effect) => effects.holds(effect), status: async () => 'read', report: () => true,
       amend: (effect, payload) => effects.amend(effect, payload), onRead: (effect) => records.read(effect),
     }))
     core.apply('test.queued', {}, () => effects.queue(REPORT, ID, payload(session)))
@@ -196,12 +196,11 @@ test('late task acknowledgements cannot record or draw an erased or replaced rep
   const { effects, records, shown, queue, world, history } = setup(t)
   const original = queue('s-new')
   let acknowledge!: (state: 'read') => void, begin!: () => void
-  const delivered = new Promise<'read'>(resolve => { acknowledge = resolve })
+  const statusReply = new Promise<'read'>(resolve => { acknowledge = resolve })
   const started = new Promise<void>(resolve => { begin = resolve })
-  const run = createTaskReports({ currentConversation: () => world.current.id, session: () => 's-new', conversation: () => 'busy',
-    superseded: () => false, holds: effect => effects.holds(effect), status: async () => 'none', report: () => true,
+  const run = createTaskReports({ currentConversation: () => world.current.id, session: () => 's-new', conversation: () => 'idle',
+    superseded: () => false, holds: effect => effects.holds(effect), status: async () => { begin(); return statusReply }, report: () => true,
     amend: (effect, replacement) => effects.amend(effect, replacement), onRead: records.read,
-    deliver: async () => { begin(); return delivered },
   })
   const pending = run([original])
   await started
@@ -264,7 +263,6 @@ test('crash recovery after native read on an unsaved blank foreground topic pers
     superseded: () => false,
     holds: (effect) => effects1.holds(effect),
     status: async () => 'none',
-    deliver: async () => 'none',
     report: () => { nativeRead = true; return true },
     amend: (effect, next) => effects1.amend(effect, next),
     onRead: () => { throw new Error('should not run before crash') },
@@ -292,7 +290,6 @@ test('crash recovery after native read on an unsaved blank foreground topic pers
       superseded: () => false,
       holds: (effect) => effects2.holds(effect),
       status: async (session) => (session === 's-blank' ? 'read' : 'none'),
-      deliver: async () => 'none',
       report: () => false,
       amend: (effect, next) => effects2.amend(effect, next),
       onRead: (effect) => records2.read(effect),

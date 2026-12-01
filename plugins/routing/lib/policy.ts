@@ -100,11 +100,21 @@ export function grantPlan(current: TurnGrants, plan: unknown): TurnGrants {
  * - peek (read, grep, read_image) requires no pending undecided request and consumes one post-reply peek grant;
  * - app-change consumes one matching app_action grant.
  */
-export function admit(state: TurnGrants, tool: string, { hasPending = false }: { hasPending?: boolean } = {}): {
+export function admit(state: TurnGrants, tool: string, { hasPending = false, reportOnly = false }: { hasPending?: boolean, reportOnly?: boolean } = {}): {
   allowed: boolean, state: TurnGrants, reason?: string,
 } {
   const layer = layerOf(tool)
-  if (layer === 'route' || layer === 'context' || layer === 'app-query') return { allowed: true, state }
+  if (layer === 'route') {
+    if (reportOnly) {
+      return {
+        allowed: false,
+        state,
+        reason: '当前是后台任务结果汇报轮，没有待路由的用户【请求 ID】，无需调用 commit_route；请直接用一两句话向用户汇报任务结果',
+      }
+    }
+    return { allowed: true, state }
+  }
+  if (layer === 'context' || layer === 'app-query') return { allowed: true, state }
   if (layer === 'execution') return { allowed: false, state, reason: '主会话只恢复上下文和调度；要做的事用 commit_route 交给任务' }
   if (layer === 'dir-peek') {
     if (!hasPending && state.dirPeek > 0) {

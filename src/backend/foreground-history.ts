@@ -24,6 +24,7 @@ export interface ForegroundHistoryDeps {
   markQuestionPersisted?: (conversationId: string, questionId: string) => void
   markPlainPersisted?: (conversationId: string, upToCursor?: number) => void
   markStreamPersisted?: (conversationId: string, streamKey: string, upToCursor?: number) => void
+  turnDelegated?: (turnId: string | null, startedAt: number, endedAt: number) => boolean
   delegatedDuringTurn?: (startedAt: number, endedAt: number) => boolean
   onPendingDrained?: () => void
   onError?: (error: unknown) => void
@@ -43,6 +44,7 @@ interface ActiveTurn {
   conversationId: string
   conversation: Conversation
   sessionId: string | null
+  turnId: string | null
   by: string | null
   foregroundOnly?: boolean
   startedAt: number
@@ -136,6 +138,7 @@ export function createForegroundHistory({
   markQuestionPersisted,
   markPlainPersisted,
   markStreamPersisted,
+  turnDelegated,
   delegatedDuringTurn,
   onPendingDrained,
   onError = () => {},
@@ -184,11 +187,12 @@ export function createForegroundHistory({
     if (!unpersistedGap.has(conversationId)) checkpoint?.(conversationId, upToCursor)
   }
 
-  function newTurn(conversationId: string, by: string | null = null, sessionId: string | null = sourceSession()): ActiveTurn {
+  function newTurn(conversationId: string, by: string | null = null, sessionId: string | null = sourceSession(), turnId: string | null = null): ActiveTurn {
     return {
       conversationId,
       conversation: current(),
       sessionId,
+      turnId,
       by,
       startedAt: now(),
       tools: 0,
@@ -555,12 +559,14 @@ export function createForegroundHistory({
     return after !== undefined ? { ready: true, after } : { ready: true }
   }
 
-  function userPrompt({ text, images, sourceId, advanceCheckpoint: shouldAdvance = false, strict = false }: {
+  function userPrompt({ text, images, sourceId, advanceCheckpoint: shouldAdvance = false, strict = false, deferred = false }: {
     text: string
     images?: readonly ImageRef[]
     sourceId?: string
     advanceCheckpoint?: boolean
     strict?: boolean
+    /** True when queued for an upcoming `HumanTurn` while an earlier turn (such as `ReportTurn`) is still active. */
+    deferred?: boolean
   }) {
     const selected = current()
     const prevLast = active?.conversationId === selected.id ? active.lastTurnMessage : undefined
@@ -590,7 +596,7 @@ export function createForegroundHistory({
       try {
         const saved = commit(target, [userOp], { sourceSession: sourceSession() })
         if (current().id === saved.id) setCurrent(saved)
-        if (active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }
+        if (!deferred && active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }
         if (shouldAdvance) advanceCheckpoint(saved.id, cursor)
         return saved
       } catch (error) {
@@ -599,7 +605,7 @@ export function createForegroundHistory({
         throw error
       }
     }
-    if (active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }
+    if (!deferred && active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }
     const ops: HistoryMessageMutation[] = [...plain, userOp]
     const result = persist(ops, undefined, { plainPersisted: plain.length > 0, deferCheckpoint: shouldAdvance })
     return result.saved
@@ -731,7 +737,7 @@ export function createForegroundHistory({
           const left = drainPlainOps(active)
           if (left.length) persist(left, session, { plainPersisted: true })
         }
-        active = newTurn(ctx.conversationId, typeof raw.by === 'string' ? raw.by : null, session)
+        active = newTurn(ctx.conversationId, typeof raw.by === 'string' ? raw.by : null, session, typeof raw.turnId === 'string' ? raw.turnId : null)
         return
       }
       case 'permission': {
@@ -818,7 +824,9 @@ export function createForegroundHistory({
           persist(ops, session, { deferCheckpoint: true })
           return
         }
-        const delegated = delegatedDuringTurn?.(turn.startedAt, endedAt) ?? false
+        const delegated = turnDelegated
+          ? turnDelegated(turn.turnId, turn.startedAt, endedAt)
+          : (delegatedDuringTurn?.(turn.startedAt, endedAt) ?? false)
         const finalReply = typeof raw.finalReply === 'boolean' ? raw.finalReply : undefined
         const reason = stopReason === 'end_turn' && finalReply === false && !delegated ? 'no_response' : stopReason
         const receipt = { ms: Math.max(0, endedAt - turn.startedAt), tools: turn.tools, thoughts: turn.thoughts, stopReason: reason }

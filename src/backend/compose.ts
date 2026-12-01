@@ -1,7 +1,7 @@
 import { createDshLifecycle, type DshLifetime } from './dsh-lifecycle.ts'
 import { emitDiagnostic, emitDiagnosticFailure } from '../diagnostics/node/context.ts'
 import { createConversationSession } from './conversation-session.ts'
-import { createForegroundRequests, ForegroundRequestRetired } from './foreground-requests.ts'
+import { createMainSessionCoordinator, ForegroundRequestRetired } from './main-session-coordinator.ts'
 import { sameContext, type ConversationContext } from '../shared/conversation-context.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import type { IpcResults } from '../shared/ipc-results.ts'
@@ -110,7 +110,7 @@ type Bridge = ReturnType<typeof createAcpBridge>
 type AgentInfo = import('../shared/agent-info.ts').AgentInfo
 
 /** The writes of the stores on the app database, each recorded with its event (journal.ts). */
-const HISTORY_WRITES = Object.freeze(['save', 'commit', 'addRecord', 'moveRecords', 'rename', 'setPinned', 'softDelete', 'restore', 'purgeDeleted', 'archiveLegacyFeed', 'fold', 'unfold', 'setStar', 'reservePromptDelivery', 'settlePromptDelivery'] as const)
+const HISTORY_WRITES = Object.freeze(['save', 'commit', 'addRecord', 'moveRecords', 'rename', 'setPinned', 'softDelete', 'restore', 'purgeDeleted', 'archiveLegacyFeed', 'fold', 'unfold', 'setStar', 'queuePromptDelivery', 'reservePromptDelivery', 'settlePromptDelivery'] as const)
 
 const isFolder = (dir: string) => {
   try {
@@ -197,13 +197,10 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   const runPnpm = pnpmRunner()
   /** The user's MCP servers. */
   let personal!: ReturnType<typeof createPersonal>
-  /** The foreground turn in progress. */
-  let turn = { active: false, startedAt: 0, id: '', by: '', stopping: false }
-  const foregroundRequests = createForegroundRequests()
+  const coordinator = createMainSessionCoordinator<Bridge>()
   const pendingHumanPrompts = new Map<string, { fingerprint: string, turnId: string, context(): ConversationContext, sources: readonly string[], started(): boolean, promise: Promise<IpcResults['agent:prompt']> }>()
   let closed = false
   const knownUnsentPrompts = new Set<string>()
-  let humanAdmission: { turnId: string, started: boolean, delivered(): void, current(): boolean, recovered(): void, rebound(nextAgent: Bridge): void, topicId?: () => string } | null = null
   function retireForegroundRequests() {
     try {
       if (!closed) knownUnsentPrompts.clear()
@@ -214,17 +211,15 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     } catch (error) {
       // A failed receipt stays pending. It cannot prevent cancellation or release.
       emitDiagnosticFailure('conversation.send', error, { stage: 'checkpoint' })
-    } finally { foregroundRequests.invalidate() }
+    } finally { coordinator.invalidate() }
   }
   let lastInfo: AgentInfo = { mode: 'connecting', model: '', cwd: '', reason: '' }
-  // The stopped session still owns its renderer history. Its native binding is retired.
-  let stoppedContext: ConversationContext | null = null
   const sessions = createConversationSession({
     history: () => historyDb,
     agent: () => dsh.current,
     info: () => lastInfo,
     setInfo: (info) => { lastInfo = info },
-    isBusy: () => turn.active || stoppedContext !== null,
+    isBusy: () => coordinator.turn().active || coordinator.stoppedContext() !== null,
     folderExists: isFolder,
     selectedModel: () => { const last = modelStore.lastModel(); return last ? modelValue(last) : null },
     changed: () => {
@@ -233,7 +228,10 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     },
   })
 
-  const rendererContext = () => stoppedContext?.conversationId === sessions.current().id ? stoppedContext : sessions.context()
+  const rendererContext = () => {
+    const stopped = coordinator.stoppedContext()
+    return stopped?.conversationId === sessions.current().id ? stopped : sessions.context()
+  }
 
   function decorateModelImages(info: AgentInfo): AgentInfo {
     if (!info.models?.length) return info
@@ -309,7 +307,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const info = sessions.ready(started, context.cwd)
       if (!sameProject) sessions.select(historyDb.create({ sessionId: started.sessionId, mode: started.mode, model: started.model, cwd: context.cwd }))
       if (sameProject && context.carryHistory) await storeSessionCarry(old.id)
-      stoppedContext = null
+      coordinator.clearStopped()
       emitToRenderer({ type: 'ready', info: sameProject ? info : { ...info, conversationId: sessions.current().id, topicId: sessions.topicId(), remembersHistory: false } })
       wakeEffects()
       scheduleRuns?.wake()
@@ -320,17 +318,18 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       emitToRenderer({ type: 'memory_changed' })
       // Retired generations cannot deliver a final error/turn_end. Settle the foreground here too,
       // including deliberate model/key restarts, before publishing the replacement's readiness.
-      if (turn.active) {
+      const endingTurn = coordinator.turn()
+      if (endingTurn.active) {
         emitToRenderer({ type: 'turn_end', stopReason: 'cancelled', context: sessions.context() })
         finishForegroundTurn()
       }
       foregroundHistory?.flush()
       // Its requests too: the retired generation's turn_end never reaches endRequests.
       const left = sessions.context().sessionId
-      if (left) endRequests({ type: 'turn_end', stopReason: 'cancelled' }, left)
+      if (left) endRequests({ type: 'turn_end', stopReason: 'cancelled' }, left, endingTurn.active ? endingTurn.id : undefined)
     },
     onCrash: ({ message }, delay) => {
-      turn = { active: false, startedAt: 0, id: '', by: '', stopping: false }
+      coordinator.crashReset()
       emitDiagnosticFailure('process', message, { stage: 'closed' })
       emitToRenderer({ type: 'error', message: delay === null
         ? t("main.main.the.assistant.exited.repeatedly.retrying.has.stopped", { message })
@@ -343,9 +342,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     },
   })
 
-  function finishForegroundTurn() {
-    if (!turn.active) return
-    turn = { ...turn, active: false }
+  function finishForegroundTurn(expectedId?: string) {
+    coordinator.finishTurn(expectedId)
   }
 
   function workspaceOfSession(id: string | undefined) {
@@ -547,7 +545,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       routing: {
         receive: request => requests.receive(request),
         decide: decision => requests.decide(decision),
-        fail: failure => requests.fail(failure), noteFast: outcome => requests.noteFast(outcome), endTurn: turn => requests.endTurn(turn),
+        fail: failure => requests.fail(failure),
+        endTurn: turn => requests.endTurn(turn),
       },
       conversationContext: sessionId => {
         const context = sessions.context()
@@ -575,7 +574,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
             taskReports.onDropped(reportId)
             return wakeEffects()
           }
-          foregroundRequests.reportWritten(reportId)
+          coordinator.reportWritten(reportId)
           try {
             return event.type === 'report_written' ? records.written(queued) : records.read(queued)
           } catch (err) {
@@ -595,20 +594,23 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         if (typeof taskId === 'string' && unattended.owns(taskId)) return unattended.receive({ ...event, taskId } satisfies TaskEvent)
         const task = taskEventOf(event)
         if (task) return taskSignals.report(task)
-        if (event.type === 'turn_stopping') { turn.stopping = true; retireForegroundRequests() }
+        if (event.type === 'turn_stopping') { coordinator.markStopping(); retireForegroundRequests() }
         if (event.type === 'turn_end' && event.stopReason === 'cancel_unconfirmed') {
           const selected = sessions.current()
           if (selected.sessionId) {
-            stoppedContext = sessions.context()
+            coordinator.markStopUnconfirmed(sessions.context())
             try { historyDb.detachNativeSession(selected.id, selected.sessionId) }
             catch (error) { emitDiagnosticFailure('conversation.cancel', error, { stage: 'checkpoint' }) }
             sessions.select({ ...selected, sessionId: null })
           }
         }
+        const endingTurnId = coordinator.turn().active ? coordinator.turn().id : undefined
         emitToRenderer(event)
-        if (event.type === 'turn_end' || event.type === 'error') endRequests(event)
+        if (event.type === 'turn_end' || event.type === 'error') {
+          endRequests(event, undefined, endingTurnId)
+          finishForegroundTurn(endingTurnId)
+        }
         if (event.type === 'turn_end') return signal({ kind: 'agent.turn_ended', stopReason: typeof event.stopReason === 'string' ? event.stopReason : undefined })
-        if (event.type === 'error') finishForegroundTurn()
         return undefined
       },
       onExit: lifetime.onExit,
@@ -663,11 +665,11 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
    * A turn of the main conversation ended, or ended in an error: the requests it left undecided fail, and the user is
    * told, unless they stopped it themselves.
    */
-  function endRequests(event: Record<string, unknown>, sessionId = dsh.current?.currentSession()) {
+  function endRequests(event: Record<string, unknown>, sessionId = dsh.current?.currentSession(), turnId?: string) {
     if (!sessionId) return
     const reason = event.type === 'error' ? 'turn_error' : event.stopReason === 'cancelled' ? 'cancelled' : 'unrouted'
     try {
-      const failed = requests.endTurn({ sessionId, reason })
+      const failed = requests.endTurn({ sessionId, turnId, reason })
       if (failed.length && reason !== 'cancelled') emitToRenderer({ type: 'error', message: t('main.requests.not.routed'), context: sessions.context() })
     } catch (err) {
       emitDiagnosticFailure('task.route', err, { stage: 'settled' })
@@ -693,20 +695,15 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     return task !== target
   }
   const taskReports = createTaskReports({
-    conversation: () => (!dsh.current || sessions.isChanging() || dsh.current.isSwitching() || dsh.isQuitting()
-      ? 'away' : turn.active ? 'busy' : 'idle'),
-    activeTurnId: () => (turn.active ? turn.id : null),
+    conversation: () => (!dsh.current || sessions.isChanging() || dsh.current.isSwitching() || dsh.isQuitting() || coordinator.stoppedContext() !== null
+      ? 'away' : (coordinator.turn().active || coordinator.busy()) ? 'busy' : 'idle'),
     typing: () => Boolean(host.window.composerTyping?.()),
     onPassStart: () => clearReportWake(),
     wakeLater: (ms) => scheduleReportWake(ms),
     session: () => dsh.current?.currentSession() ?? null,
     holds: (effect) => effects?.holds(effect) ?? false,
-    opening: id => foregroundRequests.openingReports().includes(id),
+    opening: id => coordinator.openingReports().includes(id),
     status: (session, reportId, token) => dsh.current?.reportStatus(session, reportId, token) ?? Promise.resolve('unavailable'),
-    deliver: (session, reportId, token, text, taskId, held, cwd) => {
-      if (isForeignReport(taskId, cwd)) foregroundHistory?.keepReplyInForeground(session)
-      return dsh.current?.deliverReport(session, reportId, token, text, held) ?? Promise.resolve('unavailable')
-    },
     // Where a report went is kept with it (task-reports.ts): only that session's word on it counts.
     amend: (effect, payload) => effects?.amend(effect, payload) ?? false,
     onRead: (effect) => {
@@ -734,17 +731,17 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const reportTopicId = sessions.topicId()
       if (!context.sessionId) return false
       if (dsh.current !== agent || !sameContext(context, sessions.context()) || sessions.isChanging()
-        || agent.isSwitching() || turn.active || !held()) return false
-      const claim = foregroundRequests.reserveReport(reports.map(item => item.reportId))
+        || agent.isSwitching() || coordinator.turn().active || coordinator.busy() || !held()) return false
+      const claim = coordinator.reserveReport(reports.map(item => item.reportId))
       if (!claim) return false
-      turn = { active: true, by: 'task', stopping: false, startedAt: Date.now(), id: randomUUID() }
-      emitToRenderer({ type: 'turn_started', turnId: turn.id, by: 'task', context })
+      const started = coordinator.startTurn({ by: 'task', startedAt: Date.now() })
+      emitToRenderer({ type: 'turn_started', turnId: started.id, by: 'task', context })
       if (reports.some(item => isForeignReport(item.taskId, item.cwd))) foregroundHistory?.keepReplyInForeground(context.sessionId)
-      void agent.prompt(note, [], { request: false, threadId: reportTopicId, held: () => claim.current() && held() }).catch((err: Error) => {
+      void agent.prompt(note, [], { request: false, threadId: reportTopicId, turnId: started.id, held: () => claim.current() && held() }).catch((err: Error) => {
         if (!claim.current() || dsh.current !== agent || !sameContext(context, sessions.context())) return
-        turn = { ...turn, active: false }
+        coordinator.finishTurn(started.id)
         emitToRenderer({ type: 'error', message: err.message, context })
-      }).finally(() => { claim.finish(); wakeEffects() })
+      }).finally(() => { coordinator.finishTurn(started.id); claim.finish(); wakeEffects() })
       return true
     },
   })
@@ -791,14 +788,14 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     if (dsh.isQuitting()) return null
     const config = currentConfig()
     if (config.problem) {
-      stoppedContext = null
+      coordinator.clearStopped()
       const info = setupInfo(config)
       emitToRenderer({ type: 'ready', info })
       return info
     }
     fs.mkdirSync(config.cwd, { recursive: true })
     const context = sessions.startingIn(config.cwd)
-    carryHistory ||= stoppedContext !== null
+    carryHistory ||= coordinator.stoppedContext() !== null
     if (carryHistory || historyProject(sessions.current().id, sessions.current().sessionId) !== projectScopeKey(context.cwd)) context.resumeSessionId = null
     try {
       const started = await dsh.start({ config, ...context, carryHistory })
@@ -812,8 +809,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   /** True only when restarting dsh to enable inline image admission will not interrupt any foreground, background, or unattended work. */
   function canReconnectForImages(bridge: Bridge, insideActiveHumanTicket = false): boolean {
-    if (turn.active || stoppedContext !== null || bridge.needsRecovery() || sessions.isChanging() || bridge.isSwitching() || dsh.isQuitting()) return false
-    if (insideActiveHumanTicket ? foregroundRequests.hasWaiting() : foregroundRequests.busy()) return false
+    if (coordinator.turn().active || coordinator.stoppedContext() !== null || bridge.needsRecovery() || sessions.isChanging() || bridge.isSwitching() || dsh.isQuitting()) return false
+    if (insideActiveHumanTicket ? coordinator.hasWaiting() : coordinator.busy()) return false
     if ((bridge.busyTasks?.() ?? bridge.workingTasks?.() ?? 0) > 0) return false
     if (taskRuntime?.hasActiveOrPending() ?? false) return false
     if (unattended.busy()) return false
@@ -829,7 +826,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** A new key (or none) means a different agent, so the conversation starts over. */
   async function restartWithNewConversation() {
     await stopBridge()
-    stoppedContext = null
+    coordinator.clearStopped()
     sessions.reset()
     return startBridge()
   }
@@ -878,14 +875,14 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** 联网搜索 switched: dsh starts again without (or with) web_search, on the conversation on screen. Not mid-turn. */
   async function setWebSearch(on: unknown) {
     if (typeof on !== 'boolean') throw new Error('invalid web search setting')
-    if (turn.active) throw new Error(t("main.main.wait.for.this.turn.to.finish.before"))
+    if (coordinator.turn().active) throw new Error(t("main.main.wait.for.this.turn.to.finish.before"))
     preferences.set('webSearch', on ? 'on' : 'off')
     return { settings: settingsView(), info: await restartKeepingConversation() }
   }
 
   async function setPermission(level: string) {
     if (!PERMISSION_LEVELS.includes(level)) throw new Error(`invalid permission level: ${level}`)
-    if (turn.active) throw new Error(t("main.main.wait.for.this.turn.to.finish.before"))
+    if (coordinator.turn().active) throw new Error(t("main.main.wait.for.this.turn.to.finish.before"))
     preferences.set('permission', level)
     return { settings: settingsView(), info: await restartKeepingConversation() }
   }
@@ -901,8 +898,10 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const history = found ? { id: found.conversation.id, updatedAt: found.conversation.updatedAt,
         createdAt: found.conversation.createdAt, parentId: found.conversation.parentId,
         messages: found.messages, offset: found.offset, total: found.total, records: found.records, folds: historyDb.foldsOf(selected.id) } : null
-      return { ...rendererStream.snapshot(selected.id, context, stoppedContext !== null, hiddenStreamKeys), context, history, stopUnconfirmed: Boolean(stoppedContext),
-        activeTurn: turn.active && !stoppedContext ? { id: turn.id, by: turn.by, startedAt: turn.startedAt, stopping: turn.stopping } : null,
+      const stopped = coordinator.stoppedContext()
+      const active = coordinator.turn()
+      return { ...rendererStream.snapshot(selected.id, context, stopped !== null, hiddenStreamKeys), context, history, stopUnconfirmed: Boolean(stopped),
+        activeTurn: active.active && !stopped ? { id: active.id, by: active.by, startedAt: active.startedAt, stopping: active.stopping } : null,
         info: { ...lastInfo, conversationId: selected.id, sessionId: context.sessionId } }
     })
     // What the conversation on screen waits on the user for, for a window that opens on a dsh at work (a reload): said
@@ -920,7 +919,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const pictures = imagesForPrompt(imageStore, images)
       const imageRefs = checkImages(images) ?? []
       const agent = requireBridge()
-      if (stoppedContext || agent.needsRecovery()) throw new Error(t('conversation.stop.unconfirmed'))
+      if (coordinator.stoppedContext() || agent.needsRecovery()) throw new Error(t('conversation.stop.unconfirmed'))
+      if (coordinator.turn().stopping) throw new Error(t('main.main.wait.for.this.turn.to.finish.before'))
       // Mid-switch a question would go to the session being left, and be cut off when that one closes. The window
       // keeps sending off while it switches; this holds for every other way in (the desktop island) too.
       if (agent.isSwitching()) throw new Error(switchingMessage())
@@ -929,36 +929,42 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       // Following questions already shown while a turn ended register together
       // in FIFO order. A first delivery needs the host's definite not-sent receipt;
       // canonical replay arrays still undergo the owner's exact source checks.
-      const following = foregroundRequests.busy() && (Array.isArray(operation) || typeof operation === 'string' && historyDb.promptDelivery(operation) === 'not-sent')
-      if ((turn.active || foregroundRequests.busy()) && !foregroundRequests.deferred() && !retrying && !following) throw new Error(t('main.main.wait.for.this.turn.to.finish.before'))
+      const following = coordinator.busy() && (Array.isArray(operation) || typeof operation === 'string' && historyDb.promptDelivery(operation) === 'not-sent')
+      if ((coordinator.turn().active || coordinator.busy()) && !coordinator.deferred() && !retrying && !following) throw new Error(t('main.main.wait.for.this.turn.to.finish.before'))
       return sendHumanPrompt(question, pictures, operation, turnId, imageRefs)
     })
-    /** Words said while a turn runs go to that turn; 'idle' when it has just ended, so the window asks them anew. */
+    /** Words said while a HumanTurn runs steer into it; during a ReportTurn they queue as the next HumanTurn. */
     ipcMain.handle('agent:steer', async (_event, text, operation) => {
       const words = assertText(text, 'steer', MAX_PROMPT_CHARS)
       const deliveryId = operation ?? randomUUID()
-      if (foregroundRequests.deferred() || pendingHumanPrompts.has(JSON.stringify(deliveryId)) || historyDb.promptDelivery(deliveryId) === 'sent') {
+      if (coordinator.turn().stopping || coordinator.stoppedContext() !== null) {
+        const existing = historyDb.promptDelivery(deliveryId)
+        if (existing === 'sent') return { ok: true, delivery: 'sent' as const }
+        return { ok: false, reason: 'unavailable', delivery: existing ?? 'not-sent' as const }
+      }
+      if (coordinator.deferred() || pendingHumanPrompts.has(JSON.stringify(deliveryId)) || historyDb.promptDelivery(deliveryId) === 'sent') {
         const result = await sendHumanPrompt(words, [], deliveryId)
         return result?.accepted === false ? { ok: false, reason: 'unavailable', message: result.message, delivery: !closed ? historyDb.promptDelivery(deliveryId) ?? 'pending' as const
           : result.sourceIds.includes(deliveryId) ? 'not-sent' as const : 'pending' as const }
           : { ok: true, delivery: 'sent' as const }
       }
       if (historyDb.promptPending([deliveryId])) throw new Error(t('main.memory.change.pending'))
-      const agent = requireBridge(), origin = sessions.context(), originTopicId = sessions.topicId(), generation = foregroundRequests.lease(), admitted = humanAdmission, originalTurn = turn
+      const agent = requireBridge(), origin = sessions.context(), originTopicId = sessions.topicId(), generation = coordinator.lease(), admitted = coordinator.admission(), originalTurn = coordinator.turn()
       historyDb.reservePromptDelivery([deliveryId])
       foregroundHistory?.userSteer({ text: words, sourceId: deliveryId })
       const selected = () => generation() && dsh.current === agent
-        && !sessions.isChanging() && !agent.isSwitching() && sameContext(origin, sessions.context())
-      const held = () => selected() && turn === originalTurn && turn.active && (!admitted || admitted.current())
-      return deliverHumanSteer(words, deliveryId, agent, held, selected, undefined, originTopicId)
+        && !sessions.isChanging() && !agent.isSwitching() && !coordinator.turn().stopping && coordinator.stoppedContext() === null && sameContext(origin, sessions.context())
+      const held = () => selected() && coordinator.canSteerHuman() && coordinator.turn().id === originalTurn.id && (!admitted || admitted.current())
+      return deliverHumanSteer(words, deliveryId, agent, held, selected, undefined, originTopicId, originalTurn.id)
     })
     ipcMain.handle('agent:cancel', async (_event, target) => {
       const agent = dsh.current
       if (!sameContext(target, sessions.context())) return false
-      if (turn.active && turn.id !== target.turnId) return false
+      const active = coordinator.turn()
+      if (active.active && active.id !== target.turnId) return false
       const queued = [...pendingHumanPrompts.values()].some(prompt => prompt.turnId === target.turnId
         && !prompt.started() && sameContext(target, prompt.context()))
-      if (!turn.active && !queued) return false
+      if (!active.active && !queued) return false
       if (!agent) {
         if (!reconnectingForVision || !queued) return false
         retireForegroundRequests()
@@ -966,17 +972,18 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         return true
       }
       if (await agent.cancel(target.sessionId)) return true
+      const currentActive = coordinator.turn()
       if (agent !== dsh.current && !reconnectingForVision
-        || !sameContext(target, sessions.context()) || turn.active && turn.id !== target.turnId) return false
+        || !sameContext(target, sessions.context()) || currentActive.active && currentActive.id !== target.turnId) return false
       retireForegroundRequests()
-      if (turn.active) finishForegroundTurn()
+      if (currentActive.active) finishForegroundTurn(currentActive.id)
       emitToRenderer({ type: 'turn_end', stopReason: 'cancelled', context: sessions.context() })
       return true
     })
     let foregroundRecovery: Promise<AgentInfo | null> | undefined
     ipcMain.handle('agent:recover', async () => {
       if (foregroundRecovery) return foregroundRecovery
-      if (!stoppedContext && !dsh.current?.needsRecovery()) return lastInfo
+      if (!coordinator.stoppedContext() && !dsh.current?.needsRecovery()) return lastInfo
       foregroundRecovery = (async () => {
         foregroundHistory?.flush()
         await stopBridge()
@@ -985,7 +992,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       try { return await foregroundRecovery } finally { foregroundRecovery = undefined }
     })
     ipcMain.handle('agent:new-session', async () => {
-      if (stoppedContext) throw new Error(t('conversation.stop.unconfirmed'))
+      if (coordinator.stoppedContext()) throw new Error(t('conversation.stop.unconfirmed'))
       // The bridge's onSessionCreated binds owner metadata before returning the acquired session.
       // Repeating it after selection commits can turn a successful switch into an unrelated recovery failure.
       return sessions.newTopic()
@@ -1057,14 +1064,14 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   async function deliverHumanSteer(words: string, deliveryId: string, agent: Bridge,
-    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string): Promise<IpcResults['agent:steer']> {
+    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string, turnId?: string): Promise<IpcResults['agent:steer']> {
     // A normally finished turn asks the renderer to resend as a new question;
     // cancellation or a replacement selection must never do so.
     const retiredReason = (): 'idle' | 'unavailable' => selected() ? 'idle' : 'unavailable'
     let dispatched = false
     try {
       const result = !held() ? { ok: false, reason: retiredReason(), delivery: 'not-sent' as const }
-        : await agent.steer(words, deliveryId, held, retiredReason, () => { dispatched = true; onDispatch?.() }, threadId)
+        : await agent.steer(words, deliveryId, held, retiredReason, () => { dispatched = true; onDispatch?.() }, threadId, turnId)
       if (!closed && (result.ok || result.reason === 'idle' || result.delivery === 'not-sent')) historyDb.settlePromptDelivery([deliveryId], result.ok)
       return { ...result, delivery: closed ? result.delivery ?? (result.ok ? 'sent' as const : 'pending' as const) : historyDb.promptDelivery(deliveryId) }
     }
@@ -1075,12 +1082,12 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     }
   }
 
-  /** A retained prompt keeps its original selection and operation through a report turn. */
+  /** A retained prompt keeps its original selection and operation through a report turn, then opens its own HumanTurn. */
   function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = []): Promise<IpcResults['agent:prompt']> {
     let agent = requireBridge()
     let origin = sessions.context()
     let originTopicId = sessions.topicId()
-    const retained = foregroundRequests.deferred()
+    const retained = coordinator.deferred()
     const key = JSON.stringify(operation)
     const fingerprint = createHash('sha256').update(JSON.stringify({ origin, question, pictures })).digest('hex')
     const prior = pendingHumanPrompts.get(key)
@@ -1094,13 +1101,11 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       return Promise.reject(new Error(t('main.memory.operation.conflict')))
     }
     if (typeof operation === 'string' && historyDb.promptDelivery(operation) === 'sent') {
-      // Already delivered (including a fast native steer or a retried image prompt).
       return historyDb.matchesPromptText([operation], question) ? Promise.resolve(undefined)
         : Promise.reject(new Error(t('main.memory.context.stale')))
     }
     const sources = typeof operation === 'string' ? [operation] : [...operation]
     if (historyDb.promptPending(sources)) return Promise.reject(new Error(t('main.memory.change.pending')))
-    // Pictures are already visible and saved while they wait for a separate turn; replay IDs belong to earlier messages.
     const userMessage = typeof operation === 'string'
     if (userMessage && foregroundHistory) {
       try {
@@ -1108,27 +1113,28 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
           text: question,
           images: imageRefs,
           sourceId: operation,
-          advanceCheckpoint: !turn.active && !foregroundRequests.busy(),
+          advanceCheckpoint: !coordinator.turn().active && !coordinator.busy(),
           strict: true,
+          deferred: retained,
         })
       } catch (error) {
         return Promise.reject(error)
       }
       emitToRenderer({ type: 'prompt_persisted', sourceId: operation, context: origin })
     }
-    if (userMessage && origin.sessionId) records.beforeUser(foregroundRequests.openingReports(), origin.sessionId, operation)
-    const interjectable = userMessage && !pictures.length
-    historyDb.reservePromptDelivery(sources)
+    if (userMessage && origin.sessionId) records.beforeUser(coordinator.openingReports(), origin.sessionId, operation)
+    historyDb.queuePromptDelivery(sources)
     let nativeStarted = false, deliveryError: unknown
-    const generation = foregroundRequests.lease()
+    const generation = coordinator.lease()
     const selected = () => generation() && dsh.current === agent && !sessions.isChanging() && !agent.isSwitching()
       && !dsh.isQuitting() && sameContext(origin, sessions.context())
-    const promise = foregroundRequests.human(selected, async current => {
-      const own = { turnId, started: false, delivered() {
+    const promise = coordinator.human(selected, async current => {
+      const own = { turnId, started: false, beforeSend() {
+        // Transition `'queued'` -> `'pending'` only after routing/stream bind and final admission checks, right before `connection().prompt()`.
+        historyDb.reservePromptDelivery(sources)
+      }, delivered() {
         own.started = true
         nativeStarted = true
-        // This callback runs after connection.prompt. A failed receipt must not
-        // throw out of native onStart or turn an unknown delivery into not-sent.
         try { historyDb.settlePromptDelivery(sources, true) }
         catch (error) { deliveryError = error }
       }, current, recovered() {
@@ -1153,7 +1159,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
           historyDb.rebindMessageSession(origin.conversationId, operation, origin.sessionId)
         }
       }, topicId: () => originTopicId }
-      humanAdmission = own
+      coordinator.setAdmission(own)
       try {
         await signal({ kind: 'chat.said', text: question, images: pictures, operation })
         if (deliveryError) throw deliveryError
@@ -1165,18 +1171,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
           message: error instanceof Error && error.message ? error.message : t('app.your.message.did.not.reach.the.assistant') }
         throw error
       }
-      finally { if (humanAdmission === own) humanAdmission = null }
-    }, interjectable ? async held => {
-      const result = await deliverHumanSteer(question, operation, agent, held, selected, () => { nativeStarted = true }, originTopicId)
-      if (result.ok) return { result: undefined }
-      if (result.delivery === 'not-sent') nativeStarted = false
-      if (result.reason === 'idle' && result.delivery === 'not-sent' && selected()) {
-        historyDb.reservePromptDelivery(sources)
-        return null
-      }
-      return { result: { accepted: false as const, sourceIds: result.delivery === 'not-sent' ? sources : [],
-        message: result.message ?? t(result.delivery === 'pending' ? 'app.message.delivery.unknown' : 'app.your.message.did.not.reach.the.assistant') } }
-    } : undefined).catch((error: unknown) => {
+      finally { coordinator.clearAdmission(own) }
+    }).catch((error: unknown) => {
       if (error instanceof ForegroundRequestRetired && !nativeStarted) {
         if (!closed) historyDb.settlePromptDelivery(sources, false)
         return { accepted: false as const, sourceIds: closed ? sources.filter(id => knownUnsentPrompts.has(id)) : historyDb.promptUndelivered(sources),
@@ -1196,7 +1192,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** chat.said's route: the question goes to the conversation on screen. */
   async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID()) {
     let agent = requireBridge()
-    const admission = humanAdmission
+    const admission = coordinator.admission()
     const assertAdmitted = () => { if (admission && !admission.current()) throw new ForegroundRequestRetired() }
     assertAdmitted()
     const replay = Array.isArray(operation)
@@ -1238,15 +1234,15 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       }
     }
     const id = agent.currentSession()
-    turn = { active: true, by: 'user', stopping: false, startedAt: Date.now(), id: admission?.turnId ?? randomUUID() }
-    emitToRenderer({ type: 'turn_started', turnId: turn.id, by: 'user', context: sessions.context() })
+    const activeTurn = coordinator.startTurn({ id: admission?.turnId ?? randomUUID(), by: 'user', startedAt: Date.now() })
+    emitToRenderer({ type: 'turn_started', turnId: activeTurn.id, by: 'user', context: sessions.context() })
     const carried = sessions.takeCarried()
     const inlined = !replay && question ? inlineAttachedFiles(question, file => droppedFiles.has(file)) : ''
     const held = admission ? () => admission.current() : undefined
     const words = [carried, inlined, question].filter(Boolean).join('\n\n')
     const failed = (error: unknown) => {
       if (admission && !admission.current()) throw error
-      finishForegroundTurn()
+      finishForegroundTurn(activeTurn.id)
       if (id !== agent.currentSession()) {
         emitToRenderer({ type: 'error', message: error instanceof Error ? error.message : String(error), context: sessions.context() })
         return
@@ -1255,8 +1251,10 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     }
     const snapshottedTopicId = admission?.topicId?.() ?? sessions.topicId()
     let started = false
-    await agent.prompt(words, pictures, { userTurn: true, onStart: () => { started = true; admission?.delivered() },
-      sourceId: typeof operation === 'string' ? operation : operation.length === 1 ? operation[0] : undefined, sourceText: question, threadId: snapshottedTopicId, held }).catch(failed)
+    await agent.prompt(words, pictures, { userTurn: true, onBeforeSend: () => admission?.beforeSend(),
+      onStart: () => { started = true; admission?.delivered() },
+      sourceId: typeof operation === 'string' ? operation : operation.length === 1 ? operation[0] : undefined,
+      sourceText: question, threadId: snapshottedTopicId, turnId: activeTurn.id, held }).catch(failed)
     if (!started) throw new ForegroundRequestRetired()
   }
 
@@ -1387,7 +1385,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       call: (op, args) => (dsh.current ? dsh.current.plugins(op, args) : Promise.resolve({ ok: false as const, problem: 'disconnected' })),
       profileDir: pluginProfileDir,
       source: pluginSource,
-      busy: () => turn.active,
+      busy: () => coordinator.turn().active,
       restart: restartKeepingConversation,
       specFit: (spec, registry) => {
         const call = pluginPnpm?.call ?? null
@@ -1496,7 +1494,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       markQuestionPersisted: (conversationId, questionId) => rendererStream.markQuestionPersisted(conversationId, questionId),
       markPlainPersisted: (conversationId, upToCursor) => rendererStream.markPlainPersisted(conversationId, upToCursor),
       markStreamPersisted: (conversationId, key, upToCursor) => rendererStream.markStreamPersisted(conversationId, key, upToCursor),
-      delegatedDuringTurn: (startedAt, endedAt) => {
+      turnDelegated: (turnId, startedAt, endedAt) => {
+        if (turnId) return coordinator.hasDelegation(turnId)
         const list = (taskStore?.list() ?? []).filter(task => task.status !== 'interrupted'
           && typeof task.startedAt === 'number' && task.startedAt >= startedAt)
         if (!list.length) return false
@@ -1524,7 +1523,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       agentInfo: () => lastInfo,
       selectSession: sessions.withSelection,
       chooseExportPath,
-      isBusy: () => turn.active,
+      isBusy: () => coordinator.turn().active,
       filteredCarry,
       publishCarry,
       folderExists: (dir) => isFolder(dir),
@@ -1536,7 +1535,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     registerRewindIpc(ipcMain, {
       db: historyDb,
       current: sessions.current,
-      isBusy: () => turn.active,
+      isBusy: () => coordinator.turn().active,
       agentInfo: () => lastInfo,
       selectSession: sessions.withSelection,
       traceDb: () => traceDb,
@@ -1605,6 +1604,13 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     requests = createRequestRuntime({
       store: createRequestStore({ db: appDb.db }),
       apply: applyChange,
+      activeTurn: sessionId => {
+        const selected = sessions.current()
+        const active = coordinator.turn()
+        if (!active.active || selected.sessionId !== sessionId) return null
+        return { id: active.id, by: active.by, stopping: active.stopping }
+      },
+      onDelegated: ({ turnId }) => coordinator.noteDelegation(turnId ?? (coordinator.turn().active ? coordinator.turn().id : null)),
       tasks: {
         start: async ({ title, brief }, place) => {
           requestEvidence(place)
@@ -1660,7 +1666,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       setDir: (dir) => preferences.set('imagesDir', dir),
       chooseFolder: () => host.dialogs.chooseFolder({ title: t("main.main.where.should.images.be.stored"), createDirectory: true }),
       reveal: (dir) => host.shell.openPath(dir),
-      isBusy: () => turn.active,
+      isBusy: () => coordinator.turn().active,
       restart: restartKeepingConversation,
     })
     registerAgentIpc()
@@ -1675,7 +1681,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       defaultDir: config.cwd,
       preferences,
       chooseFolder: chooseWorkFolder,
-      isBusy: () => turn.active,
+      isBusy: () => coordinator.turn().active,
       switchTo: switchWorkDir,
       reveal: (dir) => host.shell.openPath(dir),
     })
