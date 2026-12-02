@@ -470,9 +470,11 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     assert.equal(r.ok, true)
     return r.result
   }
-  await sendHostRpc('createFile', {
-    args: [{ operationId: randomUUID(), title: '命中目标文件', text: 'WORKER_STALE_TARGET_MARKER 命中目标内容' }],
-  })
+  for (let idx = 0; idx < 12; idx++) {
+    await sendHostRpc('createFile', {
+      args: [{ operationId: randomUUID(), title: `命中目标文件-${idx}`, text: `WORKER_STALE_TARGET_MARKER 命中目标内容 ${idx}` }],
+    })
+  }
   const otherCreated = objectOf(await sendHostRpc('createFile', {
     args: [{ operationId: randomUUID(), title: '并发变更文件', text: 'unrelated concurrent file content' }],
   })) as { identity: { workspace: string, path: string, id: string } }
@@ -482,14 +484,16 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
   const workerAliasText = '检索命中目标内容'
   let observedWorkerStale = false
   let toggleEnabled = false
-  for (let attempt = 0; attempt < 5 && !observedWorkerStale; attempt++) {
-    // Dispatch automaticRecall first, then immediately mutate an unrelated file in the same tick:
-    // automaticRecall captures startRevision before awaiting async file search, while setFileEnabled
-    // commits endRevision synchronously in SQLite -> worker observes startRevision !== endRevision with hit!
+  for (let attempt = 0; attempt < 15 && !observedWorkerStale; attempt++) {
+    // Dispatch automaticRecall first, flush its IPC write across setImmediate ticks so owner-worker captures
+    // startRevision and begins async batch file reads before setFileEnabled commits endRevision in SQLite.
     const recallPromise = owner.call('automaticRecall', [
       { session: workerSession, turn: attempt + 1, question: workerAliasText },
       dir,
     ])
+    for (let tick = 0; tick < attempt; tick++) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
     const mutatePromise = sendHostRpc('setFileEnabled', {
       args: [{ operationId: randomUUID(), identity: otherCreated.identity, version: otherDetail.version, enabled: toggleEnabled }],
     })

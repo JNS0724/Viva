@@ -89,7 +89,7 @@ function supportsReftable(probeDir: string): boolean {
 
 test(
   'concurrent tasks isolate multi-repo edits in .agents/worktrees, retain gitignored files on cleanup, and recover incomplete/cleaned checkouts on resume',
-  { timeout: DSH_TIMEOUT_MS * 4 },
+  { timeout: DSH_TIMEOUT_MS * 3 },
   async (t) => {
     let task1WtA = ''
     let task1BranchA = ''
@@ -271,7 +271,7 @@ test(
             assert.equal(reused.branch, task1BranchA)
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/app.ts') } } }
           }
-          const resolvedConflict = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').endsWith('src/app.ts'))
+          const resolvedConflict = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').replaceAll('\\', '/').endsWith('src/app.ts'))
           if (!resolvedConflict) {
             return {
               tool: {

@@ -4,7 +4,7 @@ import type { SmokeAppWindow } from './smoke-kit.ts'
 import { openIndependentHistory } from '../fixtures/independent-history.ts'
 import { measureStreaming } from './smoke-streaming.ts'
 import { checkAnswerExpansion } from './smoke-answer-expansion.ts'
-import { capture, report, run, UI_WAIT_MS, until, wait, type Expect } from './smoke-kit.ts'
+import { capture, report, run, settle, UI_WAIT_MS, until, wait, type Expect } from './smoke-kit.ts'
 
 /**
  * The `perf` smoke phase (npm run smoke:perf): a history far longer than anyone's, written before the app opens it
@@ -207,9 +207,10 @@ const READ_ON_KEEPS_PLACE = `(async () => {
 /** The conversation on screen, a thousand turns: drawn bounded, scrolled to the top and through what is read back. */
 async function checkConversation(win: SmokeAppWindow, outDir: string, expect: Expect, seen: Record<string, unknown>) {
   const drawn = await until(win, `document.querySelectorAll('#thread [data-msg]').length`, 'the conversation drawn')
+  await until(win, `document.querySelectorAll('#earlier details.topic-old').length > 0 && !document.querySelector('#earlier .timeline-more[disabled]')`, 'the initial earlier conversations loaded')
   const rest = await run(win, `document.querySelector('#thread .thread-rest')?.textContent ?? null`)
   expect(drawn <= BUDGET.drawn && rest?.includes('在回顾里看'), `a ${LONG_TURNS}-turn conversation should draw at most ${BUDGET.drawn} messages, the rest in 回顾`, { drawn, rest })
-  await wait(UI_WAIT_MS)
+  await settle(win)
   const scrolled = await run(win, scrollThrough('#scroll', true, 400, '#thread [data-msg], #earlier [data-msg]', '#earlier .timeline-more:not([disabled])'))
   seen.conversation = { drawn, frames: scrolled.frames, frameP95: p95(scrolled.gaps), elements: scrolled.elements, drawnMost: scrolled.most, slowest: slowest([scrolled]) }
   await capture(win, outDir, 'perf-conversation')
