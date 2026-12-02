@@ -31,7 +31,7 @@ export const COMMIT_DESCRIPTION = [
   '示例：用户说「整理一下今天的国际大事，顺便讲讲 G20 是什么」',
   '{"requestId":"r-…","notice":"已经交给后台整理今天的国际大事，做完告诉你",',
   ' "goals":[{"goal":"整理今天的国际大事","disposition":"delegate"},{"goal":"解释 G20 是什么","disposition":"answer"}],',
-  ' "actions":[{"kind":"start","title":"整理今日国际大事","brief":"用户原话：「…」。任务：…"},{"kind":"reply","scope":"解释 G20 是什么"}]}',
+  ' "actions":[{"kind":"start","title":"整理今日国际大事","brief":"目标：联网检索并整理今天的国际大事。输出要求：按主题分点汇总并附来源。"},{"kind":"reply","scope":"解释 G20 是什么"}]}',
   '',
   '被接受之后：有 reply、clarify、app_action 时，在下一步回答、提问或调用工具；只交给了任务时，界面显示 notice，本轮结束，任务卡片随之出现。',
 ].join('\n')
@@ -59,7 +59,7 @@ export const COMMIT_PARAMETERS = {
     kind: { type: 'string' as const, enum: ['reply', 'start', 'message', 'stop', 'clarify', 'app_action'], description: '动作种类：answer→reply，delegate→start，update_task→message，stop_task→stop，needs_input→clarify，app_operation→app_action' },
     scope: text('reply：本次回答的范围'),
     title: text('start：十来个字的任务名，任务卡片的标题'),
-    brief: text('start：自成一体的委托：用户原话、目标、找到的约定及来源、文件和输出要求。任务看不到这段对话，但本轮用户随消息粘贴的图片会自动一并附带给任务。'),
+    brief: text('start：自成一体的委托（后台任务看不到这段对话）：写清目标、找到的约定及来源、约束和输出要求；工作区已有材料给文件路径和定位让任务自行读取，对话中独有的信息保留必要摘录（用户明确要求逐字处理的内容除外），不要整段照搬大块代码或长日志。本轮随消息粘贴的图片会自动一并附带给任务。'),
     taskId: text('message、stop：后台任务 ID（【刚结束的后台任务】里有的直接用，否则先用 list_background_tasks 查）'),
     text: text('message：给任务的补充或修改（对已结束的任务追问时，本轮粘贴的图片也会自动一并附带过去）'),
     question: text('clarify：问用户的问题'),
