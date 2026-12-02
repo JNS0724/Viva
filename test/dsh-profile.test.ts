@@ -181,3 +181,47 @@ test('upgrading an existing profile idempotently strips @deepseek-ai/dsh-acp-app
   ensureDshProfile(options)
   assert.equal(fs.statSync(manifestFile).mtimeMs, mtimeBefore)
 })
+
+test('custom providers write structured compaction-basic modelPolicies and viva-host request limits while omitting deepseek-official', () => {
+  const patch = patchFor({
+    plugins: [{ name: 'viva-host', dir: '/app/plugins/host', config: {} }],
+    models: {
+      providers: {
+        'custom-gw': {
+          displayName: '内网网关',
+          api: 'openai-completions',
+          baseURL: 'https://gw.internal/v1',
+          defaultContextWindow: 262144,
+          defaultMaxTokens: 32768,
+          models: [
+            { id: 'kimi-1m', name: 'kimi-1m', contextWindow: 1_000_000, maxTokens: 32_768, input: ['text', 'image'] },
+            { id: 'small-128k', name: 'small-128k', contextWindow: 131_072, maxTokens: 8_192 },
+          ],
+        },
+      },
+      requestLimits: {
+        'custom-gw': { maxBytes: 4_000_000, maxRequestMb: 4, api: 'openai-completions' },
+      },
+      compactionPolicies: [
+        { provider: 'custom-gw', model: 'kimi-1m', thresholdRatio: 0.26, retainRatio: 0.065 },
+      ],
+      deepseek: true,
+      defaultModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    },
+  })
+
+  assert.doesNotMatch(patch, /\[object Object\]/, 'structured plugin config must never serialize as [object Object]')
+  const compactionLine = patch.split('\n').find((line, index, all) => line.startsWith('  config: ') && all[index - 1] === '- id: compaction-basic')
+  assert.ok(compactionLine, 'compaction-basic override is emitted for 1M custom model')
+  assert.deepEqual(JSON.parse(compactionLine.slice('  config: '.length)), {
+    modelPolicies: [{ provider: 'custom-gw', model: 'kimi-1m', thresholdRatio: 0.26, retainRatio: 0.065 }],
+  })
+
+  const limitsLine = patch.split('\n').find(line => line.trimStart().startsWith('providerRequestLimits: '))
+  assert.ok(limitsLine, 'viva-host receives structured providerRequestLimits')
+  const parsedLimits = JSON.parse(limitsLine.trimStart().slice('providerRequestLimits: '.length))
+  assert.deepEqual(parsedLimits, {
+    'custom-gw': { maxBytes: 4_000_000, maxRequestMb: 4, api: 'openai-completions' },
+  })
+  assert.equal(Object.hasOwn(parsedLimits, 'deepseek-official'), false, 'DeepSeek official stays unrestricted')
+})

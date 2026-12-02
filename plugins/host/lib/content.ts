@@ -14,7 +14,7 @@ import {
 } from '../../../src/shared/dsh-host-protocol.ts'
 
 const IMAGE_MEDIA_TYPES: readonly ImageMediaType[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
 
 function asImageMediaType(value: string): ImageMediaType | undefined {
   return IMAGE_MEDIA_TYPES.includes(value as ImageMediaType) ? (value as ImageMediaType) : undefined
@@ -34,7 +34,7 @@ async function resolveImageBytes(block: Extract<HostPromptBlock, { type: 'image'
     }
   }
   if (typeof block.data === 'string') {
-    if (!CANONICAL_BASE64.test(block.data)) {
+    if (block.data.length % 4 !== 0 || !BASE64_CHARS.test(block.data)) {
       throw new HostRpcError(HOST_RPC_INVALID_PARAMS, 'image data must be canonical base64')
     }
     const decoded = Buffer.from(block.data, 'base64')

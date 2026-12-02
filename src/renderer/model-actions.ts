@@ -4,7 +4,7 @@ import { isBusy } from './state.ts'
 
 /** The form as typed: the provider's fields, and its model rows (counts as typed, blank for unset). */
 export type ProviderForm = Readonly<{
-  name: string, api: string, baseURL: string, key: string,
+  name: string, api: string, baseURL: string, key: string, maxRequestMb?: string,
   models: ReadonlyArray<Readonly<{ id: string, contextWindow: string, maxTokens: string, image: boolean }>>,
 }>
 /** Where to ask for models: the form's protocol, address and key. */

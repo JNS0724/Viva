@@ -71,7 +71,18 @@ import { sameDir } from './work-dir.ts'
 import { registerWorkDirIpc } from './work-dir-ipc.ts'
 import { externalUrl } from './links.ts'
 import { createMcpConfigStore } from './mcp-config.ts'
-import { createModelStore, defaultModel, modelSupportsImage, modelValue, parseModelValue, piAiProviders, providerEnv, selectImageModel } from './model-providers.ts'
+import {
+  createModelStore,
+  defaultModel,
+  modelSupportsImage,
+  modelValue,
+  parseModelValue,
+  piAiProviders,
+  providerCompactionPolicies,
+  providerEnv,
+  providerRequestLimits,
+  selectImageModel,
+} from './model-providers.ts'
 import { registerModelsIpc } from './models-ipc.ts'
 import { createPersonal } from './personal.ts'
 import { createPreferences } from './preferences.ts'
@@ -458,7 +469,13 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   function profileModels(config: Config) {
     const providers = modelStore.list()
     const hasDeepSeek = Boolean(config.apiKey)
-    return { providers: piAiProviders(providers), deepseek: hasDeepSeek, defaultModel: defaultModel({ lastModel: modelStore.lastModel(), providers, hasDeepSeek }) }
+    return {
+      providers: piAiProviders(providers),
+      requestLimits: providerRequestLimits(providers),
+      compactionPolicies: providerCompactionPolicies(providers),
+      deepseek: hasDeepSeek,
+      defaultModel: defaultModel({ lastModel: modelStore.lastModel(), providers, hasDeepSeek }),
+    }
   }
 
   const takenServerNames = () => mcpStore.list().map((server) => server.name)

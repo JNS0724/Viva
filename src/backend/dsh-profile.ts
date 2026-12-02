@@ -1,4 +1,11 @@
 import { t } from '../shared/i18n/translate.ts'
+import {
+  compactionModelPoliciesForProvider,
+  DEFAULT_PROVIDER_MAX_REQUEST_MB,
+  effectiveMaxRequestBytes,
+  type CompactionModelPolicy,
+  type ProviderRequestLimitSpec,
+} from '../shared/provider-request-limits.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -107,14 +114,26 @@ function subagentLines() {
 }
 
 /** Which models dsh offers (model-providers.ts): the user's providers, DeepSeek with a key, the one to start with. */
-type ProfileModels = { providers: Record<string, object>, deepseek: boolean, defaultModel: { provider: string, model: string } | null }
+type ProfileModels = {
+  providers: Record<string, object>
+  deepseek: boolean
+  defaultModel: { provider: string, model: string } | null
+  requestLimits?: Readonly<Record<string, ProviderRequestLimitSpec>>
+  compactionPolicies?: readonly CompactionModelPolicy[]
+}
 type Persona = { prefix: string, suffix: string }
 /** The profile's package.json, as read: what the app does not write is kept. */
 type Manifest = { dependencies?: Record<string, string>, dsh?: { profile?: { bundles?: readonly string[], [field: string]: unknown }, [field: string]: unknown }, [field: string]: unknown }
 
 /** YAML single-quoted scalar: only the quote itself needs escaping, backslashes stay as they are. */
 const yamlString = (value: unknown) => `'${String(value).replaceAll("'", "''")}'`
-const yamlValue = (value: unknown) => (typeof value === 'boolean' || typeof value === 'number' ? String(value) : yamlString(value))
+const yamlValue = (value: unknown) => (
+  typeof value === 'boolean' || typeof value === 'number'
+    ? String(value)
+    : value !== null && typeof value === 'object'
+      ? JSON.stringify(value)
+      : yamlString(value)
+)
 
 function configLines(config: ProfilePlugin['config'], indent: string) {
   const entries = Object.entries(config ?? {})
@@ -144,12 +163,72 @@ const jsonEntry = (id: string, config: object) => [`- id: ${id}`, `  config: ${J
  */
 const DEFAULT_HOST_MODEL = Object.freeze({ provider: 'deepseek-official', model: 'deepseek-v4-flash' })
 
-function modelLines({ providers, deepseek, defaultModel }: ProfileModels) {
+function fallbackProfilePolicies(providers: Record<string, object>): {
+  requestLimits: Record<string, ProviderRequestLimitSpec>
+  compactionPolicies: CompactionModelPolicy[]
+} {
+  const requestLimits: Record<string, ProviderRequestLimitSpec> = {}
+  const compactionPolicies: CompactionModelPolicy[] = []
+  const maxBytes = effectiveMaxRequestBytes(DEFAULT_PROVIDER_MAX_REQUEST_MB)
+  for (const [id, raw] of Object.entries(providers)) {
+    const route = raw as {
+      api?: unknown
+      defaultContextWindow?: unknown
+      defaultMaxTokens?: unknown
+      models?: unknown
+    }
+    const api = typeof route.api === 'string' && route.api ? route.api : 'openai-completions'
+    requestLimits[id] = {
+      maxBytes,
+      maxRequestMb: DEFAULT_PROVIDER_MAX_REQUEST_MB,
+      api,
+    }
+    const models = Array.isArray(route.models)
+      ? route.models.flatMap((entry): Array<{ id: string, contextWindow?: number, maxTokens?: number }> => {
+        if (!entry || typeof entry !== 'object') return []
+        const record = entry as Record<string, unknown>
+        if (typeof record.id !== 'string' || !record.id) return []
+        return [{
+          id: record.id,
+          ...(typeof record.contextWindow === 'number' ? { contextWindow: record.contextWindow } : {}),
+          ...(typeof record.maxTokens === 'number' ? { maxTokens: record.maxTokens } : {}),
+        }]
+      })
+      : []
+    compactionPolicies.push(...compactionModelPoliciesForProvider(
+      { id, maxRequestMb: DEFAULT_PROVIDER_MAX_REQUEST_MB, models },
+      {
+        contextWindow: typeof route.defaultContextWindow === 'number' ? route.defaultContextWindow : 262_144,
+        maxTokens: typeof route.defaultMaxTokens === 'number' ? route.defaultMaxTokens : 32_768,
+      },
+    ))
+  }
+  return { requestLimits, compactionPolicies }
+}
+
+function resolveProfilePolicies(models: ProfileModels): {
+  requestLimits: Readonly<Record<string, ProviderRequestLimitSpec>>
+  compactionPolicies: readonly CompactionModelPolicy[]
+} {
+  if (models.requestLimits !== undefined && models.compactionPolicies !== undefined) {
+    return { requestLimits: models.requestLimits, compactionPolicies: models.compactionPolicies }
+  }
+  const derived = fallbackProfilePolicies(models.providers)
+  return {
+    requestLimits: models.requestLimits ?? derived.requestLimits,
+    compactionPolicies: models.compactionPolicies ?? derived.compactionPolicies,
+  }
+}
+
+function modelLines(models: ProfileModels) {
+  const { providers, deepseek, defaultModel } = models
+  const { compactionPolicies } = resolveProfilePolicies(models)
   const selection = defaultModel
     ? { provider: defaultModel.provider, model: defaultModel.model }
     : DEFAULT_HOST_MODEL
   return [
     ...(Object.keys(providers).length ? jsonEntry('llm-pi-ai', { providers }) : []),
+    ...(compactionPolicies.length ? jsonEntry('compaction-basic', { modelPolicies: compactionPolicies }) : []),
     ...(deepseek ? [] : DEEPSEEK_ENTRIES.flatMap((id) => [`- id: ${id}`, '  disabled: true'])),
     ...jsonEntry('agent-default-model', selection),
   ]
@@ -166,6 +245,7 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
   webSearch?: boolean, dshHome?: string,
 }) {
   const lines = [VIVA_LAYER_MARK]
+  const resolvedRequestLimits = models ? resolveProfilePolicies(models).requestLimits : {}
   // Viva generates its own conversation titles locally; keep dsh-base's background LLM title generator off.
   lines.push('- id: session-title-llm', '  disabled: true')
   if (!webSearch) lines.push(...WEB_SEARCH_OFF)
@@ -181,8 +261,12 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
     // By file URL: the plugins stay where the app keeps them (inside app.asar when installed), so their imports
     // resolve among the app's packages, and the profile's package manager never sees them.
     for (const plugin of plugins) {
-      const mergedConfig = plugin.name === 'viva-host' && models?.defaultModel
-        ? { ...plugin.config, provider: models.defaultModel.provider, model: models.defaultModel.model }
+      const mergedConfig = plugin.name === 'viva-host' && models
+        ? {
+          ...plugin.config,
+          ...(models.defaultModel ? { provider: models.defaultModel.provider, model: models.defaultModel.model } : {}),
+          ...(Object.keys(resolvedRequestLimits).length ? { providerRequestLimits: resolvedRequestLimits } : {}),
+        }
         : plugin.config
       lines.push(`    - id: ${plugin.name}`, `      name: ${yamlString(pathToFileURL(pluginEntry(plugin.dir)).href)}`, ...configLines(mergedConfig, '      '))
     }

@@ -38,9 +38,11 @@ import {
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../../src/shared/steer.ts'
+import type { ProviderRequestLimitSpec } from '../../src/shared/provider-request-limits.ts'
 import { admitPromptBlocks, projectToolResultContent, supportsImagePrompts } from './lib/content.ts'
 import { installMalformedResponseFallbackRetry } from './lib/malformed-retry.ts'
 import { HostModelControl } from './lib/model-control.ts'
+import { installRequestBodyGuard } from './lib/request-body-guard.ts'
 import { createReportDesk, type ReportAgent, type ReportMessage } from './lib/reports.ts'
 import {
   VivaHostService,
@@ -69,9 +71,16 @@ export {
 
 export const name = 'viva-host'
 export const inject = ['agents', 'llm', 'sessionPersistence', 'sessions']
+const ProviderRequestLimitSchema = z.object({
+  maxBytes: z.number().min(1).required(),
+  maxRequestMb: z.number().min(0.01).required(),
+  api: z.string().required(),
+})
+
 export const Config = z.object({
   provider: z.string().default('deepseek-official'),
   model: z.string().default('deepseek-v4-flash'),
+  providerRequestLimits: z.dict(ProviderRequestLimitSchema).default({}),
 })
 
 function turnEndToStopReason(reason: TurnEndReason): HostStopReason {
@@ -626,7 +635,11 @@ class HostSessionRecord {
 
 export function apply(
   ctx: Context,
-  config: { provider?: string, model?: string },
+  config: {
+    provider?: string
+    model?: string
+    providerRequestLimits?: Readonly<Record<string, ProviderRequestLimitSpec>>
+  },
   options: { port?: NodeJS.Process, peer?: RpcPeer } = {},
 ) {
   const port = options.port ?? process
@@ -891,6 +904,7 @@ export function apply(
     for (const record of sessions.values()) record.topologyChanged()
   })
   installMalformedResponseFallbackRetry(ctx)
+  installRequestBodyGuard(ctx, { providerLimits: config.providerRequestLimits })
   ctx.on('approval/request', (request, next) => {
     const record = ownedRecord(request.agent)
     if (!record || request.callId === undefined || !peer?.isConnected()) return next()
