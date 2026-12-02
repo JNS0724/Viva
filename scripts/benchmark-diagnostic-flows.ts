@@ -103,6 +103,7 @@ try {
           if (round >= warmupRounds) times[enabled ? 'enabled' : 'disabled'].push(performance.now() - start)
         } finally { restore() }
         await delay(paceMs)
+        for (let settle = 0; settle < 10 && writer.snapshot().stats.queuedBytes > 0; settle++) await delay(10)
       }
     }
     const disabled = p95(times.disabled), enabled = p95(times.enabled)

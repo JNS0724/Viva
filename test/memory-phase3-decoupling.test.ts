@@ -370,7 +370,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     return true
   }
 
-  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
+  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, automaticContextBudgetMs: 5_000 }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
   assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
 
@@ -429,7 +429,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
       },
     })
     assert.equal((await disableWaiter.promise).ok, true)
-    assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 3_000 }))
+    assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 3_000, intervalMs: 5 }))
     disableCommitted.resolve()
   })
 

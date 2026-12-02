@@ -111,6 +111,7 @@ const p95 = (values: readonly number[]) => {
  */
 const scrollThrough = (selector: string, toTop: boolean, frames: number, drawn: string, edge: string) => `(async () => {
   const el = document.querySelector(${JSON.stringify(selector)})
+  await new Promise((resolve) => requestAnimationFrame(resolve))
   const gaps = [], loading = []
   let elements = 0, most = 0, last = performance.now(), first = null
   for (let i = 0; i < ${frames}; i += 1) {
@@ -208,6 +209,7 @@ async function checkConversation(win: SmokeAppWindow, outDir: string, expect: Ex
   const drawn = await until(win, `document.querySelectorAll('#thread [data-msg]').length`, 'the conversation drawn')
   const rest = await run(win, `document.querySelector('#thread .thread-rest')?.textContent ?? null`)
   expect(drawn <= BUDGET.drawn && rest?.includes('在回顾里看'), `a ${LONG_TURNS}-turn conversation should draw at most ${BUDGET.drawn} messages, the rest in 回顾`, { drawn, rest })
+  await wait(UI_WAIT_MS)
   const scrolled = await run(win, scrollThrough('#scroll', true, 400, '#thread [data-msg], #earlier [data-msg]', '#earlier .timeline-more:not([disabled])'))
   seen.conversation = { drawn, frames: scrolled.frames, frameP95: p95(scrolled.gaps), elements: scrolled.elements, drawnMost: scrolled.most, slowest: slowest([scrolled]) }
   await capture(win, outDir, 'perf-conversation')

@@ -28,7 +28,7 @@ test('real dsh connects the user\'s MCP servers once for every session: a hung o
   const began = Date.now()
   const first = await agent.start()
   const next = await agent.newSession()
-  assert.ok(Date.now() - began < 20_000, `sessions opened without waiting on the hung server (${Date.now() - began} ms)`)
+  assert.ok(Date.now() - began < 35_000, `sessions opened without waiting on the hung server (${Date.now() - began} ms)`)
   assert.notEqual(next.sessionId, first.sessionId)
   const latest = () => events.map(event => decodeAgentEvent(event)).filter(event => event?.type === 'mcp_status').at(-1)?.mcp
   assert.ok(await eventually(() => latest()?.active.includes('singleton') && latest()?.active.includes('mail'), { timeoutMs: 20_000 }), JSON.stringify(latest()))

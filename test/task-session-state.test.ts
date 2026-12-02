@@ -1,7 +1,5 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { Step } from '../plugins/trace/lib/steps.ts'
 import { stepsFrom } from '../plugins/trace/lib/steps.ts'
@@ -10,6 +8,7 @@ import { createTaskRuntime } from '../src/backend/task-runtime.ts'
 import { createTaskStore } from '../src/backend/task-store.ts'
 import { openTraceDb } from '../plugins/trace/lib/store.ts'
 import { openIndependentHistory as openHistoryDb } from './fixtures/independent-history.ts'
+import { scratch } from './fixtures/scratch.js'
 import { DatabaseSync } from 'node:sqlite'
 
 test('get_session_state folds todos, worktrees, modified files, draft preview, and interrupted step without leaking raw payloads', () => {
@@ -124,10 +123,10 @@ test('get_session_state distinguishes prior crashed run steps from current live 
 })
 
 test('TaskRuntime wires pending permission title, scope isolation, and parseTaskQuery validation for op=state', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-state-'))
+  const { dir, defer } = scratch(t, 'task-session-state-')
   const historyDb = openHistoryDb({ file: path.join(dir, 'history.db') })
   const appDb = new DatabaseSync(path.join(dir, 'app.db'))
-  t.after(() => { historyDb.close(); appDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  defer(() => { historyDb.close(); appDb.close() })
 
   const main = historyDb.create({ sessionId: 'main', cwd: '/repo-a' })
   let pendingPermissions: unknown[] = []
@@ -179,11 +178,11 @@ test('TaskRuntime wires pending permission title, scope isolation, and parseTask
 })
 
 test('get_session_state keeps diagnostic errors & MCP summaries while blocking failed file-read leaks, enforcing channel bounds, and preserving >500-step aggregations & relaunched run boundaries', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-bounds-'))
+  const { dir, defer } = scratch(t, 'task-session-bounds-')
   const historyDb = openHistoryDb({ file: path.join(dir, 'history.db') })
   const appDb = new DatabaseSync(path.join(dir, 'app.db'))
   const traceDb = openTraceDb({ file: path.join(dir, 'trace.db') })
-  t.after(() => { traceDb.close(); historyDb.close(); appDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  defer(() => { traceDb.close(); historyDb.close(); appDb.close() })
 
   // 1. SQLite toolStepsOf strips huge write/edit bodies, excludes failed read content, and preserves bash/MCP diagnostics.
   traceDb.recordSteps('bg-safe', [
@@ -338,9 +337,9 @@ test('get_session_state keeps diagnostic errors & MCP summaries while blocking f
 })
 
 test('get_session_state handles DSH cancellation codes, native edit stripping, apply_patch partial/huge commits, and JSON-escape wire bounds', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-session-round2-'))
+  const { dir, defer } = scratch(t, 'task-session-round2-')
   const traceDb = openTraceDb({ file: path.join(dir, 'trace.db') })
-  t.after(() => { traceDb.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  defer(() => { traceDb.close() })
 
   traceDb.recordSteps('bg-cancel', [
     {
@@ -560,7 +559,7 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
   rawLegacy.close()
 
   const upgradedDb = openTraceDb({ file: legacyFile })
-  t.after(() => upgradedDb.close())
+  defer(() => upgradedDb.close())
   upgradedDb.recordSteps('bg-legacy', [{
     seq: 671, at: 750, kind: 'tool', callId: 'c-new', name: 'edit',
     args: { file_path: 'src/resumed.ts', old_string: 'x', new_string: 'y' },
@@ -568,7 +567,7 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
   }])
   const writerLock = new DatabaseSync(legacyFile)
   writerLock.exec('PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;')
-  t.after(() => { try { writerLock.exec('ROLLBACK') } catch {} writerLock.close() })
+  defer(() => { try { writerLock.exec('ROLLBACK') } catch {} writerLock.close() })
 
   const legacyReg = createTaskRegistry({ now: () => 900, readSteps: (id, opts) => upgradedDb.toolStepsOf(id, opts) })
   legacyReg.put({ id: 'bg-legacy', title: '旧库升级兼容', startedAt: 100, endedAt: 800, status: 'stopped' }, true)
@@ -583,7 +582,7 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
     { seq: 2, at: 101, kind: 'tool', callId: 'w-1', name: 'write', args: { file_path: 'src/first.ts', content: 'ok' }, status: 'completed' },
   ])
   const checkRaw = new DatabaseSync(path.join(dir, 'trace.db'))
-  t.after(() => checkRaw.close())
+  defer(() => checkRaw.close())
   assert.equal(
     (checkRaw.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-thought-first') as { from_seq?: number } | undefined)?.from_seq,
     0,

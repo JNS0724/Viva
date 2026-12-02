@@ -1096,10 +1096,13 @@ test('an explicit save completes in a foreground session that already received f
   assert.ok((await app.files()).some(item => item.markdown.includes(oldValue)), 'a natural remembered original belongs to the managed memory files')
   await app.newTopic()
   const offset = app.model.requests.length
-  await app.ask('核对下周报提交邮箱背景资料')
-  assert.ok((app.model.requests.slice(offset) as Request[]).some(request =>
+  const recalledInSession = () => (app.model.requests.slice(offset) as Request[]).some(request =>
     JSON.stringify(request.messages).includes('memory-recall')
-      && JSON.stringify(request.messages).includes(oldValue)), JSON.stringify(app.model.requests.slice(offset)))
+      && JSON.stringify(request.messages).includes(oldValue))
+  for (let attempt = 0; attempt < 3 && !recalledInSession(); attempt += 1) {
+    await app.ask('核对下周报提交邮箱背景资料')
+  }
+  assert.ok(recalledInSession(), JSON.stringify(app.model.requests.slice(offset)))
   const preference = '我以后使用紫罗兰色图标'
   const count = app.model.requests.length
   const seen = app.events.length

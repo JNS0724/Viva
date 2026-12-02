@@ -99,21 +99,26 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
    */
   const outcomes = new Map<string, { revision: number, outcome: Outcome }>()
 
-  const queue = (occurrence: Occurrence) => db.prepare(`INSERT INTO schedule_runs
+  const insertQueue = db.prepare(`INSERT INTO schedule_runs
     (key, schedule_id, at, title, prompt, cwd, attempts, due_at, schedule_revision) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
     ON CONFLICT(key) DO UPDATE SET title=excluded.title,prompt=excluded.prompt,attempts=0,due_at=excluded.due_at,schedule_revision=excluded.schedule_revision
-    WHERE schedule_runs.schedule_revision<>excluded.schedule_revision`).run(occurrence.key, occurrence.schedule.id, occurrence.at,
+    WHERE schedule_runs.schedule_revision<>excluded.schedule_revision`)
+  const selectDue = db.prepare('SELECT * FROM schedule_runs WHERE due_at <= ? ORDER BY due_at, rowid')
+  const selectNextDueAt = db.prepare('SELECT due_at FROM schedule_runs ORDER BY due_at LIMIT 1')
+  const deleteRun = db.prepare('DELETE FROM schedule_runs WHERE key = ?')
+  const updateRetry = db.prepare('UPDATE schedule_runs SET attempts = ?, due_at = ? WHERE key = ?')
+  const queued = db.prepare('SELECT schedule_revision FROM schedule_runs WHERE key=?')
+  const drop = db.prepare('DELETE FROM schedule_runs WHERE key=? AND schedule_revision=?')
+
+  const queue = (occurrence: Occurrence) => insertQueue.run(occurrence.key, occurrence.schedule.id, occurrence.at,
     occurrence.schedule.record.title, occurrence.schedule.record.prompt, occurrence.schedule.cwd, now(),
     occurrence.schedule.revision)
-  const due = (): Run[] => (db.prepare('SELECT * FROM schedule_runs WHERE due_at <= ? ORDER BY due_at, rowid').all(now()) as Row[])
-    .map(runOf)
+  const due = (): Run[] => (selectDue.all(now()) as Row[]).map(runOf)
   const nextRunAt = (): number | null => {
-    const row = db.prepare('SELECT due_at FROM schedule_runs ORDER BY due_at LIMIT 1').get()
+    const row = selectNextDueAt.get()
     return row ? Number(row.due_at) : null
   }
   const forget = (key: string) => { outcomes.delete(key) }
-  const queued = db.prepare('SELECT schedule_revision FROM schedule_runs WHERE key=?')
-  const drop = db.prepare('DELETE FROM schedule_runs WHERE key=? AND schedule_revision=?')
 
   /** A change failed: tried again after a growing wait. */
   function failed(err: unknown): void {
@@ -155,7 +160,7 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
   /** Done with a run: its report and notice queued and the run removed together. */
   function deliver(item: Run, { status, body }: Delivery): void {
     const made = change('schedule.ran', { key: item.key }, () => {
-      const deleted = Number(db.prepare('DELETE FROM schedule_runs WHERE key = ?').run(item.key).changes) > 0
+      const deleted = Number(deleteRun.run(item.key).changes) > 0
       if (deleted) keep({ key: item.key, scheduleId: item.scheduleId, title: item.title, prompt: item.prompt, cwd: item.cwd, status, body })
       return deleted
     }).value
@@ -188,7 +193,7 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
     if (closed || dropIfSuperseded(item)) return
     if (outcome.kind === 'deliver') deliver(item, outcome)
     else {
-      change('schedule.retry', { key: item.key, attempts: outcome.attempts }, () => db.prepare('UPDATE schedule_runs SET attempts = ?, due_at = ? WHERE key = ?')
+      change('schedule.retry', { key: item.key, attempts: outcome.attempts }, () => updateRetry
         .run(outcome.attempts, now() + RETRY_MS * outcome.attempts, item.key))
       emitDiagnostic({ event: 'retry.scheduled', operation: 'schedule', stage: 'queued', reason: 'retry',
         identities: { jobId: item.key, resourceId: item.scheduleId, generation: item.scheduleRevision },
@@ -198,8 +203,7 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
   }
 
   function scheduleCurrent(item: Run) {
-    const schedule = store.get(item.scheduleId)
-    return Boolean(schedule && schedule.status !== 'paused' && schedule.revision === item.scheduleRevision)
+    return store.isRunnable(item.scheduleId, item.scheduleRevision)
   }
 
   const runCurrent = (item: Run) => queued.get(item.key)?.schedule_revision === item.scheduleRevision

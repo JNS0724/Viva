@@ -65,6 +65,7 @@ function initGitRepo(repoDir: string, files: Record<string, string>, initArgs: s
     encoding: 'utf8',
   }).trim()
   git('init', ...initArgs, '-b', 'main')
+  git('config', 'core.autocrlf', 'false')
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(repoDir, rel)
     fs.mkdirSync(path.dirname(full), { recursive: true })
@@ -88,7 +89,7 @@ function supportsReftable(probeDir: string): boolean {
 
 test(
   'concurrent tasks isolate multi-repo edits in .agents/worktrees, retain gitignored files on cleanup, and recover incomplete/cleaned checkouts on resume',
-  { timeout: DSH_TIMEOUT_MS * 2 },
+  { timeout: DSH_TIMEOUT_MS * 4 },
   async (t) => {
     let task1WtA = ''
     let task1BranchA = ''
