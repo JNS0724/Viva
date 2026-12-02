@@ -202,6 +202,11 @@ export async function measureStreaming(win: SmokeWindow): Promise<StreamingCost>
       state = reduce(state, { type: 'task_update', taskId: 'cost', at: Date.now(), update: { sessionUpdate: 'tool_call', toolCallId: 't' + i, title: '读取 notes/' + i + '.md', kind: 'read', status: 'completed', rawInput: { path: 'notes/' + i + '.md' } } })
     }
     state = reduce(state, { type: 'tasks_page_open', taskId: 'cost' })
+    const warm = offscreen()
+    try {
+      renderTasksPage(warm, state, handlers)
+      renderTasksPage(warm, reduce(state, { type: 'tasks_page_steps' }), handlers)
+    } finally { warm.remove() }
     const page = offscreen()
     let expandMs = 0, rows = 0
     try {

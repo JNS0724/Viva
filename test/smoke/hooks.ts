@@ -9,7 +9,16 @@ type Runtime = { application: ElectronApplication, page: Page, userData: string,
 export function smokeHooks(runtime: Runtime): SmokeHooks {
   const { application, page } = runtime
   const desk = {
-    force: (on: boolean) => application.evaluate((_electron, on) => { globalThis.vivaAutomation!.desk()!.force(on) }, on),
+    force: (on: boolean) => application.evaluate(async (_electron, on) => {
+      if (on) {
+        globalThis.vivaAutomation!.desk()!.force(true)
+        return
+      }
+      await new Promise<void>(resolve => setImmediate(() => {
+        globalThis.vivaAutomation!.desk()!.force(false)
+        resolve()
+      }))
+    }, on),
     openInput: () => application.evaluate(() => globalThis.vivaAutomation!.desk()!.openInput()),
     closeInput: () => application.evaluate(() => { globalThis.vivaAutomation!.desk()!.closeInput() }),
     inputOpen: () => application.evaluate(() => globalThis.vivaAutomation!.desk()!.inputOpen()),
