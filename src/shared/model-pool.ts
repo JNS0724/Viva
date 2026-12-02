@@ -60,6 +60,8 @@ export interface PickModelRequest {
   readonly minContextWindow?: number
   /** Return failure instead of a cooling-down fallback when every eligible candidate is rate-limited. */
   readonly requireHealthy?: boolean
+  /** Inspect the next preferred route without advancing round-robin state, claiming probes, or reserving `callerId`. */
+  readonly peek?: boolean
 }
 
 export type PickModelDecision =
@@ -413,10 +415,12 @@ export function createModelPool({
         const hasNonForegroundIdlePeer = sameModelRoute(sticky, request.foregroundRoute)
           && pool.some(candidate => !sameModelRoute(candidate, request.foregroundRoute) && stateOf(candidate, at).inFlight === 0)
         if (state.inFlight === 0 && otherActive === 0 && !hasNonForegroundIdlePeer) {
-          state.lastAssignedSeq = ++assignmentSeq
           const chosen = { provider: sticky.provider, model: sticky.model }
-          claimProbeIfNeeded(chosen, request.callerId, at)
-          if (request.callerId) reserve(request.callerId, chosen)
+          if (!request.peek) {
+            state.lastAssignedSeq = ++assignmentSeq
+            claimProbeIfNeeded(chosen, request.callerId, at)
+            if (request.callerId) reserve(request.callerId, chosen)
+          }
           return chosen
         }
       }
@@ -437,10 +441,12 @@ export function createModelPool({
     })
 
     const winner = ranked[0]!
-    stateOf(winner, at).lastAssignedSeq = ++assignmentSeq
     const chosen = { provider: winner.provider, model: winner.model }
-    claimProbeIfNeeded(chosen, request.callerId, at)
-    if (request.callerId) reserve(request.callerId, chosen)
+    if (!request.peek) {
+      stateOf(winner, at).lastAssignedSeq = ++assignmentSeq
+      claimProbeIfNeeded(chosen, request.callerId, at)
+      if (request.callerId) reserve(request.callerId, chosen)
+    }
     return chosen
   }
 
@@ -507,9 +513,11 @@ export function createModelPool({
       return (a.inFlight - b.inFlight) || (a.lastAssignedSeq - b.lastAssignedSeq)
     })
     const chosen = rankedFallback[0]!
-    stateOf(chosen, at).lastAssignedSeq = ++assignmentSeq
     const route = { provider: chosen.provider, model: chosen.model }
-    if (request.callerId) reserve(request.callerId, route)
+    if (!request.peek) {
+      stateOf(chosen, at).lastAssignedSeq = ++assignmentSeq
+      if (request.callerId) reserve(request.callerId, route)
+    }
     return { ok: true, route, coolingDown: true, ...(retryAt !== undefined ? { retryAt } : {}) }
   }
 

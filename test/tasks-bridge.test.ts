@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { modelValue, piAiProviders, providerEnv, type Provider } from '../src/backend/model-providers.ts'
 import { DSH_TIMEOUT_MS, eventually, replies, startHarness as setup } from './fixtures/dsh-harness.ts'
 
 /**
@@ -8,6 +9,15 @@ import { DSH_TIMEOUT_MS, eventually, replies, startHarness as setup } from './fi
  */
 
 const taskReplies = (events: Parameters<typeof replies>[0], taskId: string) => replies(events.filter(e => e.type === 'task_update' && e.taskId === taskId)).join('')
+const GATEWAY_KEY = 'sk-task-gateway-0000000000abcd'
+const taskGateway = (llm: { url: string }): Provider => ({
+  id: 'custom-gateway',
+  name: '任务网关',
+  api: 'anthropic-messages',
+  baseURL: llm.url,
+  key: GATEWAY_KEY,
+  models: [{ id: 'gw-task-model' }],
+})
 
 test('after a relaunch, a task left unfinished is taken up again, remembering what it had', { timeout: DSH_TIMEOUT_MS }, async (t) => {
   const { events, llm, bridge } = await setup(t)
@@ -38,14 +48,18 @@ test('after a relaunch, a task left unfinished is taken up again, remembering wh
 })
 
 test('a task starts in a fresh session of its own, on the model the conversation is on', { timeout: DSH_TIMEOUT_MS }, async (t) => {
-  const { events, llm, bridge } = await setup(t)
+  const { events, llm, bridge } = await setup(t, {
+    models: fake => ({ providers: piAiProviders([taskGateway(fake)]), deepseek: true, defaultModel: null }),
+    env: providerEnv([taskGateway({ url: '' })]),
+  })
   const agent = bridge()
   const info = await agent.start()
-  const other = info.models.find((model) => model.value !== info.modelValue)
-  assert.ok(other)
-  await agent.setConfig('model', other.value)
+  const pickedValue = modelValue({ provider: 'custom-gateway', model: 'gw-task-model' })
+  assert.notEqual(info.modelValue, pickedValue)
+  await agent.setConfig('model', pickedValue)
   await agent.prompt('记住这个暗号：蓝色鲸鱼')
   const mainModel = llm.requests.at(-1)?.model
+  assert.equal(mainModel, 'gw-task-model')
 
   const started = await agent.startTask()
   assert.equal(started.ok, true, JSON.stringify(started))
@@ -61,12 +75,15 @@ test('a task starts in a fresh session of its own, on the model the conversation
 })
 
 test('a task started before anything was said is still on the model the conversation is on', { timeout: DSH_TIMEOUT_MS }, async (t) => {
-  const { llm, bridge } = await setup(t)
+  const { llm, bridge } = await setup(t, {
+    models: fake => ({ providers: piAiProviders([taskGateway(fake)]), deepseek: true, defaultModel: null }),
+    env: providerEnv([taskGateway({ url: '' })]),
+  })
   const agent = bridge()
   const info = await agent.start()
-  const other = info.models.find((model) => model.value !== info.modelValue)
-  assert.ok(other)
-  await agent.setConfig('model', other.value)
+  const pickedValue = modelValue({ provider: 'custom-gateway', model: 'gw-task-model' })
+  assert.notEqual(info.modelValue, pickedValue)
+  await agent.setConfig('model', pickedValue)
 
   const started = await agent.startTask()
   assert.equal(started.ok, true, JSON.stringify(started))
@@ -74,5 +91,6 @@ test('a task started before anything was said is still on the model the conversa
   await agent.prompt('你好')
 
   const modelOf = (words: string) => llm.requests.find((request) => JSON.stringify(request).includes(words))?.model
+  assert.equal(modelOf('午饭吃什么'), 'gw-task-model')
   assert.equal(modelOf('午饭吃什么'), modelOf('你好'), 'the task is on the model picked for the conversation')
 })

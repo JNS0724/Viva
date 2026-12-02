@@ -102,6 +102,8 @@ test(
     const { dshHome, userData, workspace, events, llm, bridge } = await startHarness(t, {
       decideFirst: routeFixtureTools((raw: RawRequest) => {
         try {
+        // Background daily-note / Dream LLM extraction calls carry no agent tools and summarize completed turns.
+        if (!raw.tools?.length) return null
         const texts = userTexts(raw)
         const uses = toolUses(raw)
         const results = toolResults(raw)

@@ -1367,13 +1367,27 @@ test('consecutive identical task prompts run distinct single-hop L3 retrievals w
   const sameText = '重复检查发布清单'
   const uniqueMarker = 'TASK_REPEAT_MARKER_P27'
   let contextUsedCount = 0
-  const emit = ChildProcess.prototype.emit
-  t.mock.method(ChildProcess.prototype, 'emit', function(this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'message') {
-      const msg = args[0] as { type?: string, pushed?: Array<{ text?: string }> }
-      if (msg?.type === 'memory_owner_context_used' && Array.isArray(msg.pushed)
-        && msg.pushed.some(hit => typeof hit.text === 'string' && hit.text.includes(uniqueMarker))) {
-        contextUsedCount++
+  const socketBuffers = new WeakMap<Socket, string>()
+  const emit = Socket.prototype.emit
+  t.mock.method(Socket.prototype, 'emit', function(this: Socket, event: string | symbol, ...args: unknown[]) {
+    if (event === 'data') {
+      const chunk = args[0]
+      const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : ''
+      if (text) {
+        const combined = (socketBuffers.get(this) ?? '') + text
+        const lines = combined.split('\n')
+        socketBuffers.set(this, lines.pop() ?? '')
+        for (const line of lines) {
+          if (!line.includes('memory_owner_context_used')) continue
+          try {
+            const frame = JSON.parse(line) as { method?: string, params?: { type?: string, pushed?: Array<{ text?: string }> } }
+            const msg = frame.method === 'plugin.message' ? frame.params : undefined
+            if (msg?.type === 'memory_owner_context_used' && Array.isArray(msg.pushed)
+              && msg.pushed.some(hit => typeof hit.text === 'string' && hit.text.includes(uniqueMarker))) {
+              contextUsedCount++
+            }
+          } catch { /* ignore non-JSON frames */ }
+        }
       }
     }
     return Reflect.apply(emit, this, [event, ...args]) as boolean

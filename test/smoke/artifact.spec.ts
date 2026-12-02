@@ -1,8 +1,9 @@
 import { test, expect } from './fixtures.ts'
-import { run } from './smoke-kit.ts'
+import { finishTurn, run } from './smoke-kit.ts'
 import { timelinePlace } from '../../src/renderer/timeline-search.ts'
 import { dailyMemory, fileDetail, REPORT_MEMORY, REPORT_TITLE } from './smoke-memory.ts'
 import { installedDiagnostics } from './diagnostics-artifact.ts'
+import { modelToolResults } from '../fixtures/model-tool-results.ts'
 
 test('installed artifact completes memory and restart acceptance', async ({ scenario }) => {
   expect(process.env.VIVA_SMOKE_EXECUTABLE, 'Set VIVA_SMOKE_EXECUTABLE to the installed application').toBeTruthy()
@@ -19,14 +20,14 @@ test('installed artifact completes memory and restart acceptance', async ({ scen
     expect(reopened.ok).toBe(true)
     const query = '查一下 Weekly report is due to Zhang San every Friday by close of business.'
     const grounded = (offset: number) => check.model!.requests.slice(offset).some(request => {
-      const { messages } = request as { messages?: unknown[] }
-      const toolResult = JSON.stringify(messages?.at(-1) ?? null)
-      return toolResult.includes('tool_result') && toolResult.includes(REPORT_MEMORY) && toolResult.includes('notes')
+      const results = JSON.stringify(modelToolResults(request as { messages: readonly { content?: unknown }[] }, 'memory_recall'))
+      return results.includes(REPORT_MEMORY) && results.includes('notes')
     })
     // Cold-starting the installed ONNX runtime after restart can exceed the 350 ms query budget on the first call while the worker warms up.
     await expect.poll(async () => {
       const offset = check.model!.requests.length
       await run(app.window, `window.agent.prompt(${JSON.stringify(query)}, [], crypto.randomUUID())`)
+      await finishTurn(app.window)
       return grounded(offset)
     }, {
       timeout: 20_000,

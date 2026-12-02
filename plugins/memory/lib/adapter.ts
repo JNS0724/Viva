@@ -184,7 +184,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   })
 
   type AmbientPool = {
-    pickMemoryRouteSync?: (options: { preferredProvider?: string | null }) => MemoryModelRoute | null
+    pickMemoryRouteSync?: (options: { preferredProvider?: string | null, peek?: boolean }) => MemoryModelRoute | null
     pickMemoryRoute?: (options: { preferredProvider?: string | null, exclude?: readonly MemoryModelRoute[], requireHealthy?: boolean }) => Promise<MemoryAlternateOutcome>
   }
   const ambientPool = (): AmbientPool | undefined => (ctx as unknown as { get?: (key: string) => AmbientPool | undefined }).get?.('vivaModelPool')
@@ -264,7 +264,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
 
   function publishRoute() {
     if (!available()) return
-    const selected = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: route?.provider })
+    const selected = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: route?.provider, peek: true })
       ?? route
       ?? ctx.agents.list().map(agent => agent.model.current()).find(value => value !== undefined)
     if (!selected) return
