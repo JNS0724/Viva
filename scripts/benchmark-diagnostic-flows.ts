@@ -88,7 +88,7 @@ try {
   await writer.ready
   const warmupRounds = 20
   // Windows timer coalescing (~15.6 ms) fires the 5 ms deferred sink flush near 16 ms; give paced samples a clear post-flush gap.
-  const paceMs = process.platform === 'win32' ? 40 : 20
+  const paceMs = process.platform === 'win32' ? 50 : 20
   for (const [name, work] of Object.entries(flows)) {
     const times = { disabled: [] as number[], enabled: [] as number[] }
     // Task and schedule samples span multiple durable transactions. Retain 15 tail samples in each mode.
@@ -102,8 +102,9 @@ try {
           await work()
           if (round >= warmupRounds) times[enabled ? 'enabled' : 'disabled'].push(performance.now() - start)
         } finally { restore() }
+        db.exec('PRAGMA wal_checkpoint(PASSIVE)')
         await delay(paceMs)
-        for (let settle = 0; settle < 10 && writer.snapshot().stats.queuedBytes > 0; settle++) await delay(10)
+        for (let settle = 0; settle < 50 && (writer.snapshot().stats.queuedBytes > 0 || writer.snapshot().stats.state !== 'ready'); settle++) await delay(10)
       }
     }
     const disabled = p95(times.disabled), enabled = p95(times.enabled)

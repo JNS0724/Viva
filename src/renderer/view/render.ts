@@ -80,7 +80,6 @@ function renderPermissionIfChanged(area: HTMLElement | null, state: State, handl
 }
 
 function renderSettingsIfChanged(container: HTMLElement, state: State, handlers: Handlers) {
-  if (!state.settings.open) return
   const inputs = [localeRevision(), state.settings, state.models, state.diagnostics, state.theme.theme, state.theme.pending, state.theme.failed]
   if (inputs.every((value, i) => value === renderedSettings[i])) return
   const onlyThemeChanged = renderedSettings.length === inputs.length && inputs.slice(0, 4).every((value, i) => value === renderedSettings[i])
@@ -88,27 +87,20 @@ function renderSettingsIfChanged(container: HTMLElement, state: State, handlers:
   if (onlyThemeChanged && updateThemeControl(container, state.theme)) return
   renderSettings(container, state.settings, state.models, handlers, state.diagnostics, state.theme)
 }
-let renderedCapabilitiesCount: unknown[] = []
 let renderedCapabilities: unknown[] = []
 /** 能力, and how many need looking at by its name in the hub, depend on the skills, servers and plugins, how the servers stand now, and on itself. */
 function renderCapabilitiesIfChanged(dom: Dom, state: State, handlers: Handlers) {
   const connected = state.info.mode === 'live'
-  const countInputs = [state.capabilities, state.extensions, state.plugins, connected, state.info.mcp]
-  if (!countInputs.every((value, i) => value === renderedCapabilitiesCount[i])) {
-    renderedCapabilitiesCount = countInputs
-    const problems = capabilityProblems(state)
-    dom.capabilitiesCount.hidden = problems === 0
-    dom.capabilitiesCount.textContent = String(problems)
-  }
-  if (!state.capabilities.open) return
-  const inputs = [localeRevision(), ...countInputs, state.importFlow]
+  const inputs = [localeRevision(), state.capabilities, state.extensions, state.plugins, state.importFlow, connected, state.info.mcp]
   if (inputs.every((value, i) => value === renderedCapabilities[i])) return
   renderedCapabilities = inputs
+  const problems = capabilityProblems(state)
+  dom.capabilitiesCount.hidden = problems === 0
+  dom.capabilitiesCount.textContent = String(problems)
   renderCapabilitiesPage(dom.capabilities, state, handlers, { connected })
 }
 
 function renderProfileIfChanged(container: HTMLElement, memory: State['memory'], handlers: Handlers) {
-  if (!memory.open) return
   if (memory === renderedProfile && renderedProfileLocale === localeRevision()) return
   renderedProfileLocale = localeRevision()
   renderedProfile = memory
@@ -145,7 +137,6 @@ function renderDrawerIfChanged(container: HTMLElement, state: State, handlers: H
 
 /** The panel only depends on its own slice; skipping identical renders keeps hover and focus in the list. */
 function renderHistoryIfChanged(dom: Dom, state: State, handlers: Handlers) {
-  if (!state.history.open) return
   const inputs = [localeRevision(), state.history, state.review]
   if (inputs.every((value, i) => value === renderedHistoryInputs[i])) return
   renderedHistoryInputs = inputs
@@ -157,7 +148,6 @@ let renderedSchedulesPage: unknown[] = []
 
 /** The 后台 page depends on the tasks and on itself; a task at work changes it as it goes. */
 function renderTasksPageIfChanged(container: HTMLElement, state: State, handlers: Handlers, now: number) {
-  if (!state.tasks.page.open) return
   const inputs = [localeRevision(), state.tasks.list, state.tasks.page, state.tasks.listFolded, state.traceDetail]
   if (inputs.every((value, i) => value === renderedTasksPage[i])) return
   renderedTasksPage = inputs
@@ -165,8 +155,7 @@ function renderTasksPageIfChanged(container: HTMLElement, state: State, handlers
 }
 
 function renderSchedulesPageIfChanged(container: HTMLElement, state: State, handlers: Handlers, now: number) {
-  if (!state.schedules.open) return
-  const inputs = [localeRevision(), state.schedules, Math.floor(now / 60_000)]
+  const inputs = [localeRevision(), state.schedules, state.schedules.open ? Math.floor(now / 60_000) : 0]
   if (inputs.every((value, i) => value === renderedSchedulesPage[i])) return
   renderedSchedulesPage = inputs
   renderSchedulesPage(container, state, handlers, now)

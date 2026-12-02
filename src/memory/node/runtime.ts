@@ -11,10 +11,17 @@ import { openMemoryFileIndex } from './memory-file-index.ts'
 import { createMemoryPhysicalFileReader, readMemoryFileAtCommit } from './memory-file-store.ts'
 import { memorySourceToken, memorySourceWorkspace } from './source-identity.ts'
 
-export type NodeMemoryRuntimeOptions = Omit<Parameters<typeof createCoreMemoryRuntime>[0], 'store' | 'resources'> & { store: MemoryStore }
+export type NodeMemoryRuntimeOptions = Omit<Parameters<typeof createCoreMemoryRuntime>[0], 'store' | 'resources'> & {
+  store: MemoryStore
+  automaticSearchBudgetMs?: number
+}
 
 /** Open the platform resources consumed through explicit core ports. */
-export function openMemoryRuntimeResources({ store, now }: { store: MemoryStore, now?: () => number }): MemoryRuntimeResources {
+export function openMemoryRuntimeResources({ store, now, automaticSearchBudgetMs }: {
+  store: MemoryStore
+  now?: () => number
+  automaticSearchBudgetMs?: number
+}): MemoryRuntimeResources {
   // Both runners use the same durable rows and generation checks. A pending model
   // request cannot occupy the runner that publishes or cleans committed indexes.
   const options = { db: store.db, now, onError: (error: unknown) => emitDiagnosticFailure('effects', error) }
@@ -45,7 +52,7 @@ export function openMemoryRuntimeResources({ store, now }: { store: MemoryStore,
     readFileRevisionAtCommit: (workspace, path) => readMemoryFileAtCommit(store.fileRoot, workspace, path)?.revision,
     readFileAtCommit: (workspace, path, cached) => readMemoryFileAtCommit(store.fileRoot, workspace, path, cached),
     readPhysicalFile,
-    ...(process.platform === 'win32' ? { automaticSearchBudgetMs: 600 } : {}),
+    ...(automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs } : {}),
     openNotes: (readable, currentJob, options) => openMemoryNotes(store, readable, undefined, currentJob, options),
     openDocuments: (readable, onCommitted, policy) => openMemoryDocuments({ db: store.db, root: store.fileRoot, now, onCommitted,
       managementCurrent: policy?.managementCurrent, index: policy?.index, deferRecovery: policy?.deferRecovery,

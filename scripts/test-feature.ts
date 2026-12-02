@@ -114,11 +114,12 @@ export function runFeatures(args: readonly string[]): number {
   const electron: string = createRequire(import.meta.url)('electron')
   const started = performance.now()
   const fastSet = new Set<string>(testLevels.fast)
+  const throttled = (file: string) => !fastSet.has(stem(file)) && /^(?:diagnostics|memory)[.-]/.test(path.basename(file))
   const batches: Array<{ args: string[], files: string[] }> = process.platform === 'win32' && files.length > 1
     ? [
-        { args: ['--test'], files: files.filter(file => fastSet.has(stem(file))) },
-        // Process-spawning suites launch dsh + memory owner + embedder workers; cap concurrency on 4-vCPU Windows VMs.
-        { args: ['--test', '--test-concurrency=2'], files: files.filter(file => !fastSet.has(stem(file))) },
+        { args: ['--test'], files: files.filter(file => !throttled(file)) },
+        // Multi-process diagnostics and memory suites spawn dsh + owner + embedder workers; cap concurrency on 4-vCPU Windows VMs.
+        { args: ['--test', '--test-concurrency=2'], files: files.filter(throttled) },
       ].filter(batch => batch.files.length > 0)
     : [{ args: ['--test'], files }]
   let status = 0
