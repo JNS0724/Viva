@@ -207,7 +207,14 @@ const READ_ON_KEEPS_PLACE = `(async () => {
 /** The conversation on screen, a thousand turns: drawn bounded, scrolled to the top and through what is read back. */
 async function checkConversation(win: SmokeAppWindow, outDir: string, expect: Expect, seen: Record<string, unknown>) {
   const drawn = await until(win, `document.querySelectorAll('#thread [data-msg]').length`, 'the conversation drawn')
-  await until(win, `document.querySelectorAll('#earlier details.topic-old').length > 0 && !document.querySelector('#earlier .timeline-more[disabled]')`, 'the initial earlier conversations loaded')
+  await until(win, `(async () => {
+    const info = await window.agent.getInfo()
+    const memory = await window.agent.getMemory().then(() => true, () => false)
+    const search = Boolean(document.getElementById('history-search-frame')?.contentDocument?.getElementById('history-search'))
+    const earlier = document.querySelectorAll('#earlier details.topic-old').length > 0 && !document.querySelector('#earlier .timeline-more[disabled]')
+    const send = document.getElementById('send-btn')
+    return info.mode === 'live' && Boolean(info.sessionId) && memory && search && earlier && Boolean(send && !send.disabled)
+  })()`, 'the initial earlier conversations and background owners ready')
   const rest = await run(win, `document.querySelector('#thread .thread-rest')?.textContent ?? null`)
   expect(drawn <= BUDGET.drawn && rest?.includes('在回顾里看'), `a ${LONG_TURNS}-turn conversation should draw at most ${BUDGET.drawn} messages, the rest in 回顾`, { drawn, rest })
   await settle(win)

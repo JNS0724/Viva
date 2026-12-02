@@ -514,7 +514,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
 
     const contextBudgetMs = typeof config.automaticContextBudgetMs === 'number' && config.automaticContextBudgetMs > 0
       ? config.automaticContextBudgetMs
-      : DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs
+      : (process.platform === 'win32' ? 650 : DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
     const stepDeadlineAt = Date.now() + contextBudgetMs
     const resolved = await resolveRecallForMessages(sessionId, agent.session.header.cwd, turn, messages, stepDeadlineAt, signal)
     if (signal.aborted) return baseDecision

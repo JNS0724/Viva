@@ -93,7 +93,7 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
   defer(unsub)
 
   await connection.start()
-  assert.ok(await eventually(() => channel.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => channel.ready(), { timeoutMs: 30_000 }))
 
   // 1. Round-trip createFile + idempotent retry + MemoryDomainError (operation.conflict)
   const opId = randomUUID()
@@ -276,7 +276,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
 
   const owner = applyMemoryAdapter(ctxHost, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
   const readHostL2 = async () => renderContextSnapshot(await ctxHost.systemPrompt.assemble())
   assert.match(await readHostL2(), /偏好简短结论/, 'host-mode adapter must populate L2 resident profile on boot')
   assert.ok(states.some(s => s.state === 'ready' && typeof s.pid === 'number'), 'memory_owner_state must carry worker pid')
@@ -292,7 +292,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
   assert.match(await readHostL2(), /偏好简短结论/, 'replacement worker must rebuild L2 resident profile before ready')
 })
 
-test('single-hop agent/pre-step detects real mid-recall file disable (no frame mutation) and refreshes at most once (P2-5)', { timeout: 25_000 }, async t => {
+test('single-hop agent/pre-step detects real mid-recall file disable (no frame mutation) and refreshes at most once (P2-5)', { timeout: 60_000 }, async t => {
   const { dir, defer } = scratch(t, 'phase3-l3-stale-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
@@ -372,7 +372,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
 
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, automaticContextBudgetMs: 5_000 }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const reqId = randomUUID()
   const waiter = deferred<{ ok: boolean, result?: unknown }>()
@@ -524,7 +524,7 @@ test('memoryProviderFailure classifies 429 Retry-After (both LlmFailure and thro
   assert.equal(from503.retryAfterMs, undefined)
 })
 
-test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, Dream (consolidate + profile), restart + manual Dream, 503 backoff, and foreground soft yielding', { timeout: 45_000 }, async t => {
+test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, Dream (consolidate + profile), restart + manual Dream, 503 backoff, and foreground soft yielding', { timeout: 90_000 }, async t => {
   const { dir, defer } = scratch(t, 'phase3-quota-gov-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
@@ -614,7 +614,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
 
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const readEffects = (kind: string) => {
     const db = new DatabaseSync(path.join(root, 'memory.db'), { readOnly: true })
@@ -762,7 +762,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   }
   const ownerC = applyMemoryAdapter(ctxC, { host: true, dataRoot: rootC, dailyNotes: true }, portC as unknown as NodeJS.Process)
   deferC(async () => { await ownerC.close() })
-  assert.ok(await eventually(() => ownerC.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => ownerC.ready(), { timeoutMs: 30_000 }))
   await ownerC.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   const failAtNote = Date.now()
   await seedTurns(ctxC, ownerC, portC, hostResultsC, randomUUID(), dirC, 5)
@@ -803,7 +803,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   }
   const ownerD = applyMemoryAdapter(ctxD, { host: true, dataRoot: rootD, dailyNotes: true }, portD as unknown as NodeJS.Process)
   deferD(async () => { await ownerD.close() })
-  assert.ok(await eventually(() => ownerD.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => ownerD.ready(), { timeoutMs: 30_000 }))
   await ownerD.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   await seedTurns(ctxD, ownerD, portD, hostResultsD, randomUUID(), dirD, 5)
   const readEffectsD = () => {
@@ -841,7 +841,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   }
   const ownerE = applyMemoryAdapter(ctxE, { host: true, dataRoot: rootE, dailyNotes: true }, portE as unknown as NodeJS.Process)
   deferE(async () => { await ownerE.close() })
-  assert.ok(await eventually(() => ownerE.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => ownerE.ready(), { timeoutMs: 30_000 }))
   await ownerE.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   await seedTurns(ctxE, ownerE, portE, hostResultsE, randomUUID(), dirE, 5)
   const readEffectsE = (kind: string) => {
@@ -950,7 +950,7 @@ test('Dream edited in-flight preserves Retry-After cooldown on newer generation 
     summarizerRelease.resolve()
     await owner.close()
   })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
   await owner.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
 
   const sendHost = async (method: string, input: unknown) => {

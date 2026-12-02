@@ -55,13 +55,16 @@ const sameVersion = (a: IndexedVersion, b: IndexedVersion) => a.workspace === b.
 export { memoryFileLexicalQuery } from './search-tokens.ts'
 
 /** Shared file retrieval over published index snapshots. No filesystem, database, transport or host state crosses this layer. */
-export function createMemoryFileRetrieval({ index, policy, workspaces, hash, embedder, resolveId, onStale, diagnostics }: {
+export function createMemoryFileRetrieval({ index, policy, workspaces, hash, embedder, resolveId, onStale, diagnostics, automaticSearchBudgetMs }: {
   index: MemoryFileIndex, policy: FileReadPolicy, workspaces(): string[], hash(text: string): string,
   embedder?: MemoryEmbedder | null, now?: () => number,
   resolveId?(workspace: string, id: string): string | null,
   onStale?(file: MemoryFileIdentity): void,
   diagnostics?: DiagnosticPort,
+  automaticSearchBudgetMs?: number,
 }) {
+  const searchBudgetMs = automaticSearchBudgetMs ?? defaults.automaticSearchBudgetMs
+  const budgetScale = searchBudgetMs / defaults.automaticSearchBudgetMs
   let closed = false
   let preparing = false
   let activeQueries = 0
@@ -361,7 +364,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     batch?: MemoryDocumentReadBatch, reportStale = true) {
     const { scope, limit, candidates, lexical, startedAt } = plan
     const timedOut = () => Boolean(request.signal?.aborted
-      || request.automatic && performance.now() - startedAt >= defaults.automaticSearchBudgetMs)
+      || request.automatic && performance.now() - startedAt >= searchBudgetMs)
     const checks = verifier(request.allows, timedOut, batch, reportStale)
     const authorizedHits = (rows: readonly MemoryFileHit[]) => {
       const hits: MemoryFileHit[] = []
@@ -460,7 +463,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       observation.progress({ stage: 'lexical', metrics: { count: plan.lexical.length } })
       const { scope, candidates, reasons } = plan
       const verificationBudget = (automatic: number, manual: number) => request.automatic
-        ? Math.min(automatic, defaults.automaticSearchBudgetMs - 15 - (performance.now() - startedAt)) : manual
+        ? Math.min(Math.round(automatic * budgetScale), searchBudgetMs - 15 - (performance.now() - startedAt)) : manual
       const loadingLexical = batch && loadFiles(batch, qualifyCandidates(request, plan.lexical, []).lexical.map(hit => hit.file),
         verificationBudget(85, defaults.fileVerificationBudgetMs), request.signal)
       let vector: MemoryFileHit[] = []
@@ -478,7 +481,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
             reasons.push('semantic-index-incomplete')
           } else if (!run.controller.signal.aborted && index.vectorState().active) {
             const queryBudget = request.automatic
-              ? Math.min(defaults.automaticVectorTimeoutMs, defaults.automaticSearchBudgetMs - defaults.automaticResultReserveMs - (performance.now() - startedAt))
+              ? Math.min(Math.round(defaults.automaticVectorTimeoutMs * budgetScale), searchBudgetMs - defaults.automaticResultReserveMs - (performance.now() - startedAt))
               : defaults.automaticQueryTimeoutMs
             const output = queryBudget > 0 ? await boundedQuery(request.query, queryBudget, request.signal, request.automatic) : null
             if (output?.[0] && !run.controller.signal.aborted) {

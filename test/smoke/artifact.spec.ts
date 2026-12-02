@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.ts'
-import { finishTurn, run } from './smoke-kit.ts'
+import { run, until } from './smoke-kit.ts'
 import { timelinePlace } from '../../src/renderer/timeline-search.ts'
 import { dailyMemory, fileDetail, REPORT_MEMORY, REPORT_TITLE } from './smoke-memory.ts'
 import { installedDiagnostics } from './diagnostics-artifact.ts'
@@ -23,14 +23,16 @@ test('installed artifact completes memory and restart acceptance', async ({ scen
       const results = JSON.stringify(modelToolResults(request as { messages: readonly { content?: unknown }[] }, 'memory_recall'))
       return results.includes(REPORT_MEMORY) && results.includes('notes')
     })
-    // Cold-starting the installed ONNX runtime after restart can exceed the 350 ms query budget on the first call while the worker warms up.
+    // Cold-starting the installed ONNX runtime after restart can exceed the query budget on the first call while the worker warms up.
+    const offset = check.model!.requests.length
     await expect.poll(async () => {
-      const offset = check.model!.requests.length
+      if (grounded(offset)) return true
+      const ended = await run(app.window, `(window.vivaSmokeEvents ?? []).filter(event => event.type === 'turn_end').length`)
       await run(app.window, `window.agent.prompt(${JSON.stringify(query)}, [], crypto.randomUUID())`)
-      await finishTurn(app.window)
+      await until(app.window, `(window.vivaSmokeEvents ?? []).filter(event => event.type === 'turn_end').length > ${ended}`, 'the recall turn ending')
       return grounded(offset)
     }, {
-      timeout: 20_000,
+      timeout: 25_000,
       intervals: [500, 1_000, 1_500],
       message: 'The installed ONNX runtime should send the grounded memory as a semantic tool result',
     }).toBe(true)

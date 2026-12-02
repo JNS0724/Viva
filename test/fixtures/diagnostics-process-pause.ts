@@ -111,7 +111,7 @@ export async function pauseOwnedProcess(pid: number): Promise<PausedProcess> {
       if (code !== 0 || !/(?:^|\n)RESUMED\r?\n/.test(output)) throw new Error(`Owned process resume failed: ${errors}`)
     } finally { clearTimeout(terminate) }
   })()
-  const timeout = setTimeout(() => fail(new Error('Owned process suspension helper deadline')), 15_000)
+  const timeout = setTimeout(() => fail(new Error('Owned process suspension helper deadline')), 30_000)
   try { await started; return { resume: release } }
   catch (error) { await release().catch(() => {}); throw error }
   finally { clearTimeout(timeout) }

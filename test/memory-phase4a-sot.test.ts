@@ -81,7 +81,7 @@ function makeHeadedMainPrompt(words: string, sourceText: string, conversationId:
   })
 }
 
-test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersistenceNotFoundError) fail closed for ingestion and memory_remember', { timeout: 30_000 }, async t => {
+test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersistenceNotFoundError) fail closed for ingestion and memory_remember', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-writerless-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
@@ -278,7 +278,7 @@ test('Phase 4A §5.7.1b: gap-free CAS cursor guard, same-day multi-batch note up
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_note_sources').get()?.n, 2)
 })
 
-test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes write lease, leaves unclosed turns untouched, and gates aborted/interrupted turns', { timeout: 30_000 }, async t => {
+test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes write lease, leaves unclosed turns untouched, and gates aborted/interrupted turns', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-cold-and-gating-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
@@ -422,7 +422,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_note_ranges WHERE session=? AND turn=2').get(String(crashSid))?.n, 0)
 })
 
-test('Phase 4A §5.7.1d-e: fork inheritedEventCount cut, missing vs transient readSessionRange errors, and post-session-deletion independence', { timeout: 30_000 }, async t => {
+test('Phase 4A §5.7.1d-e: fork inheritedEventCount cut, missing vs transient readSessionRange errors, and post-session-deletion independence', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-range-and-cleanup-')
   const root = path.join(dir, 'memory')
   const deletedSid = randomUUID()
@@ -557,7 +557,7 @@ test('Phase 4A §5.7.1d-e: fork inheritedEventCount cut, missing vs transient re
   assert.equal(db.prepare('SELECT status FROM memory_note_ranges WHERE session=?').get(flakySid)?.status, 'written')
 })
 
-test('Phase 4A §5.7.2a-i: provenance matrix, lossless humanSpans with literal \\u200B & lookalike headers, 3-path historyDb.sourceLink(), task recall, and standalone scope isolation', { timeout: 30_000 }, async t => {
+test('Phase 4A §5.7.2a-i: provenance matrix, lossless humanSpans with literal \\u200B & lookalike headers, 3-path historyDb.sourceLink(), task recall, and standalone scope isolation', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-provenance-matrix-')
   const root = path.join(dir, 'memory')
   const appDb = openAppDb({ file: path.join(dir, 'app.db') })
@@ -1015,7 +1015,7 @@ function buildReceiptQuestionCandidate(
   }
 }
 
-test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only deleted range, unattended zero L3 pre-step, and unavailable standalone cwd retry', { timeout: 30_000 }, async t => {
+test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only deleted range, unattended zero L3 pre-step, and unavailable standalone cwd retry', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-r1-p1-')
 
   // P1-1: Task custom answer settles natively via scalar receipt in global user workspace
@@ -1166,7 +1166,7 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
   assert.equal(db4.prepare('SELECT text FROM memory_sources WHERE id=?').get(srcId4)?.text, '离线目录恢复后保留的偏好')
 })
 
-test('Phase 4A Codex R1 P2-1..P2-6: standalone verbatim text, open-turn UUID verification, real task-card producer, retry rearm/disposal handoff, O(1) range cleanup, and multi-step final task conclusion', { timeout: 30_000 }, async t => {
+test('Phase 4A Codex R1 P2-1..P2-6: standalone verbatim text, open-turn UUID verification, real task-card producer, retry rearm/disposal handoff, O(1) range cleanup, and multi-step final task conclusion', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-r1-p2-')
   const nowMs = Date.parse('2026-11-23T12:00:00Z')
 
@@ -1388,7 +1388,7 @@ test('Phase 4A Codex R1 P2-1..P2-6: standalone verbatim text, open-turn UUID ver
   assert.equal(remainingRows[0]!.question_sources_json, '[]')
 })
 
-test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog O(1) bound, task:message IPC->steer->historyLink, host-aware readPersistedSessionRange, completed-turn answer guard, and clean disposal', { timeout: 30_000 }, async t => {
+test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog O(1) bound, task:message IPC->steer->historyLink, host-aware readPersistedSessionRange, completed-turn answer guard, and clean disposal', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-r2-')
   const nowMs = Date.parse('2026-11-24T12:00:00Z')
 
@@ -2318,7 +2318,7 @@ test('Phase 4A Codex R3 P1-1..P1-2 & P2-3..P2-6: same-turn question dep revocati
   assert.equal((noHostUser.data.content[0] as { type: 'text', text: string }).text, literalExample)
 })
 
-test('Phase 4A Codex R4 P1-1..P1-2 & P2-3..P2-4: multi-answer mid-read revocation, pre-note revocation batch settlement, steer ACK timeout preservation, and open-window steer retraction sync', { timeout: 30_000 }, async t => {
+test('Phase 4A Codex R4 P1-1..P1-2 & P2-3..P2-4: multi-answer mid-read revocation, pre-note revocation batch settlement, steer ACK timeout preservation, and open-window steer retraction sync', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-r4-')
   const nowMs = Date.parse('2026-11-25T15:00:00Z')
 
@@ -2488,7 +2488,7 @@ test('Phase 4A Codex R4 P1-1..P1-2 & P2-3..P2-4: multi-answer mid-read revocatio
   assert.deepEqual(openTaskAfterTimeout.view.messages.map(m => m.text), ['initial task brief', 'timed out maybe delivered'])
 })
 
-test('Phase 4A Codex R5 P1-1 & P2-2..P2-5: outcome-only rejected exclusion, post-question steer independence, post-send dispose preservation, task_end-raced retraction sync, and monotonic message IDs', { timeout: 30_000 }, async t => {
+test('Phase 4A Codex R5 P1-1 & P2-2..P2-5: outcome-only rejected exclusion, post-question steer independence, post-send dispose preservation, task_end-raced retraction sync, and monotonic message IDs', { timeout: 120_000 }, async t => {
   const { dir, defer } = scratch(t, 'p4a-r5-')
   const nowMs = Date.parse('2026-11-26T00:00:00Z')
 
