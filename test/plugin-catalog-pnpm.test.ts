@@ -27,10 +27,12 @@ const PACKAGES: Record<string, FakePackage> = {
 test('real pnpm: the source\'s dsh plugins are listed with whether they work in Viva, asked of the company source with its token', { timeout: 120_000 }, async (t) => {
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-plugin-catalog-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
   const company = await startFakeRegistry(PACKAGES)
   const elsewhere = await startFakeRegistry({})
-  t.after(() => Promise.all([company.close(), elsewhere.close()]))
+  t.after(async () => {
+    await Promise.all([company.close(), elsewhere.close()])
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  })
   const home = path.join(dir, 'home')
   const profile = path.join(dir, 'profile')
   fs.mkdirSync(path.join(home, '.config'), { recursive: true })

@@ -11,7 +11,7 @@ let savepoints = 0
  * that one: a write that throws is undone on its own, and the outer one commits or rolls back the whole.
  */
 export function transaction<T>(db: DatabaseSync, work: () => T): T {
-  return withOperation('storage', () => transact(db, work), { stage: 'checkpoint' })
+  return db.isTransaction ? transact(db, work) : withOperation('storage', () => transact(db, work), { stage: 'checkpoint' })
 }
 function transact<T>(db: DatabaseSync, work: () => T): T {
   if (!db.isTransaction) {

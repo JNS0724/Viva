@@ -156,7 +156,7 @@ test('task header escapes quoted main-conversation routing headers and preserves
 })
 
 test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest failure and post-pre-step cancel before commit, and 1 on committed turn (R4 P2-7)', { timeout: 30_000 }, async t => {
-  const { dir } = scratch(t, 'memory-r4-dsh-prepare-receipt-')
+  const { dir, defer } = scratch(t, 'memory-r4-dsh-prepare-receipt-')
   const config = path.join(dir, 'cordis.yml')
   const root = path.join(dir, 'memory')
   writeFileSync(config, JSON.stringify([
@@ -164,7 +164,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
   ].map(name => ({ id: name, name: '@deepseek-ai/' + name }))))
 
   const ctx = await boot('memory-r4-receipt-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose() })
+  defer(async () => { await ctx.fiber.dispose() })
 
   const port = new EventEmitter() as EventEmitter & { connected: boolean, send: (frame: unknown, cb?: () => void) => boolean }
   port.connected = true
@@ -208,7 +208,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
   ctx.llm.registerAdapter(['mock'], new TestPrepareAdapter())
 
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
+  defer(async () => { await owner.close() })
   assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
 
   const hostCall = async (method: string, input: unknown) => {
@@ -236,7 +236,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
     meta: { cwd: dir },
     agentOptions: { provider: 'mock', model: 'test-model' },
   })
-  t.after(async () => { await handle.dispose() })
+  defer(async () => { await handle.dispose() })
   cancelCurrentAgent = () => { void handle.agent.cancel({ kind: 'user' }) }
 
   const runTurn = async (text: string) => {

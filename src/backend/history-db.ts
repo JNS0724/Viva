@@ -338,6 +338,9 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     fold: db.prepare('UPDATE conversations SET folded_into = ?, folded_at = ?, fold_kind = ? WHERE id = ? AND deleted_at IS NULL'),
     foldsOf: db.prepare(`SELECT c.id, c.folded_at, c.fold_kind, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS total
       FROM conversations c WHERE c.folded_into = ? AND c.deleted_at IS NULL ORDER BY c.created_at, c.rowid`),
+    sideTaskHost: db.prepare(`SELECT c.folded_into, c.folded_at, c.rowid AS position FROM conversations c
+      JOIN conversations p ON p.id = c.folded_into WHERE c.id = ? AND c.fold_kind = 'side'
+      AND c.deleted_at IS NULL AND p.deleted_at IS NULL`),
     list: db.prepare(`SELECT * FROM conversations WHERE deleted_at IS NULL
       ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ? OFFSET ?`),
     sessions: db.prepare(`SELECT session_id FROM messages WHERE conversation_id = ? AND session_id IS NOT NULL
@@ -831,9 +834,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
 
   /** A retained task's (start_background_task) original card position; deleted parents/segments must not resurrect a card. */
   function sideTaskHost(id: unknown): { conversationId: string, at: number, order: number } | null {
-    const row = db.prepare(`SELECT c.folded_into, c.folded_at, c.rowid AS position FROM conversations c
-      JOIN conversations p ON p.id = c.folded_into WHERE c.id = ? AND c.fold_kind = 'side'
-      AND c.deleted_at IS NULL AND p.deleted_at IS NULL`).get(assertId(id))
+    const row = sql.sideTaskHost.get(assertId(id))
     if (!row || typeof row.folded_into !== 'string' || typeof row.folded_at !== 'number'
       || !Number.isSafeInteger(row.folded_at) || row.folded_at < 0 || typeof row.position !== 'number') return null
     return { conversationId: row.folded_into, at: row.folded_at, order: row.position }

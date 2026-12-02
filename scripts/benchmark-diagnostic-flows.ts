@@ -86,20 +86,23 @@ const p95 = (samples: number[]) => samples.sort((a, b) => a - b)[Math.ceil(sampl
 const results = []
 try {
   await writer.ready
+  const warmupRounds = 20
+  // Windows timer coalescing (~15.6 ms) fires the 5 ms deferred sink flush near 16 ms; give paced samples a clear post-flush gap.
+  const paceMs = process.platform === 'win32' ? 40 : 20
   for (const [name, work] of Object.entries(flows)) {
     const times = { disabled: [] as number[], enabled: [] as number[] }
     // Task and schedule samples span multiple durable transactions. Retain 15 tail samples in each mode.
     const samplesPerMode = name === 'task' || name === 'schedule' ? 300 : 100
-    for (let round = 0; round < samplesPerMode + 2; round++) {
+    for (let round = 0; round < samplesPerMode + warmupRounds; round++) {
       for (const enabled of round % 2 ? [true, false] : [false, true]) {
-        measuredMode = round < 2 ? undefined : enabled ? 'enabled' : 'disabled'
+        measuredMode = round < warmupRounds ? undefined : enabled ? 'enabled' : 'disabled'
         const restore = installDiagnosticPort(enabled ? writer : NO_DIAGNOSTICS)
         try {
           const start = performance.now()
           await work()
-          if (round >= 2) times[enabled ? 'enabled' : 'disabled'].push(performance.now() - start)
+          if (round >= warmupRounds) times[enabled ? 'enabled' : 'disabled'].push(performance.now() - start)
         } finally { restore() }
-        await delay(20)
+        await delay(paceMs)
       }
     }
     const disabled = p95(times.disabled), enabled = p95(times.enabled)

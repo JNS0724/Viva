@@ -91,7 +91,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
   const ctx = await boot('p4a-writerless', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose() })
+  defer(async () => { await ctx.fiber.dispose() })
 
   // 1. Direct unit check on readVerifiedDurableSlice: flush=false AND flush=true with no persistence handle.
   const writerlessId = SessionId(randomUUID())
@@ -144,7 +144,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
   ctx.llm.registerAdapter(['mock'], new RememberAdapter())
   const port = makeFakePort()
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
+  defer(async () => { await owner.close() })
   assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
 
   // Force sessionPersistence.open('read') to throw SessionPersistenceNotFoundError for this session (simulating writerless flush=true).
@@ -159,7 +159,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
   })
 
   const handle = await ctx.agents.create({ sessionId: writerlessSid, meta: { cwd: dir }, agentOptions: { provider: 'mock', model: 'test-model' } })
-  t.after(async () => { await handle.dispose() })
+  defer(async () => { await handle.dispose() })
   const done = deferred<void>()
   const off = ctx.on('session/event', (session, event) => {
     if (session.id === writerlessSid && event.type === 'turn/end') { off(); done.resolve() }
@@ -292,6 +292,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
   // Part 1: Real DSH user cancellation produces persisted turn/end with reason.kind === 'aborted' & reason.reason.kind === 'user',
   // AND physical DSH crash repair produces reason.kind === 'interrupted'.
   const ctx1 = await boot('p4a-gating-1', config, [], undefined, new URL('../package.json', import.meta.url).href)
+  defer(async () => { await ctx1.fiber.dispose() })
   const cancelStarted = deferred<void>()
   class CancelAdapter extends LlmAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -362,7 +363,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
 
   // Part 2: Boot fresh DSH with viva-memory; inject 1st-call failure in sessionPersistence.list() and spy on open() modes!
   const ctx2 = await boot('p4a-gating-2', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx2.fiber.dispose() })
+  defer(async () => { await ctx2.fiber.dispose() })
   let listAttempts = 0
   const origList = ctx2.sessionPersistence.list.bind(ctx2.sessionPersistence)
   t.mock.method(ctx2.sessionPersistence, 'list', async () => {
@@ -379,7 +380,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
 
   const port = makeFakePort()
   const owner = applyMemoryAdapter(ctx2, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
+  defer(async () => { await owner.close() })
   assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
 
   const db = new DatabaseSync(path.join(root, 'memory.db'), { readOnly: true })
@@ -403,7 +404,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
 
   // Now reopen crashSid via real DSH agent resume so DSH repair.ts appends a physical `reason.kind === 'interrupted'` turn/end!
   const restoredHandle = await ctx2.agents.resume({ resumeSessionId: crashSid })
-  t.after(async () => { await restoredHandle.dispose() })
+  defer(async () => { await restoredHandle.dispose() })
   await ctx2.sessions.flush(restoredHandle.agent.session)
   const checkRepaired = await origOpen2(crashSid, 'read')
   const { events: repairedEvents } = await checkRepaired.read(0, 100)
@@ -1110,7 +1111,7 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions-p13'), compression: 'zstd' } },
   ]))
   const ctx = await boot('p4a-r1-p13', cfg, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose() })
+  defer(async () => { await ctx.fiber.dispose() })
   const seenRequests: string[] = []
   class StaticAdapter extends LlmAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -1124,11 +1125,11 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
   ctx.llm.registerAdapter(['mock'], new StaticAdapter())
   const port = makeFakePort()
   const pluginOwner = applyMemoryAdapter(ctx, { host: true, dataRoot: path.join(dir, 'mem-p13'), dailyNotes: false }, port as unknown as NodeJS.Process)
-  t.after(async () => { await pluginOwner.close() })
+  defer(async () => { await pluginOwner.close() })
   assert.ok(await eventually(() => pluginOwner.ready(), { timeoutMs: 15_000 }))
   await pluginOwner.handleHost('createFile', { args: [{ operationId: randomUUID(), title: '定时汇总日报内容', text: '定时汇总日报内容 PRIVATE_UNATTENDED_SECRET_MARKER' }] })
   const unattHandle = await ctx.agents.create({ sessionId: SessionId(randomUUID()), meta: { cwd: dir }, agentOptions: { provider: 'mock', model: 'mock' } })
-  t.after(async () => { await unattHandle.dispose() })
+  defer(async () => { await unattHandle.dispose() })
   const unattDone = deferred<void>()
   ctx.on('session/event', (s, ev) => { if (s.id === unattHandle.agent.session.id && ev.type === 'turn/end') unattDone.resolve() })
   unattHandle.agent.send(createUserMessage({ content: [{ type: 'text', text: unattendedWire }], source: { kind: 'user' } }), 'next-turn', true)
@@ -1809,7 +1810,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
       { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(subDir, 'sessions'), compression: 'zstd' } },
     ]))
     const ctx = await boot(`p4a-lift-${order}`, cfg, [], undefined, new URL('../package.json', import.meta.url).href)
-    t.after(async () => { await ctx.fiber.dispose() })
+    defer(async () => { await ctx.fiber.dispose() })
 
     const llmRequests: GenerateOptions[] = []
     class CaptureAdapter extends LlmAdapter {
@@ -1834,13 +1835,13 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
       owner = applyMemoryAdapter(ctx, { host: true, dataRoot: memRoot, dailyNotes: false }, memPort as unknown as NodeJS.Process)
       applySteer(ctx, {}, steerPort as unknown as NodeJS.Process)
     }
-    t.after(async () => { await owner.close() })
+    defer(async () => { await owner.close() })
     assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
 
     const runOnePrompt = async (message: UserMessage) => {
       const sid = SessionId(randomUUID())
       const handle = await ctx.agents.create({ sessionId: sid, meta: { cwd: subDir }, agentOptions: { provider: 'mock', model: 'mock' } })
-      t.after(async () => { await handle.dispose() })
+      defer(async () => { await handle.dispose() })
       const done = deferred<void>()
       const off = ctx.on('session/event', (session, event) => {
         if (session.id === sid && event.type === 'turn/end') { off(); done.resolve() }
@@ -1930,7 +1931,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(standDir, 'sessions'), compression: 'zstd' } },
   ]))
   const standCtx = await boot('p4a-lift-standalone', standCfg, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await standCtx.fiber.dispose() })
+  defer(async () => { await standCtx.fiber.dispose() })
   const standLlmReqs: GenerateOptions[] = []
   class StandAdapter extends LlmAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -1944,12 +1945,12 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
   standCtx.llm.registerAdapter(['mock'], new StandAdapter())
   const standRoot = path.join(standDir, 'memory')
   const standOwner = applyMemoryAdapter(standCtx, { host: false, dataRoot: standRoot, dailyNotes: false }, makeFakePort() as unknown as NodeJS.Process)
-  t.after(async () => { await standOwner.close() })
+  defer(async () => { await standOwner.close() })
   assert.ok(await eventually(() => standOwner.ready(), { timeoutMs: 15_000 }))
 
   const standSid = SessionId(randomUUID())
   const standHandle = await standCtx.agents.create({ sessionId: standSid, meta: { cwd: standDir }, agentOptions: { provider: 'mock', model: 'mock' } })
-  t.after(async () => { await standHandle.dispose() })
+  defer(async () => { await standHandle.dispose() })
   const standDone = deferred<void>()
   const offStand = standCtx.on('session/event', (session, event) => {
     if (session.id === standSid && event.type === 'turn/end') { offStand(); standDone.resolve() }

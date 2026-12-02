@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { removeTreeAsync } from '../src/backend/remove-tree.ts'
 import { createRemoteMemoryChannel } from '../src/backend/remote-memory-channel.ts'
 import { createVivaMemoryClient } from '../src/backend/memory-client.ts'
 import type { MemoryOwnerProfile } from '../src/memory/contracts/host.ts'
@@ -28,7 +29,7 @@ function scratch(t: TestContext, prefix: string) {
     for (const fn of cleanups.reverse()) {
       try { await fn() } catch { /* ignore cleanup error */ }
     }
-    fs.rmSync(dir, { recursive: true, force: true })
+    await removeTreeAsync(dir)
   })
   return { dir, defer: (fn: () => void | Promise<void>) => cleanups.push(fn) }
 }
