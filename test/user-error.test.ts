@@ -13,4 +13,19 @@ test('provider failures show actionable Chinese without response bodies, keys, s
   for (const raw of [auth, 'ECONNREFUSED 127.0.0.1:9', 'Error: mystery\n    at internal (secret.json:1:2)', '服务器错误 sk-test-sensitive']) {
     assert.doesNotMatch(userError(raw), /sk-test|401|127\.0|Error:|secret\.json/)
   }
+
+  const localLimit = 'Internal error: turn failed: [VIVA_REQUEST_BODY_TOO_LARGE limitMb=4] Request body (4500000 bytes) exceeds provider limit of 4 MB (4000000 bytes).'
+  assert.match(userError(localLimit), /4 MB 上限.*设置/s)
+  assert.doesNotMatch(userError(localLimit), /4500000|VIVA_REQUEST_BODY_TOO_LARGE/)
+
+  const custom413 = 'Internal error: turn failed: [VIVA_CUSTOM_HTTP_413 limitMb=6] custom-gw API error (413): 413 status code (no body)'
+  assert.match(userError(custom413), /6 MB.*设置/s, 'custom provider 413 offers lowering maxRequestMb in Settings')
+  assert.doesNotMatch(userError(custom413), /VIVA_CUSTOM_HTTP_413|status code/)
+
+  const official413 = 'Internal error: turn failed: 413 Request Entity Too Large: gateway secret detail'
+  assert.match(userError(official413), /超过服务允许的体积上限/)
+  assert.doesNotMatch(userError(official413), /设置/, 'untagged/official 413 must not point to custom provider Settings')
+  assert.match(userError('turn failed: custom-1 API error (413): 413 status code (no body)'), /体积上限/)
+  assert.doesNotMatch(userError('turn failed: 400 Bad Request: field count=413 is out of range'), /体积上限/, '400 errors mentioning 413 must not masquerade as HTTP 413')
+  assert.doesNotMatch(userError('turn failed: custom-1 API error (400): field count=413 payload too large'), /体积上限/, 'parenthesized (400) mentioning 413 must not masquerade as HTTP 413')
 })

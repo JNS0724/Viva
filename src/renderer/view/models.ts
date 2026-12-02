@@ -1,4 +1,5 @@
 import { t } from '../../shared/i18n/translate.ts'
+import { formatMaxRequestMb } from '../../shared/provider-request-limits.ts'
 import type { ModelDraft, ModelEntry } from '../model-state.ts'
 import { h, label } from './dom.ts'
 import { providerForm } from './model-form.ts'
@@ -6,7 +7,7 @@ import { providerForm } from './model-form.ts'
 /** The 模型 part of the state (state.ts). */
 type Models = State['models']
 /** A provider the user added (model-providers.ts), its key known only by its end. */
-type Provider = { id: string, name: string, api: string, baseURL: string, models: readonly ModelEntry[], keyHint?: string }
+type Provider = { id: string, name: string, api: string, baseURL: string, models: readonly ModelEntry[], keyHint?: string, maxRequestMb?: number }
 
 function formatProviderModel(model: ModelEntry): string {
   return model.image ? `${model.id} (${t('models.reads.images')})` : model.id
@@ -39,6 +40,7 @@ function providerItem(provider: Provider, models: Models, handlers: Handlers) {
         h('span', { class: 'badge', text: models.protocols[provider.api] ?? provider.api })),
       h('span', { class: 'ext-detail mono ellipsis', title: provider.baseURL, text: provider.baseURL }),
       h('span', { class: 'ext-detail', text: t('models.models', { value1: provider.models.map(formatProviderModel).join('、') }) }),
+      h('span', { class: 'ext-detail', text: t('models.request.limit.summary', { mb: formatMaxRequestMb(provider.maxRequestMb) }) }),
       h('span', { class: 'ext-detail', text: provider.keyHint ? t('models.key.encrypted.and.saved', { keyHint: provider.keyHint }) : t('models.no.key') })),
     h('div', { class: 'ext-actions' },
       h('button', {

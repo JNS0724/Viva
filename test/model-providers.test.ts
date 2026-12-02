@@ -5,7 +5,8 @@ import path from 'node:path'
 import { resolveConfig } from '../src/backend/config.ts'
 import { patchFor } from '../src/backend/dsh-profile.ts'
 import {
-  createModelStore, defaultModel, keyEnvName, modelValue, parseModelValue, parseProviderInput, piAiProviders, providerEnv, providerView, selectImageModel,
+  createModelStore, defaultModel, keyEnvName, modelValue, parseModelValue, parseProviderInput, piAiProviders,
+  providerCompactionPolicies, providerEnv, providerRequestLimits, providerView, selectImageModel,
 } from '../src/backend/model-providers.ts'
 import type { Encryption } from '../src/backend/settings-store.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
@@ -77,14 +78,32 @@ test('keys are stored encrypted, shown by their last characters, and handed to d
   assert.deepEqual(providerEnv(store.list()), { [keyEnvName(added.id)]: SAMPLE_KEY })
   assert.deepEqual(piAiProviders(store.list()), {
     'custom-00000001': {
-      displayName: '公司网关', api: 'openai-completions', baseURL: 'https://llm.example.com/v1', defaultContextWindow: 262144, defaultMaxTokens: 32768, apiKeyEnv: 'VIVA_MODEL_KEY_00000001',
+      displayName: '公司网关',
+      api: 'openai-completions',
+      baseURL: 'https://llm.example.com/v1',
+      defaultContextWindow: 262144,
+      defaultMaxTokens: 32768,
+      requestImagePixelBudget: 1640000,
+      requestImageMaxBytes: 380000,
+      maxRequestImageBytes: 3968000,
+      apiKeyEnv: 'VIVA_MODEL_KEY_00000001',
       models: [
         { id: 'glm-5.2', name: 'glm-5.2', contextWindow: 131072, maxTokens: 8192, input: ['text', 'image'] },
         { id: 'qwen3.8-flash', name: 'qwen3.8-flash' },
         { id: 'kimi-k2.6', name: 'kimi-k2.6' },
       ],
     },
-    'custom-00000002': { displayName: 'Ollama', api: 'openai-completions', baseURL: 'http://127.0.0.1:11434/v1', defaultContextWindow: 262144, defaultMaxTokens: 32768, models: [{ id: 'qwen3:8b', name: 'qwen3:8b' }] },
+    'custom-00000002': {
+      displayName: 'Ollama',
+      api: 'openai-completions',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      defaultContextWindow: 262144,
+      defaultMaxTokens: 32768,
+      requestImagePixelBudget: 1640000,
+      requestImageMaxBytes: 380000,
+      maxRequestImageBytes: 3968000,
+      models: [{ id: 'qwen3:8b', name: 'qwen3:8b' }],
+    },
   })
 })
 
@@ -199,7 +218,7 @@ test('the profile offers the providers, drops DeepSeek without a key and names t
   assert.match(patch, /^- id: llm-deepseek\n {2}disabled: true$/m)
   assert.match(patch, /^- id: llm-deepseek-account\n {2}disabled: true$/m)
   assert.match(patch, /^- id: agent-default-model\n {2}config: \{"provider":"custom-a","model":"m1"\}$/m)
-  assert.match(patch, /- id: viva-host\n {6}name: '.*'\n {6}config:\n {8}provider: 'custom-a'\n {8}model: 'm1'/)
+  assert.match(patch, /- id: viva-host\n {6}name: '.*'\n {6}config:\n {8}provider: 'custom-a'\n {8}model: 'm1'\n {8}providerRequestLimits: \{"custom-a":\{"maxBytes":4000000,"maxRequestMb":4,"api":"anthropic-messages"\}\}/)
 
   const stock = patchFor({ plugins: [], models: { providers: {}, deepseek: true, defaultModel: null } })
   // The model rows only: the app's layer always has rows of its own (HMR, the plugin manager, safety rows).
@@ -232,4 +251,57 @@ test('models state: load, open the form, save in flight, fail, saved closes the 
     [true, true, true, null, null],
     [true, false, false, null, '已添加'],
   ])
+})
+
+test('maxRequestMb defaults to 4 MB when blank, persists decimals, clears back to default, and scales image/compaction budgets', (t) => {
+  const { file, store } = setup(t)
+
+  for (const bad of ['0', '-4', '101', '3.125', 'abc']) {
+    assert.throws(
+      () => parseProviderInput({ ...FORM, maxRequestMb: bad }, []),
+      /请求体上限|max request body/i,
+      `rejects invalid maxRequestMb: ${bad}`,
+    )
+  }
+
+  const defaultProvider = store.add(parseProviderInput({
+    ...FORM,
+    maxRequestMb: '   ',
+    models: [row('kimi-1m', { contextWindow: '1000000', maxTokens: '32768', image: true }), row('small-256k')],
+  }, []))
+  assert.equal(defaultProvider.maxRequestMb, undefined)
+  assert.equal(Object.hasOwn(providerView(store.list()[0]!), 'maxRequestMb'), false)
+
+  assert.deepEqual(providerRequestLimits(store.list()), {
+    [defaultProvider.id]: { maxBytes: 4_000_000, maxRequestMb: 4, api: 'openai-completions' },
+  })
+  assert.deepEqual(providerCompactionPolicies(store.list()), [
+    { provider: defaultProvider.id, model: 'kimi-1m', thresholdRatio: 0.26, retainRatio: 0.0672 },
+  ])
+
+  const raised = store.update(defaultProvider.id, parseProviderInput({
+    ...FORM,
+    key: '',
+    maxRequestMb: '20',
+    models: [row('kimi-1m', { contextWindow: '1000000', maxTokens: '32768', image: true })],
+  }, []))
+  assert.equal(raised.maxRequestMb, 20)
+  assert.equal(raised.key, SAMPLE_KEY, 'blank key still keeps encrypted key when editing maxRequestMb')
+  assert.equal(providerView(store.list()[0]!).maxRequestMb, 20)
+  const route20 = piAiProviders(store.list())[defaultProvider.id] as Record<string, unknown>
+  assert.equal(route20.requestImagePixelBudget, 2048 * 2048)
+  assert.equal(route20.requestImageMaxBytes, 1024 * 1024)
+  assert.equal(route20.maxRequestImageBytes, 19_968_000)
+  assert.deepEqual(providerCompactionPolicies(store.list()), [], '20 MB limit leaves 1M model on native 0.8 threshold')
+
+  // Clearing maxRequestMb back to blank restores the 4 MB default while keeping the saved key.
+  store.update(defaultProvider.id, parseProviderInput({
+    ...FORM,
+    key: '',
+    maxRequestMb: '',
+    models: [row('kimi-1m', { contextWindow: '1000000', maxTokens: '32768', image: true })],
+  }, []))
+  assert.equal(store.list()[0]!.maxRequestMb, undefined)
+  assert.equal(store.list()[0]!.key, SAMPLE_KEY)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).providers[0].maxRequestMb, undefined)
 })

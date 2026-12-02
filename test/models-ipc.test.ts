@@ -16,7 +16,7 @@ const crypto: Encryption = {
 const FORM = { name: 'Gateway', api: 'openai-completions', baseURL: 'https://gw.example/v1', key: KEY, models: [{ id: 'glm-5.2', contextWindow: '131072', maxTokens: '', image: true }] }
 
 /** What the section's channels answer. */
-type View = { providers: Array<{ models: ModelEntry[], keyHint: string }>, defaults: object, updated?: string }
+type View = { providers: Array<{ models: ModelEntry[], keyHint: string, maxRequestMb?: number }>, defaults: object, updated?: string }
 
 function setup(t: TestContext, discover: (request: DiscoveryRequest) => Promise<never[]> = async () => []) {
   const { dir } = scratch(t, 'models-ipc-')
@@ -35,10 +35,11 @@ test('the section is listed with what dsh assumes of a model left unsized; addin
   assert.deepEqual(channels, ['models:add', 'models:discover', 'models:get', 'models:remove', 'models:update'])
   assert.deepEqual((await invoke('models:get')).defaults, { contextWindow: 262144, maxTokens: 32768 })
 
-  const added = await invoke('models:add', FORM)
+  const added = await invoke('models:add', { ...FORM, maxRequestMb: '3.5' })
   assert.deepEqual(added.providers[0].models, [{ id: 'glm-5.2', contextWindow: 131072, image: true }])
-  const updated = await invoke('models:update', 'custom-0000000a', { ...FORM, key: '', models: [{ id: 'glm-5.2', contextWindow: '', maxTokens: '4096', image: false }] })
-  assert.deepEqual([updated.updated, updated.providers[0].models, updated.providers[0].keyHint], ['Gateway', [{ id: 'glm-5.2', maxTokens: 4096 }], '••••wxyz'])
+  assert.equal(added.providers[0].maxRequestMb, 3.5)
+  const updated = await invoke('models:update', 'custom-0000000a', { ...FORM, key: '', maxRequestMb: '', models: [{ id: 'glm-5.2', contextWindow: '', maxTokens: '4096', image: false }] })
+  assert.deepEqual([updated.updated, updated.providers[0].models, updated.providers[0].keyHint, updated.providers[0].maxRequestMb], ['Gateway', [{ id: 'glm-5.2', maxTokens: 4096 }], '••••wxyz', undefined])
   assert.equal(restarts(), 2)
   await assert.rejects(invoke('models:update', 'custom-0000000a', { ...FORM, models: [] }), /至少|at least/i)
 })

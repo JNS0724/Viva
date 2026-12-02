@@ -1,4 +1,5 @@
 import { t } from '../../shared/i18n/translate.ts'
+import { DEFAULT_PROVIDER_MAX_REQUEST_MB } from '../../shared/provider-request-limits.ts'
 import type { ProviderForm } from '../model-actions.ts'
 import { shownDiscovered, type Discovery, type ModelDraft, type ModelRow } from '../model-state.ts'
 import { composedInput, h, label } from './dom.ts'
@@ -12,7 +13,7 @@ import { icon } from './icons.ts'
 
 type Models = State['models']
 /** A provider as the form edits it (model-providers.ts providerView). */
-export type ProviderView = Readonly<{ id: string, name: string, api: string, baseURL: string, keyHint?: string }>
+export type ProviderView = Readonly<{ id: string, name: string, api: string, baseURL: string, keyHint?: string, maxRequestMb?: number }>
 
 /** More of a listing than this is not drawn at once; a search narrows it. */
 const MAX_SHOWN = 100
@@ -31,7 +32,11 @@ function countOf(text: string): number | undefined {
 /** What the form holds, as model-providers.ts parseProviderInput takes it. */
 function formValues(form: HTMLFormElement, draft: ModelDraft): ProviderForm {
   return {
-    name: valueOf(form, 'model-name'), api: valueOf(form, 'model-api'), baseURL: valueOf(form, 'model-url'), key: valueOf(form, 'model-key'),
+    name: valueOf(form, 'model-name'),
+    api: valueOf(form, 'model-api'),
+    baseURL: valueOf(form, 'model-url'),
+    key: valueOf(form, 'model-key'),
+    maxRequestMb: valueOf(form, 'model-max-request-mb'),
     models: draft.rows.map((row) => ({
       id: valueOf(form, fieldName(row, 'id')), contextWindow: valueOf(form, fieldName(row, 'ctx')),
       maxTokens: valueOf(form, fieldName(row, 'out')), image: checkedOf(form, fieldName(row, 'image')),
@@ -146,6 +151,7 @@ export function providerForm(models: Models, draft: ModelDraft, provider: Provid
     },
   })
   const protocols = Object.entries(models.protocols as Readonly<Record<string, string>>)
+  const maxRequestHelpId = `model-max-request-mb-help-${version}`
   form.append(
     provider ? h('div', { class: 'ext-edit-head' }, h('span', { class: 'ext-name', text: t('models.edit.provider', { name: provider.name }) })) : '',
     h('div', { class: 'intro-pair' },
@@ -155,6 +161,25 @@ export function providerForm(models: Models, draft: ModelDraft, provider: Provid
       }, protocols.map(([value, text]) => h('option', { value, text, selected: provider?.api === value }))))),
     textField('model-url', t("models.api.address.baseurl"), 'https://api.example.com/v1', version, { value: provider?.baseURL ?? '' }),
     textField('model-key', t("models.api.key.optional.for.local.models"), provider?.keyHint ? t('models.key.leave.blank.to.keep', { keyHint: provider.keyHint }) : 'sk-…', version, { secret: true }),
+    h('label', { class: 'intro-item' },
+      label(t('models.max.request.mb')),
+      h('input', {
+        class: 'field mono',
+        name: 'model-max-request-mb',
+        value: provider?.maxRequestMb !== undefined ? String(provider.maxRequestMb) : '',
+        placeholder: String(DEFAULT_PROVIDER_MAX_REQUEST_MB),
+        inputmode: 'decimal',
+        'aria-label': t('models.max.request.mb'),
+        'aria-describedby': maxRequestHelpId,
+        spellcheck: 'false',
+        autocomplete: 'off',
+        'data-version': version,
+      }),
+      h('p', {
+        class: 'help',
+        id: maxRequestHelpId,
+        text: t('models.max.request.mb.help', { defaultMb: DEFAULT_PROVIDER_MAX_REQUEST_MB }),
+      })),
     modelsPart(form, models, draft, version, handlers),
     h('p', { class: 'help', text: t("models.your.key.is.encrypted.only.the.last") }),
     h('div', { class: 'settings-actions' },

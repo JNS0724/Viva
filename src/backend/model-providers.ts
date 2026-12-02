@@ -1,5 +1,17 @@
 import { onLocaleChange } from '../shared/i18n/locale.ts'
 import { t } from '../shared/i18n/translate.ts'
+import {
+  compactionModelPoliciesForProvider,
+  effectiveMaxRequestBytes,
+  effectiveMaxRequestMb,
+  MAX_PROVIDER_MAX_REQUEST_MB,
+  MIN_PROVIDER_MAX_REQUEST_MB,
+  parseMaxRequestMb,
+  piAiImageBudgetsForLimit,
+  storedMaxRequestMb,
+  type CompactionModelPolicy,
+  type ProviderRequestLimitSpec,
+} from '../shared/provider-request-limits.ts'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -40,7 +52,7 @@ const KEY_ENV_PREFIX = 'VIVA_MODEL_KEY_'
 /** One model of a provider, with what the user set of it; what is unset dsh assumes (MODEL_DEFAULTS). */
 export interface ModelEntry { id: string, contextWindow?: number, maxTokens?: number, image?: boolean }
 /** A provider as the settings form sends it, checked. */
-export interface ProviderInput { name: string, api: string, baseURL: string, models: ModelEntry[], key: string }
+export interface ProviderInput { name: string, api: string, baseURL: string, models: ModelEntry[], key: string, maxRequestMb?: number }
 /** A provider as the main process holds it: with its route id, and its key decrypted ('' for none). */
 export interface Provider extends ProviderInput { id: string }
 /** A model to start on: which route, which model of it. */
@@ -136,7 +148,21 @@ export function parseProviderInput(input: unknown, takenNames: readonly string[]
   if (takenNames.some((taken) => taken.toLowerCase() === name.toLowerCase())) throw new Error(t("main.model-providers.a.model.provider.named.already.exists", { name: name }))
   // A local server (Ollama, LM Studio) usually needs no key.
   const { api, baseURL, key } = parseEndpoint(value)
-  return { name, api, baseURL, models: parseModels(value.models), key }
+  const maxRequestMb = parseMaxRequestMb(value.maxRequestMb)
+  if (maxRequestMb === null) {
+    throw new Error(t("main.model-providers.max.request.mb.invalid", {
+      min: MIN_PROVIDER_MAX_REQUEST_MB,
+      max: MAX_PROVIDER_MAX_REQUEST_MB,
+    }))
+  }
+  return {
+    name,
+    api,
+    baseURL,
+    models: parseModels(value.models),
+    key,
+    ...(maxRequestMb !== undefined ? { maxRequestMb } : {}),
+  }
 }
 
 /** What the settings page shows: everything except the key itself. */
@@ -147,22 +173,41 @@ export const providerView = (provider: Provider) => ({
   baseURL: provider.baseURL,
   models: provider.models,
   keyHint: keyHint(provider.key),
+  ...(provider.maxRequestMb !== undefined ? { maxRequestMb: provider.maxRequestMb } : {}),
 })
 
 /** The `llm-pi-ai` section of the dsh profile: one route per provider, keys by environment variable name. */
 export function piAiProviders(providers: readonly Provider[]): Record<string, object> {
+  return Object.fromEntries(providers.map((provider) => {
+    const imageBudgets = piAiImageBudgetsForLimit(effectiveMaxRequestBytes(provider.maxRequestMb))
+    return [provider.id, {
+      displayName: provider.name,
+      api: provider.api,
+      baseURL: provider.baseURL,
+      // What a model left unsized gets: dsh 0.2.1 raised its own fallback to 1M / 128k; these are what the form shows.
+      defaultContextWindow: MODEL_DEFAULTS.contextWindow,
+      defaultMaxTokens: MODEL_DEFAULTS.maxTokens,
+      ...imageBudgets,
+      ...(provider.key ? { apiKeyEnv: keyEnvName(provider.id) } : {}),
+      models: provider.models.map(({ id, contextWindow, maxTokens, image }) => ({
+        id, name: id, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}), ...(image ? { input: ['text', 'image'] } : {}),
+      })),
+    }]
+  }))
+}
+
+/** Per-provider outbound HTTP body limits passed to `viva-host` (official DeepSeek routes are excluded). */
+export function providerRequestLimits(providers: readonly Provider[]): Record<string, ProviderRequestLimitSpec> {
   return Object.fromEntries(providers.map((provider) => [provider.id, {
-    displayName: provider.name,
+    maxBytes: effectiveMaxRequestBytes(provider.maxRequestMb),
+    maxRequestMb: effectiveMaxRequestMb(provider.maxRequestMb),
     api: provider.api,
-    baseURL: provider.baseURL,
-    // What a model left unsized gets: dsh 0.2.1 raised its own fallback to 1M / 128k; these are what the form shows.
-    defaultContextWindow: MODEL_DEFAULTS.contextWindow,
-    defaultMaxTokens: MODEL_DEFAULTS.maxTokens,
-    ...(provider.key ? { apiKeyEnv: keyEnvName(provider.id) } : {}),
-    models: provider.models.map(({ id, contextWindow, maxTokens, image }) => ({
-      id, name: id, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}), ...(image ? { input: ['text', 'image'] } : {}),
-    })),
   }]))
+}
+
+/** Proactive `compaction-basic` overrides for custom provider models whose default 80% window exceeds `maxRequestMb`. */
+export function providerCompactionPolicies(providers: readonly Provider[]): CompactionModelPolicy[] {
+  return providers.flatMap(provider => compactionModelPoliciesForProvider(provider, MODEL_DEFAULTS))
 }
 
 /** The keys, as the environment of the dsh process. */
@@ -246,7 +291,15 @@ export function selectImageModel({
 }
 
 /** A provider as kept on disk: its key encrypted (base64), or null; models as entries, or ids (FILE_VERSION 1). */
-interface StoredProvider { id: string, name: string, api: string, baseURL: string, models?: Array<string | ModelEntry>, key: string | null }
+interface StoredProvider {
+  id: string
+  name: string
+  api: string
+  baseURL: string
+  models?: Array<string | ModelEntry>
+  key: string | null
+  maxRequestMb?: number
+}
 
 export function createModelStore({ file, crypto, onError = () => {}, newId = () => `${ID_PREFIX}${randomBytes(4).toString('hex')}` }: {
   file: string, crypto: Encryption, onError?: (err: Error) => void, newId?: () => string,
@@ -281,9 +334,18 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
 
   /** The providers with their keys decrypted; only the main process ever holds these. */
   function list(): Provider[] {
-    return read().stored.map((stored) => ({
-      id: stored.id, name: stored.name, api: stored.api, baseURL: stored.baseURL, models: storedModels(stored.models), key: decryptKey(stored),
-    }))
+    return read().stored.map((stored) => {
+      const maxRequestMb = storedMaxRequestMb(stored.maxRequestMb)
+      return {
+        id: stored.id,
+        name: stored.name,
+        api: stored.api,
+        baseURL: stored.baseURL,
+        models: storedModels(stored.models),
+        key: decryptKey(stored),
+        ...(maxRequestMb !== undefined ? { maxRequestMb } : {}),
+      }
+    })
   }
 
   function add(config: ProviderInput): Provider {
@@ -292,7 +354,16 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
     if (config.key && !crypto.isEncryptionAvailable()) throw new Error(t("main.model-providers.system.keychain.unavailable.the.key.cannot.be"))
     const id = newId()
     const key = config.key ? crypto.encryptString(config.key).toString('base64') : null
-    write({ stored: [...stored, { id, name: config.name, api: config.api, baseURL: config.baseURL, models: config.models, key }], lastModel })
+    const next: StoredProvider = {
+      id,
+      name: config.name,
+      api: config.api,
+      baseURL: config.baseURL,
+      models: config.models,
+      key,
+      ...(config.maxRequestMb !== undefined ? { maxRequestMb: config.maxRequestMb } : {}),
+    }
+    write({ stored: [...stored, next], lastModel })
     return { ...config, id }
   }
 
@@ -303,7 +374,15 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
     if (!before) throw new Error(t("main.model-providers.model.provider.not.found"))
     if (config.key && !crypto.isEncryptionAvailable()) throw new Error(t("main.model-providers.system.keychain.unavailable.the.key.cannot.be"))
     const key = config.key ? crypto.encryptString(config.key).toString('base64') : before.key
-    const next = { id, name: config.name, api: config.api, baseURL: config.baseURL, models: config.models, key }
+    const next: StoredProvider = {
+      id,
+      name: config.name,
+      api: config.api,
+      baseURL: config.baseURL,
+      models: config.models,
+      key,
+      ...(config.maxRequestMb !== undefined ? { maxRequestMb: config.maxRequestMb } : {}),
+    }
     write({ stored: stored.map((provider) => (provider.id === id ? next : provider)), lastModel })
     return { ...config, id, key: config.key || decryptKey(before) }
   }

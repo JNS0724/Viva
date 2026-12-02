@@ -53,6 +53,12 @@ class FakeElement extends FakeNode {
     return this.children
   }
 
+  get elements() {
+    return {
+      namedItem: (name: string) => this.querySelector(`[name="${name}"]`),
+    }
+  }
+
   get textContent(): string {
     return this.children
       .map(child => (child instanceof FakeText ? child.textContent : (child as FakeElement).textContent))
@@ -135,6 +141,11 @@ class FakeElement extends FakeNode {
 
   focus() {
     this.focusedRef.current = this
+  }
+
+  setSelectionRange(start: number | null, end: number | null) {
+    this.selectionStart = start
+    this.selectionEnd = end
   }
 
   private matchesSimple(selector: string): boolean {
@@ -292,5 +303,91 @@ test('model picker renders vision tag beside .model-option-name without pollutin
     assert.equal(options[0]!.querySelector('.model-option-name')?.textContent, 'glm-4.6v', 'exact model name preserved for smoke tests')
     assert.ok(options[0]!.querySelector('.model-option-tag'), 'vision model carries separate .model-option-tag badge')
     assert.equal(options[1]!.querySelector('.model-option-tag'), null, 'text-only model carries no vision badge')
+  })
+})
+
+test('provider form exposes accessible decimal maxRequestMb field, preserves input across redraws, and excludes it from discovery', () => {
+  withFakeDom(({ createContainer, focused }) => {
+    const savedForms: unknown[] = []
+    const discoveredRequests: unknown[] = []
+    const handlers = new Proxy({}, {
+      get: (_target, prop) => {
+        if (prop === 'saveProvider') return (form: unknown) => savedForms.push(form)
+        if (prop === 'discoverModels') return (endpoint: unknown) => discoveredRequests.push(endpoint)
+        return () => {}
+      },
+    }) as unknown as Handlers
+
+    const provider = {
+      id: 'custom-gw',
+      name: '内网网关',
+      api: 'openai-completions',
+      baseURL: 'https://gw.internal/v1',
+      keyHint: '••••1234',
+      maxRequestMb: 6.5,
+      models: [{ id: 'kimi-1m', contextWindow: 1_000_000, image: true }],
+    }
+
+    let state = reduce(initialState as State, { type: 'settings_open' })
+    state = reduce(state, {
+      type: 'settings_loaded',
+      view: { hasKey: false, keyHint: '', source: null, encryptionAvailable: true },
+    })
+    state = reduce(state, {
+      type: 'models_loaded',
+      view: {
+        providers: [provider],
+        protocols: { 'openai-completions': 'OpenAI 兼容' },
+        defaults: { contextWindow: 262144, maxTokens: 32768 },
+      },
+    })
+
+    const container = createContainer()
+    renderSettings(container, state.settings, state.models, handlers)
+    assert.match(container.textContent, /请求体上限：6\.5 MB|Max request body: 6\.5 MB/)
+
+    state = reduce(state, { type: 'models_draft_open', provider })
+    renderSettings(container, state.settings, state.models, handlers)
+
+    const limitInput = container.querySelector('[name="model-max-request-mb"]') as unknown as FakeElement | null
+    assert.ok(limitInput, 'renders maxRequestMb input')
+    assert.equal(limitInput.getAttribute('inputmode'), 'decimal')
+    assert.equal(limitInput.getAttribute('placeholder'), '4')
+    assert.equal(limitInput.value, '6.5')
+    const describedBy = limitInput.getAttribute('aria-describedby')
+    assert.ok(describedBy, 'links help text via aria-describedby')
+    const helpEl = container.querySelector(`#${describedBy}`)
+    assert.ok(helpEl, 'help element exists')
+    assert.match(helpEl.textContent, /4 MB/)
+
+    // Simulate user typing a new value and adding a model row: keepingInput keeps value, focus, and caret.
+    limitInput.value = '12.5'
+    limitInput.selectionStart = 2
+    limitInput.selectionEnd = 2
+    limitInput.focus()
+
+    state = reduce(state, { type: 'models_row_add' })
+    renderSettings(container, state.settings, state.models, handlers)
+
+    const keptInput = container.querySelector('[name="model-max-request-mb"]') as unknown as FakeElement | null
+    assert.ok(keptInput)
+    assert.equal(keptInput.value, '12.5')
+    assert.equal(focused(), keptInput)
+    assert.equal(keptInput.selectionStart, 2)
+
+    // Discovery does NOT carry maxRequestMb:
+    const buttons = [...container.querySelectorAll('button')] as unknown as FakeElement[]
+    const discoverBtn = buttons.find(btn => /获取可用模型|Fetch available models/.test(btn.textContent))
+    assert.ok(discoverBtn)
+    for (const fn of discoverBtn.listeners.get('click') ?? []) fn({})
+    assert.equal(discoveredRequests.length, 1)
+    assert.equal(Object.hasOwn(discoveredRequests[0] as object, 'maxRequestMb'), false)
+
+    // Form submit sends maxRequestMb:
+    const formEl = container.querySelector('.ext-edit') as unknown as FakeElement | null
+    assert.ok(formEl)
+    for (const fn of formEl.listeners.get('submit') ?? []) fn({ preventDefault() {} })
+    assert.equal(savedForms.length, 1)
+    assert.equal((savedForms[0] as { maxRequestMb?: string }).maxRequestMb, '12.5')
   })
 })

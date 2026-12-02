@@ -294,6 +294,7 @@ export const testLevels = {
     'file-access-integration',
     'malformed-tool-json',
     'mcp-bridge',
+    'model-request-limits',
     'permission-plugin',
     'plugin-source-dsh',
     'prewarm-runtime',

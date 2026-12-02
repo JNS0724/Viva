@@ -1,6 +1,16 @@
 import { t } from '../shared/i18n/translate.ts'
+import {
+  isHttpPayloadTooLargeError,
+  parseVivaBodyLimitMb,
+  parseVivaCustomHttp413Mb,
+} from '../shared/provider-request-limits.ts'
 /** UI copy only. Raw provider/RPC errors stay in application state and diagnostic logs, never in a bubble. */
 export function userError(message: string): string {
+  const limitMb = parseVivaBodyLimitMb(message)
+  if (limitMb) return t('errors.model.request.too.large.limit', { limitMb })
+  const custom413Mb = parseVivaCustomHttp413Mb(message)
+  if (custom413Mb) return t('errors.model.request.too.large.custom', { limitMb: custom413Mb })
+  if (isHttpPayloadTooLargeError(message)) return t('errors.model.request.too.large')
   if (/SetNamedSecurityInfoW|grantWrite\(|sandbox.{0,30}(?:prepar|setup)/i.test(message)) {
     return t("handoff.error.sandbox.setup")
   }
