@@ -196,7 +196,7 @@ When goals and actions do not match, the host fills them in as follows:
 
 The host never makes up a task action. When a handover, an update or a stop has no action and no fields to split off, the plan is still refused, because neither a task ID nor a brief can be guessed. Fields are split off only to fill in the missing kind, and only when the extra fields are exactly that kind's: a `taskId` with a `text` becomes a `message`, never a `stop`, so a task the user wanted to tell something is not stopped, whatever order the goals come in.
 
-The tool's parameters require only `requestId` and `actions`, and leave objects open. DSH checks tool parameters before it calls the plugin: with `kind` or goals required, or with closed objects, plans with an omission or an extra field would never reach the host. The host drops extra fields. DSH still refuses a field set to `null`: allowing it would need a `oneOf` in the parameters, which changes the schema the model saw while the wording was tuned, and `null` is rare.
+The tool's parameters require only `requestId` and `actions`, and leave objects open. Before DSH's schema check runs on `commit_route`, a narrow adapter unwraps at most one layer of JSON-stringified `actions` or `goals`, wraps single-object `actions` or `goals` into one-element arrays, and treats explicit `notice: null` and `start.title: null` as omitted optional fields; all other `null` or mistyped fields are still rejected by DSH's parameter check, and the host drops extra fields.
 
 Why: in the trial, the model left out `"kind": "start"` in two handovers. After the refusal it rewrote a brief of several hundred characters from scratch, which cost about 13 and 5 seconds. Another time the user asked for a handover and an answer in one sentence; the model listed the answer among the goals but wrote only a `start` among the actions. Replaying the main agent's request on a real model (section 15) showed these omissions are most common in requests with several goals. Rewording the tool description makes them rarer but does not remove them.
 
@@ -248,7 +248,7 @@ When the user adds something during an active human turn (`canSteerHuman`), the 
 - TaskRuntime is the only writer of tasks.
 - A new task starts from the conversation the request came from. Topics cannot be switched while a turn runs, so this is usually the conversation on screen. When a decision is still being carried out after its turn ended and another conversation is on screen, its remaining starts are not made and their receipts record the failure.
 - The main conversation oversees all of its background tasks across working directories: it can inspect (`list_background_tasks` / `get_background_task`), message, or stop any task regardless of the current working folder, while each task continues to execute inside its own working directory and remains isolated from other tasks.
-- A brief stands on its own: the user's words, the goal, the agreements found and their sources, files, and output requirements. A summary of old context never replaces the original reference.
+- A brief stands on its own: the goal, the agreements found and their sources, constraints, workspace file paths for the task to read directly, necessary excerpts of conversation-only context (preserving verbatim text when the user asked for verbatim processing), and output requirements, without copying large code blocks or logs whole into the JSON string. A summary of old context never replaces the original reference.
 
 ### 10.2 Slots
 
@@ -256,7 +256,7 @@ At most 5 tasks actively run (`running`) at once. Tasks waiting on user input (`
 
 ### 10.3 App operations
 
-Changes to schedules, memories, MCP servers, and skills — as well as submitting a user's explicit answer to a background task waiting for an answer (`answer_background_task`, strictly excluding permission approvals) — are made by the main agent calling the corresponding tools once the `app_action` is accepted. Argument checks, approval cards, secret prompts, and results are unchanged. A schedule proposal does not block the conversation. A configuration change that needs approval keeps the main session waiting for the user, as before routing. Plugin management is outside the main session's scope.
+Changes to schedules, memories, MCP servers, and skills — as well as submitting a user's explicit answer to a background task waiting for an answer (`answer_background_task`, strictly excluding permission approvals) — are made by the main agent calling the corresponding tools once the `app_action` is accepted. Before deducting a turn grant or triggering an approval card, `viva-routing` validates the tool's parameter schema in `tools/pre-execute`, so malformed arguments neither consume a one-shot grant nor prompt the user first; valid calls keep their approval cards, secret prompts, and results unchanged. A schedule proposal does not block the conversation. A configuration change that needs approval keeps the main session waiting for the user, as before routing. Plugin management is outside the main session's scope.
 
 If confirmations ever need to leave the main session, the first choice is an app-side proposal card (the same pattern as `schedule_create`), which needs no DSH changes.
 
@@ -269,7 +269,7 @@ A turn can end normally, end in an error, be stopped by the user, or disappear w
 | Case | Handling | What the user sees |
 | --- | --- | --- |
 | Normal end, with requests still not submitted | The plugin reminds the main agent to submit, at most twice; then the host fails them (`unrouted`) | "The assistant didn't get to handle this message. Send it again." |
-| Error, for example tool arguments that are not valid JSON | Fails them (`turn_error`) | Same as above |
+| Error, for example unrecoverable model failures or tool arguments still invalid JSON after bounded same-step retries | When the provider's retry policy does not already govern `MALFORMED_RESPONSE`, `viva-host` retries the failed step up to twice while retracting any provisional stream; if it still fails, the host fails undecided requests (`turn_error`) | Same as above |
 | The user presses Stop | The host ends the turn's requests by `turnId` at once (`cancelled`) without waiting for the turn to wind down, and refuses any later decision from that retired turn; the plugin sends no reminders | Nothing |
 | Switching topics, dsh exiting or restarting | The old session's `turn_end` no longer arrives, so the bridge ends its turn when it closes the session, and the host does so when dsh exits (`cancelled`) | Nothing |
 | The app quits | At the next launch, requests without a decision fail (`interrupted`) | Nothing |

@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { requestsIn, withoutHeaders, withRequestHeader, withRequestSource } from '../src/shared/request-routing/header.ts'
-import { parsePlan } from '../src/shared/request-routing/protocol.ts'
+import { normalizeCommitRouteArgs, parsePlan } from '../src/shared/request-routing/protocol.ts'
+import { COMMIT_PARAMETERS } from '../plugins/routing/lib/commit.ts'
+import { validateArgs } from '@deepseek-ai/dsh-tools'
 import { TASK_MODALITIES } from '../src/shared/request-routing/channel.ts'
 import { Duplex } from 'node:stream'
 import { grantsOf } from '../plugins/routing/lib/policy.ts'
@@ -168,4 +170,70 @@ test('routing model history reads user messages from the current surface and inv
   assert.equal(history.current(), true)
   surface.contentGeneration++
   assert.equal(history.current(), false)
+})
+
+test('narrow commit_route normalization accepts single-layer stringified lists, single objects, and optional nulls while rejecting malformed foreign fields', () => {
+  const unwrapped = normalizeCommitRouteArgs({
+    requestId: 'r-1',
+    notice: null,
+    goals: JSON.stringify([{ goal: '整理纪要', disposition: 'delegate' }]),
+    actions: JSON.stringify([{ kind: 'start', title: null, brief: '整理本周会议纪要' }]),
+  })
+  assert.deepEqual(validateArgs(COMMIT_PARAMETERS, unwrapped), [])
+  const parsedUnwrapped = parsePlan(unwrapped)
+  assert.ok('plan' in parsedUnwrapped)
+  assert.deepEqual(parsedUnwrapped.plan, {
+    goals: [{ goal: '整理纪要', disposition: 'delegate' }],
+    actions: [{ kind: 'start', brief: '整理本周会议纪要' }],
+  })
+  assert.ok('problem' in parsePlan({ actions: JSON.stringify([{ kind: 'reply', scope: '解释' }]) }), 'shared host parser stays canonical unless normalized at tool entry')
+
+  // Single-object `goals` and `actions`, plus inferred-start `title: null`:
+  const singleObject = normalizeCommitRouteArgs({
+    requestId: 'r-2',
+    goals: { goal: '整理纪要', disposition: 'delegate' },
+    actions: { title: null, brief: '整理本周会议纪要' },
+  })
+  assert.deepEqual(validateArgs(COMMIT_PARAMETERS, singleObject), [])
+  assert.ok('plan' in parsePlan(singleObject))
+
+  // Recursive double-stringified lists are NOT unwrapped:
+  const doubleEncoded = normalizeCommitRouteArgs({
+    requestId: 'r-3',
+    actions: JSON.stringify(JSON.stringify([{ kind: 'reply', scope: '解释' }])),
+  })
+  assert.notEqual(validateArgs(COMMIT_PARAMETERS, doubleEncoded).length, 0)
+  assert.ok('problem' in parsePlan(doubleEncoded))
+
+  // Explicit `goals: null` is NOT treated as omitted `goals`:
+  const nullGoals = normalizeCommitRouteArgs({
+    requestId: 'r-4',
+    goals: null,
+    actions: [{ kind: 'reply', scope: '解释' }],
+  })
+  assert.notEqual(validateArgs(COMMIT_PARAMETERS, nullGoals).length, 0)
+  assert.ok('problem' in parsePlan(nullGoals))
+
+  // Malformed foreign `text` on a `start` (object, null, or empty string) must NEVER be split or inferred into `stop`:
+  for (const badText of [{ body: 'append data' }, null, ''] as const) {
+    const carrier = normalizeCommitRouteArgs({
+      requestId: 'r-5',
+      goals: [
+        { goal: 'prepare report', disposition: 'delegate' },
+        { goal: 'append data to existing task', disposition: 'stop_task' },
+      ],
+      actions: [{ kind: 'start', brief: 'prepare report', taskId: 't1', text: badText }],
+    })
+    if (typeof badText !== 'string') {
+      assert.notEqual(validateArgs(COMMIT_PARAMETERS, carrier).length, 0)
+    }
+    assert.ok('problem' in parsePlan(carrier), `must refuse carrier with text=${JSON.stringify(badText)}`)
+
+    const kindless = normalizeCommitRouteArgs({
+      requestId: 'r-6',
+      goals: [{ goal: 'stop task', disposition: 'stop_task' }],
+      actions: [{ taskId: 't1', text: badText }],
+    })
+    assert.ok('problem' in parsePlan(kindless), `must not infer stop from kindless action with text=${JSON.stringify(badText)}`)
+  }
 })

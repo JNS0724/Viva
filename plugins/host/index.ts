@@ -39,6 +39,7 @@ import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../../src/shared/steer.ts'
 import { admitPromptBlocks, projectToolResultContent, supportsImagePrompts } from './lib/content.ts'
+import { installMalformedResponseFallbackRetry } from './lib/malformed-retry.ts'
 import { HostModelControl } from './lib/model-control.ts'
 import { createReportDesk, type ReportAgent, type ReportMessage } from './lib/reports.ts'
 import {
@@ -889,6 +890,7 @@ export function apply(
   ctx.on('llm/adapters-updated', () => {
     for (const record of sessions.values()) record.topologyChanged()
   })
+  installMalformedResponseFallbackRetry(ctx)
   ctx.on('approval/request', (request, next) => {
     const record = ownedRecord(request.agent)
     if (!record || request.callId === undefined || !peer?.isConnected()) return next()

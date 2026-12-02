@@ -292,6 +292,7 @@ export const testLevels = {
     'dsh-runtime',
     'fake-dsh',
     'file-access-integration',
+    'malformed-tool-json',
     'mcp-bridge',
     'permission-plugin',
     'plugin-source-dsh',

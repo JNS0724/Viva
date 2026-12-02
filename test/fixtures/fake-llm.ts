@@ -40,10 +40,12 @@ const requestSchema = z.object({ model: z.string().optional(), system: z.unknown
   messages: z.array(z.object({ role: z.string().optional(), content: z.unknown().optional() }).passthrough()),
   tools: z.array(z.object({ name: z.string() }).passthrough()).optional() }).passthrough()
 type Request = z.output<typeof requestSchema>
+const rawToolCallSchema = z.object({ name: z.string(), partialJson: z.string() })
 const answerSchema = z.object({ text: z.string().optional(), tool: z.object({ name: z.string(), input: z.record(z.string(), z.unknown()) }).optional(),
+  rawTools: z.array(rawToolCallSchema).min(1).optional(),
   httpError: z.number().int().min(400).max(599).optional(), delayMs: z.number().nonnegative().optional(),
   waitFor: z.custom<Promise<unknown>>(value => value instanceof Promise).optional() })
-  .refine(answer => answer.text !== undefined || answer.tool !== undefined || answer.httpError !== undefined, 'Fixture response requires text, a tool, or an HTTP failure')
+  .refine(answer => answer.text !== undefined || answer.tool !== undefined || answer.rawTools !== undefined || answer.httpError !== undefined, 'Fixture response requires text, a tool, or an HTTP failure')
 type Answer = z.output<typeof answerSchema>
 type Decide = (request: object) => object | null
 type Action = { kind: string, brief?: string, text?: string, question?: string } & Record<string, unknown>
@@ -399,20 +401,21 @@ function streamAnswer(res: ServerResponse, request: Request, index: number, answ
   send('message_start', {
     message: { id: `msg_${index}`, type: 'message', role: 'assistant', model: request.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } },
   })
+  const calls = answer.rawTools ?? (answer.tool ? [{ name: answer.tool.name, partialJson: JSON.stringify(answer.tool.input) }] : [])
   let nextBlock = 0
-  if (answer.text !== undefined && (!answer.tool || answer.text.length > 0)) {
+  if (answer.text !== undefined && (calls.length === 0 || answer.text.length > 0)) {
     const blockIndex = nextBlock++
     send('content_block_start', { index: blockIndex, content_block: { type: 'text', text: '' } })
     send('content_block_delta', { index: blockIndex, delta: { type: 'text_delta', text: answer.text } })
     send('content_block_stop', { index: blockIndex })
   }
-  if (answer.tool) {
+  for (const [callIdx, call] of calls.entries()) {
     const blockIndex = nextBlock++
-    send('content_block_start', { index: blockIndex, content_block: { type: 'tool_use', id: `toolu_${index}`, name: answer.tool.name, input: {} } })
-    send('content_block_delta', { index: blockIndex, delta: { type: 'input_json_delta', partial_json: JSON.stringify(answer.tool.input) } })
+    send('content_block_start', { index: blockIndex, content_block: { type: 'tool_use', id: `toolu_${index}_${callIdx}`, name: call.name, input: {} } })
+    send('content_block_delta', { index: blockIndex, delta: { type: 'input_json_delta', partial_json: call.partialJson } })
     send('content_block_stop', { index: blockIndex })
   }
-  send('message_delta', { delta: { stop_reason: answer.tool ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 5 } })
+  send('message_delta', { delta: { stop_reason: calls.length > 0 ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 5 } })
   send('message_stop', {})
   res.end()
 }

@@ -13,9 +13,10 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type MessageSource, type UserMessage } from '@deepseek-ai/dsh-llm'
 import * as persona from '@deepseek-ai/dsh-persona'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { assertObjectJsonSchema, defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
+import { normalizeCommitRouteArgs } from '../../src/shared/request-routing/protocol.ts'
 import { COMMIT_DESCRIPTION, COMMIT_PARAMETERS, MAX_NOTICE_CHARS } from './lib/commit.ts'
 import {
   admitReport,
@@ -49,6 +50,15 @@ export const inject = ['agents', 'tools', 'llm', 'vivaHost']
 export const Config = z.object({ prefix: z.string().required(), suffix: z.string().default('') })
 
 const MAX_REPAIRS = 2
+
+function preExecuteSchemaViolations(parameters: unknown, args: unknown): string[] {
+  try {
+    assertObjectJsonSchema(parameters)
+  } catch {
+    return []
+  }
+  return validateJsonSchemaValue(parameters, args, '')
+}
 
 const textOf = (content: unknown) => (Array.isArray(content) ? content as Array<{ type?: string, text?: string }> : []).filter(part => part.type === 'text').map(part => part.text ?? '').join('')
 /**
@@ -218,17 +228,32 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
   })
 
   // ── Tools: the policy decides every call of the main agent before dsh asks the user to approve it (a call outside
-  // the scope still reaches approval by its name); an app change uses up the grant that allowed it.
+  // the scope still reaches approval by its name); grant-consuming calls validate their schema before deducting grants
+  // or triggering an approval card so malformed arguments neither burn a one-shot grant nor prompt the user first.
   ctx.on('tools/pre-execute', async (exec, next) => {
     const id = String(exec.agent?.session.id ?? '')
     if (!mains.has(id)) return next()
+    const currentGrants = grants.get(id) ?? INITIAL_TURN_GRANTS
     const currentLedger = ledgerOf(id)
-    const decision = admit(grants.get(id) ?? INITIAL_TURN_GRANTS, exec.name, {
+    const decision = admit(currentGrants, exec.name, {
       hasPending: hasPendingRequest(currentLedger),
       reportOnly: currentLedger.reportPending && !hasHumanRequest(currentLedger),
     })
-    grants.set(id, decision.state)
-    return decision.allowed ? next() : { kind: 'deny', reason: decision.reason ?? '' }
+    if (!decision.allowed) return { kind: 'deny', reason: decision.reason ?? '' }
+    if (decision.state !== currentGrants) {
+      const tool = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
+      if (!tool) return next()
+      const violations = preExecuteSchemaViolations(tool.parameters, exec.arguments)
+      if (violations.length > 0) {
+        return {
+          kind: 'deny',
+          reason: `invalid arguments: ${violations.join('; ')}`,
+          info: { name: 'ToolArgsError', code: 'INVALID_ARGS' },
+        }
+      }
+      grants.set(id, decision.state)
+    }
+    return next()
   }, { prepend: true })
 
   ctx.on('tools/execute', async (exec, next) => {
@@ -250,51 +275,57 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
     return result
   })
 
-  /** commit_route, registered on each main agent: the plan goes to the app, which decides it (lib/host.ts). */
-  const routeTool = () => defineTool({
-    name: ROUTE_TOOL, timeoutMs: LONG_TOOL_TIMEOUT_MS, description: COMMIT_DESCRIPTION, parameters: COMMIT_PARAMETERS,
-    output: { schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: value.text }] },
-    execute: async (args, exec) => {
-      if (!exec.agent) throw new Error('missing agent')
-      const id = String(exec.agent.session.id), requestId = String(args.requestId)
-      const initialLedger = ledgerOf(id)
-      if (initialLedger.reportPending && !hasHumanRequest(initialLedger)) {
-        throw new Error('当前是后台任务结果汇报轮，没有待路由的用户【请求 ID】，无需调用 commit_route；请直接用一两句话向用户汇报任务结果')
-      }
-      const plan = { goals: args.goals, actions: args.actions }
-      const decided = await ctx.vivaHost.decideRoute(id, requestId, plan, exec.signal)
-      // Sent and not answered: the host may have taken it, so it is not routed again; the agent says it is unconfirmed.
-      if (decided.accepted === 'unanswered') {
-        update(id, l => decide(l, requestId, 'answering'))
-        return { text: JSON.stringify({ accepted: 'unknown', requestId, reason: decided.reason, next: NEXT.unanswered }) }
-      }
-      if (!decided.accepted) {
-        const suffix = ledgerOf(id).reportPending ? '（【后台任务结束】不是用户请求，无需为它调用 commit_route；若没有其他待路由请求，请直接向用户汇报任务结果）' : ''
-        throw new Error(`${decided.reason}${suffix}`)
-      }
-      // Sync any interjections currently waiting in `inbox.nextStep` so `hasOpenWork` never misses a mid-RPC steer.
-      for (const queuedId of inboxHumanRequestIds(exec.agent)) update(id, l => enqueue(l, queuedId))
-      const kinds = decided.receipts.map(receipt => receipt.kind)
-      grants.set(id, grantPlan(grants.get(id) ?? INITIAL_TURN_GRANTS, plan))
-      const failed = decided.receipts.some(receipt => !receipt.ok)
-      const planned = statusOfPlan(kinds, failed)
-      const notice = typeof args.notice === 'string' ? args.notice.trim().slice(0, MAX_NOTICE_CHARS) : ''
-      const afterPlanned = decide(ledgerOf(id), requestId, planned)
-      const ends = planned === 'handed' && !hasOpenWork(afterPlanned)
-      const told = ends && notice !== '' && ctx.vivaHost.announce(id, notice, requestId)
-      const status = ends && !told ? 'answering' : planned
-      const ledger = update(id, l => decide(l, requestId, status))
-      if (!hasOpenWork(ledger)) exec.concludeTurn()
-      const baseNext = failed ? NEXT.failed
-        : status === 'answering' && planned === 'handed' ? NEXT.tell
-          : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
-            : hasOpenWork(ledger)
-              ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing)
-              : NEXT.handed
-      const next = ledger.reportPending && baseNext !== NEXT.reportContinuing ? `${baseNext}${NEXT.reportReminder}` : baseNext
-      return { text: JSON.stringify({ accepted: true, requestId, receipts: decided.receipts, next }) }
-    },
-  })
+  /** commit_route, registered on each main agent: narrow structural normalization runs before DSH schema checks, then the app decides it. */
+  const routeTool = (): ToolDefinition => {
+    const defined = defineTool({
+      name: ROUTE_TOOL, timeoutMs: LONG_TOOL_TIMEOUT_MS, description: COMMIT_DESCRIPTION, parameters: COMMIT_PARAMETERS,
+      output: { schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: value.text }] },
+      execute: async (args, exec) => {
+        if (!exec.agent) throw new Error('missing agent')
+        const id = String(exec.agent.session.id), requestId = String(args.requestId)
+        const initialLedger = ledgerOf(id)
+        if (initialLedger.reportPending && !hasHumanRequest(initialLedger)) {
+          throw new Error('当前是后台任务结果汇报轮，没有待路由的用户【请求 ID】，无需调用 commit_route；请直接用一两句话向用户汇报任务结果')
+        }
+        const plan = { goals: args.goals, actions: args.actions }
+        const decided = await ctx.vivaHost.decideRoute(id, requestId, plan, exec.signal)
+        // Sent and not answered: the host may have taken it, so it is not routed again; the agent says it is unconfirmed.
+        if (decided.accepted === 'unanswered') {
+          update(id, l => decide(l, requestId, 'answering'))
+          return { text: JSON.stringify({ accepted: 'unknown', requestId, reason: decided.reason, next: NEXT.unanswered }) }
+        }
+        if (!decided.accepted) {
+          const suffix = ledgerOf(id).reportPending ? '（【后台任务结束】不是用户请求，无需为它调用 commit_route；若没有其他待路由请求，请直接向用户汇报任务结果）' : ''
+          throw new Error(`${decided.reason}${suffix}`)
+        }
+        // Sync any interjections currently waiting in `inbox.nextStep` so `hasOpenWork` never misses a mid-RPC steer.
+        for (const queuedId of inboxHumanRequestIds(exec.agent)) update(id, l => enqueue(l, queuedId))
+        const kinds = decided.receipts.map(receipt => receipt.kind)
+        grants.set(id, grantPlan(grants.get(id) ?? INITIAL_TURN_GRANTS, plan))
+        const failed = decided.receipts.some(receipt => !receipt.ok)
+        const planned = statusOfPlan(kinds, failed)
+        const notice = typeof args.notice === 'string' ? args.notice.trim().slice(0, MAX_NOTICE_CHARS) : ''
+        const afterPlanned = decide(ledgerOf(id), requestId, planned)
+        const ends = planned === 'handed' && !hasOpenWork(afterPlanned)
+        const told = ends && notice !== '' && ctx.vivaHost.announce(id, notice, requestId)
+        const status = ends && !told ? 'answering' : planned
+        const ledger = update(id, l => decide(l, requestId, status))
+        if (!hasOpenWork(ledger)) exec.concludeTurn()
+        const baseNext = failed ? NEXT.failed
+          : status === 'answering' && planned === 'handed' ? NEXT.tell
+            : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
+              : hasOpenWork(ledger)
+                ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing)
+                : NEXT.handed
+        const next = ledger.reportPending && baseNext !== NEXT.reportContinuing ? `${baseNext}${NEXT.reportReminder}` : baseNext
+        return { text: JSON.stringify({ accepted: true, requestId, receipts: decided.receipts, next }) }
+      },
+    })
+    return {
+      ...defined,
+      execute: (args, exec) => defined.execute(normalizeCommitRouteArgs(args), exec),
+    }
+  }
 
   // ── End of a turn: nothing undecided is passed over while reminders are left.
   ctx.on('agent/turn-stopping', async ({ agent, signal }) => {
