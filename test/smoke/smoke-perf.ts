@@ -209,14 +209,21 @@ async function checkConversation(win: SmokeAppWindow, outDir: string, expect: Ex
   const drawn = await until(win, `document.querySelectorAll('#thread [data-msg]').length`, 'the conversation drawn')
   await until(win, `(async () => {
     const info = await window.agent.getInfo()
-    const memory = await window.agent.getMemory().then(() => true, () => false)
+    if (info.mode !== 'live' || !info.sessionId) return false
+    const [memory, trace, extensions, plugins] = await Promise.all([
+      window.agent.getMemory().then(() => true, () => false),
+      info.conversationId ? window.agent.loadTrace(info.conversationId, Date.now()).then(() => true, () => false) : Promise.resolve(true),
+      window.agent.getExtensions().then(() => true, () => false),
+      window.agent.getPlugins().then(() => true, () => false),
+    ])
     const search = Boolean(document.getElementById('history-search-frame')?.contentDocument?.getElementById('history-search'))
     const earlier = document.querySelectorAll('#earlier details.topic-old').length > 0 && !document.querySelector('#earlier .timeline-more[disabled]')
     const send = document.getElementById('send-btn')
-    return info.mode === 'live' && Boolean(info.sessionId) && memory && search && earlier && Boolean(send && !send.disabled)
+    return memory && trace && extensions && plugins && search && earlier && Boolean(send && !send.disabled)
   })()`, 'the initial earlier conversations and background owners ready')
   const rest = await run(win, `document.querySelector('#thread .thread-rest')?.textContent ?? null`)
   expect(drawn <= BUDGET.drawn && rest?.includes('在回顾里看'), `a ${LONG_TURNS}-turn conversation should draw at most ${BUDGET.drawn} messages, the rest in 回顾`, { drawn, rest })
+  await run(win, `(() => { const el = document.querySelector('#scroll'); el.scrollTop -= 1; el.scrollTop += 1 })()`)
   await settle(win)
   const scrolled = await run(win, scrollThrough('#scroll', true, 400, '#thread [data-msg], #earlier [data-msg]', '#earlier .timeline-more:not([disabled])'))
   seen.conversation = { drawn, frames: scrolled.frames, frameP95: p95(scrolled.gaps), elements: scrolled.elements, drawnMost: scrolled.most, slowest: slowest([scrolled]) }

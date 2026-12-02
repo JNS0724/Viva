@@ -114,14 +114,34 @@ function latestQuestionTop(thread: HTMLElement, scroll: HTMLElement) {
     - scroll.getBoundingClientRect().top + scroll.scrollTop - scroll.clientTop : null
 }
 
+let renderedThreadInputs: unknown[] = []
+
+function threadInputs(thread: HTMLElement, state: State, now: number): unknown[] {
+  const tick = cardedTasks(state).length ? Math.floor(now / 1_000) : state.restored ? Math.floor(now / 60_000) : 0
+  return [
+    thread, localeRevision(), tick, state.initialization,
+    state.phase, state.messages, state.historyOffset, state.thoughts, state.tools, state.modelCalls, state.timeline,
+    state.permission, state.question, state.secret, state.turn, state.stoppedReplayLost, state.stopUnconfirmed,
+    state.error, state.records, state.conversationId, state.restored, state.restoredTrace, state.rewind,
+    state.folds, state.proposals, state.tasks, state.taskCards, state.info,
+  ]
+}
+
 /** Re-render the thread, then let the follower decide whether (and how far) to scroll. */
 function renderThreadFollowing(dom: Dom, state: State, handlers: Handlers, now: number) {
+  renderedThreadInputs = threadInputs(dom.thread, state, now)
   // Stream updates grow retained text nodes even when the thread's direct children stay attached.
   renderThread(dom.thread, state, handlers, now, state.initialization)
   queueLayout(dom.thread, () => {
     if (!dom.thread.isConnected || dom.thread.hidden) return
     return dom.follower.measureAfterRender(() => latestQuestionTop(dom.thread, dom.scroll))
   })
+}
+
+function renderThreadIfChanged(dom: Dom, state: State, handlers: Handlers, now: number) {
+  const inputs = threadInputs(dom.thread, state, now)
+  if (inputs.length === renderedThreadInputs.length && inputs.every((value, i) => value === renderedThreadInputs[i])) return
+  renderThreadFollowing(dom, state, handlers, now)
 }
 
 /** The drawer only depends on these slices; skipping identical renders keeps its scroll and hover state intact. */
@@ -219,8 +239,10 @@ export function render(dom: Dom, state: State, handlers: Handlers, now = Date.no
   else renderIsland(dom.island, state, handlers, now)
   dom.home.hidden = !isHome
   dom.thread.hidden = isHome
-  if (isHome) renderHome(dom.home, state, handlers, now)
-  else renderThreadFollowing(dom, state, handlers, now)
+  if (isHome) {
+    renderedThreadInputs = []
+    renderHome(dom.home, state, handlers, now)
+  } else renderThreadIfChanged(dom, state, handlers, now)
   renderEarlierIfChanged(dom.earlier, state, handlers)
   renderDrawerIfChanged(dom.drawer, state, handlers)
   renderComposer(dom, state, handlers)
