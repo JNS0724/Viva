@@ -60,11 +60,11 @@ function samePhysicalStat(cached: PhysicalFileStat, live: { dev: bigint, ino: bi
     && cached.ctimeNs === live.ctimeNs
 }
 
-async function openForRead(target: string, flags: number, signal: AbortSignal) {
+async function withWin32OpenRetry<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
   for (;;) {
     signal.throwIfAborted()
     try {
-      return await open(target, flags)
+      return await work()
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (process.platform !== 'win32' || !code || !WIN32_TRANSIENT_OPEN_CODES.has(code) || signal.aborted) throw error
@@ -89,12 +89,12 @@ export function createMemoryPhysicalFileReader(root: () => string) {
     const target = join(directory, ...parts)
     async function safeStat() {
       let cursor = directory
-      let info = await lstat(cursor, { bigint: true })
+      let info = await withWin32OpenRetry(() => lstat(cursor, { bigint: true }), signal)
       for (const part of parts) {
         signal.throwIfAborted()
         if (!info.isDirectory() || info.isSymbolicLink()) throw new MemoryFileError('path')
         cursor = join(cursor, part)
-        info = await lstat(cursor, { bigint: true })
+        info = await withWin32OpenRetry(() => lstat(cursor, { bigint: true }), signal)
       }
       signal.throwIfAborted()
       if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_PHYSICAL_FILE_BYTES_BIGINT) throw new MemoryFileError('not-file')
@@ -103,7 +103,10 @@ export function createMemoryPhysicalFileReader(root: () => string) {
     for (let attempt = 0; ; attempt++) {
       try {
         const expected = await safeStat()
-        const handle = await openForRead(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), signal)
+        const handle = await withWin32OpenRetry(
+          () => open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)),
+          signal,
+        )
         try {
           signal.throwIfAborted()
           const stat = await handle.stat({ bigint: true })
