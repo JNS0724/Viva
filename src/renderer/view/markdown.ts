@@ -452,7 +452,7 @@ const REVEAL_SLICE_MS = 5
 // DOM changes also trigger periodic layout and full accessibility tree serialization (~200 ms cadence),
 // so keep per-frame node volume bounded and hold a damped ceiling after burst frames.
 const REVEAL_SLICE_NODES_MAX = 280
-const REVEAL_SLICE_NODES_MIN = 210
+const REVEAL_SLICE_NODES_MIN = 185
 const REVEAL_SLICE_NODES_INITIAL = 240
 const REVEAL_TARGET_FRAME_MS = 28
 

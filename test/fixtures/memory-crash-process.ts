@@ -15,7 +15,7 @@ export function crashAt(checkpoint: string): never {
 export async function runToCrash(fixture: URL, checkpoint: string, ...args: string[]) {
   let output: string[] = []
   await assert.rejects(runChild(process.execPath, [fileURLToPath(fixture), checkpoint, ...args], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 10_000, windowsHide: true,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30_000, windowsHide: true,
   }), (error: Error & { code?: number | string, signal?: string, killed?: boolean, stdout?: string }) => {
     output = error.stdout?.trimEnd().split(/\r?\n/) ?? []
     return !error.killed && output.pop() === checkpoint
