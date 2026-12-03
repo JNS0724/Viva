@@ -28,6 +28,12 @@ const isCheckbox = (el: Element): el is HTMLInputElement => typeof HTMLInputElem
 
 type ComposingState = { active: boolean, deferred: (() => void) | null }
 const composingIn = new WeakMap<HTMLElement, ComposingState>()
+const restoredHooks = new WeakMap<Element, () => void>()
+
+/** Registers a callback invoked when `keepingInput` restores a saved value onto `el`. */
+export function onFieldRestored(el: Element, sync: () => void): void {
+  restoredHooks.set(el, sync)
+}
 
 function compositionOf(container: HTMLElement): ComposingState | null {
   if (typeof container.addEventListener !== 'function') return null
@@ -74,9 +80,13 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
   }
   if (composition) composition.deferred = null
   const saved = new Map(fieldsIn(container).map((el) => [el.name, { value: el.value, checked: isCheckbox(el) && el.checked, version: el.dataset.version }]))
-  const active = container.contains(document.activeElement) ? document.activeElement as Field | null : null
+  const active = container.contains(document.activeElement) ? document.activeElement as (Field | HTMLButtonElement) | null : null
   const typed = active && 'selectionStart' in active ? active as HTMLInputElement | HTMLTextAreaElement : null
-  const focus = active?.name ? { name: active.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null } : null
+  const focus = active && 'dataset' in active && active.dataset.focusKey
+    ? { kind: 'control' as const, key: active.dataset.focusKey, fallback: active.dataset.focusFallback ?? null }
+    : active?.name
+      ? { kind: 'named' as const, name: active.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null }
+      : null
   rebuild()
   for (const el of fieldsIn(container)) {
     const prior = saved.get(el.name)
@@ -86,10 +96,23 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
       el.value = prior.value
       // A select drives what else the form shows; let it update as if picked again.
       if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change'))
+      restoredHooks.get(el)?.()
     }
   }
-  const target = focus && container.querySelector<Field>(`[name="${CSS.escape(focus.name)}"]`)
-  if (!target) return
+  if (!focus) return
+  if (focus.kind === 'control') {
+    const isDisabled = (el: HTMLElement | null) => !el || ('disabled' in el && Boolean((el as HTMLButtonElement).disabled))
+    const primary = container.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focus.key)}"]`)
+    const target = !isDisabled(primary)
+      ? primary
+      : focus.fallback
+        ? container.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focus.fallback)}"]`)
+        : null
+    if (target && !isDisabled(target)) target.focus()
+    return
+  }
+  const target = container.querySelector<Field | HTMLButtonElement>(`[name="${CSS.escape(focus.name)}"]`)
+  if (!target || ('disabled' in target && target.disabled)) return
   target.focus()
   if (typeof focus.start === 'number' && 'setSelectionRange' in target) target.setSelectionRange(focus.start, focus.end)
 }

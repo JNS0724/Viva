@@ -8,9 +8,11 @@
  *      after `read_image` returned `IMAGE_UNSUPPORTED_MODEL`). Never falls back to text-only or unknown routes.
  * 2. Provider affinity: stay within `preferredProvider` while it has >= 1 healthy candidate in the active tier; fall
  *    back across other configured providers only when the preferred provider has no healthy candidates left.
- * 3. Idle & foreground avoidance: prefer routes with fewer active logical streams (`inFlight`), then non-foreground
- *    routes over `foregroundRoute`, then fewer other active sessions/reservations (excluding `callerId` itself), then
- *    fewer starts within the rolling 60s window, then round-robin (`lastAssignedSeq`).
+ * 3. Idle, foreground avoidance & user priority: prefer routes with fewer active logical streams (`inFlight`), then
+ *    non-foreground routes over `foregroundRoute`, then fewer other active sessions/reservations (excluding `callerId`
+ *    itself), then user-configured priority (`priority`, defaulting to top-to-bottom candidate list order so idle
+ *    higher-priority models are reused before spilling over to lower-priority backups), then fewer starts within the
+ *    rolling 60s window and round-robin (`lastAssignedSeq`) among equal-priority peers.
  * 4. Rate-limit & quota cooldown:
  *    - `RATE_LIMIT` (429): exponential backoff `30s -> 60s -> 120s -> 240s -> 300s` (honoring larger `Retry-After`).
  *    - `QUOTA`: route cooldown `300s`; `ACCOUNT_QUOTA`: provider-wide cooldown `300s`.
@@ -28,6 +30,8 @@ export interface PoolCandidate extends ModelRoute {
   readonly contextWindow?: number
   readonly maxTokens?: number
   readonly reasoningEfforts?: readonly string[]
+  /** Optional explicit priority tier (smaller value = higher priority); defaults to candidate list order. */
+  readonly priority?: number
 }
 
 export type ModalityDemand = 'any' | 'require-image'
@@ -364,18 +368,58 @@ export function createModelPool({
     }
   }
 
-  function deduplicate(candidates: readonly PoolCandidate[], exclude: readonly ModelRoute[] = []): PoolCandidate[] {
+  interface CandidateRank {
+    readonly priority: number | undefined
+    readonly providerOrder: number
+    readonly order: number
+    readonly orderedProvider: boolean
+  }
+
+  function isStockUnorderedProvider(provider: string): boolean {
+    return provider === 'deepseek-official' || provider === 'deepseek-account'
+  }
+
+  function compareSameProviderPriority(leftRank: CandidateRank, rightRank: CandidateRank): number {
+    if (leftRank.priority !== undefined || rightRank.priority !== undefined) {
+      const prioA = leftRank.priority ?? Infinity
+      const prioB = rightRank.priority ?? Infinity
+      return prioA - prioB
+    }
+    if (leftRank.orderedProvider && rightRank.orderedProvider) {
+      return leftRank.providerOrder - rightRank.providerOrder
+    }
+    return 0
+  }
+
+  function deduplicate(
+    candidates: readonly PoolCandidate[],
+    exclude: readonly ModelRoute[] = [],
+  ): { candidates: PoolCandidate[], ranks: Map<string, CandidateRank> } {
     const excluded = new Set(exclude.map(modelRouteKey))
     const seen = new Set<string>()
+    const providerCounts = new Map<string, number>()
     const result: PoolCandidate[] = []
+    const ranks = new Map<string, CandidateRank>()
     for (const candidate of candidates) {
       if (!candidate.provider || !candidate.model) continue
       const key = modelRouteKey(candidate)
       if (excluded.has(key) || seen.has(key)) continue
       seen.add(key)
+      const order = result.length
+      const providerOrder = providerCounts.get(candidate.provider) ?? 0
+      providerCounts.set(candidate.provider, providerOrder + 1)
+      const priority = candidate.priority !== undefined && Number.isFinite(candidate.priority)
+        ? candidate.priority
+        : undefined
       result.push(candidate)
+      ranks.set(key, {
+        priority,
+        providerOrder,
+        order,
+        orderedProvider: !isStockUnorderedProvider(candidate.provider),
+      })
     }
-    return result
+    return { candidates: result, ranks }
   }
 
   function buildOtherSessionCounts(request: PickModelRequest, at: number): Map<string, number> {
@@ -405,6 +449,7 @@ export function createModelPool({
     pool: readonly PoolCandidate[],
     request: PickModelRequest,
     otherSessions: ReadonlyMap<string, number>,
+    ranks: ReadonlyMap<string, CandidateRank>,
     at: number,
   ): ModelRoute {
     if (request.stickyRoute) {
@@ -426,19 +471,68 @@ export function createModelPool({
       }
     }
 
-    const ranked = [...pool].sort((left, right) => {
+    const fallbackRank: CandidateRank = {
+      priority: undefined,
+      providerOrder: Number.MAX_SAFE_INTEGER,
+      order: Number.MAX_SAFE_INTEGER,
+      orderedProvider: false,
+    }
+    const compareWithinProvider = (left: PoolCandidate, right: PoolCandidate): number => {
       const a = stateOf(left, at)
       const b = stateOf(right, at)
       if (a.inFlight !== b.inFlight) return a.inFlight - b.inFlight
       const fgA = sameModelRoute(left, request.foregroundRoute) ? 1 : 0
       const fgB = sameModelRoute(right, request.foregroundRoute) ? 1 : 0
       if (fgA !== fgB) return fgA - fgB
-      const occA = otherSessions.get(modelRouteKey(left)) ?? 0
-      const occB = otherSessions.get(modelRouteKey(right)) ?? 0
+      const leftKey = modelRouteKey(left)
+      const rightKey = modelRouteKey(right)
+      const occA = otherSessions.get(leftKey) ?? 0
+      const occB = otherSessions.get(rightKey) ?? 0
       if (occA !== occB) return occA - occB
+      const leftRank = ranks.get(leftKey) ?? fallbackRank
+      const rightRank = ranks.get(rightKey) ?? fallbackRank
+      const prioDiff = compareSameProviderPriority(leftRank, rightRank)
+      if (prioDiff !== 0) return prioDiff
       if (a.starts.length !== b.starts.length) return a.starts.length - b.starts.length
-      return a.lastAssignedSeq - b.lastAssignedSeq
-    })
+      if (a.lastAssignedSeq !== b.lastAssignedSeq) return a.lastAssignedSeq - b.lastAssignedSeq
+      return leftRank.order - rightRank.order
+    }
+
+    const byProvider = new Map<string, PoolCandidate[]>()
+    for (const candidate of pool) {
+      let group = byProvider.get(candidate.provider)
+      if (!group) {
+        group = []
+        byProvider.set(candidate.provider, group)
+      }
+      group.push(candidate)
+    }
+
+    const providerChampions: PoolCandidate[] = []
+    for (const group of byProvider.values()) {
+      providerChampions.push([...group].sort(compareWithinProvider)[0]!)
+    }
+
+    const ranked = providerChampions.length <= 1
+      ? providerChampions
+      : [...providerChampions].sort((left, right) => {
+          const a = stateOf(left, at)
+          const b = stateOf(right, at)
+          if (a.inFlight !== b.inFlight) return a.inFlight - b.inFlight
+          const fgA = sameModelRoute(left, request.foregroundRoute) ? 1 : 0
+          const fgB = sameModelRoute(right, request.foregroundRoute) ? 1 : 0
+          if (fgA !== fgB) return fgA - fgB
+          const leftKey = modelRouteKey(left)
+          const rightKey = modelRouteKey(right)
+          const occA = otherSessions.get(leftKey) ?? 0
+          const occB = otherSessions.get(rightKey) ?? 0
+          if (occA !== occB) return occA - occB
+          if (a.starts.length !== b.starts.length) return a.starts.length - b.starts.length
+          if (a.lastAssignedSeq !== b.lastAssignedSeq) return a.lastAssignedSeq - b.lastAssignedSeq
+          const leftRank = ranks.get(leftKey) ?? fallbackRank
+          const rightRank = ranks.get(rightKey) ?? fallbackRank
+          return leftRank.order - rightRank.order
+        })
 
     const winner = ranked[0]!
     const chosen = { provider: winner.provider, model: winner.model }
@@ -455,15 +549,16 @@ export function createModelPool({
     preferred: string | null,
     request: PickModelRequest,
     otherSessions: ReadonlyMap<string, number>,
+    ranks: ReadonlyMap<string, CandidateRank>,
     at: number,
   ): ModelRoute | null {
     if (subset.length === 0) return null
     const sameProvider = preferred ? subset.filter(candidate => candidate.provider === preferred) : subset
     const otherProviders = preferred ? subset.filter(candidate => candidate.provider !== preferred) : []
     const healthySame = sameProvider.filter(candidate => isAvailableHealthy(candidate, at, request.callerId))
-    if (healthySame.length > 0) return selectFromHealthyTier(healthySame, request, otherSessions, at)
+    if (healthySame.length > 0) return selectFromHealthyTier(healthySame, request, otherSessions, ranks, at)
     const healthyOther = otherProviders.filter(candidate => isAvailableHealthy(candidate, at, request.callerId))
-    if (healthyOther.length > 0) return selectFromHealthyTier(healthyOther, request, otherSessions, at)
+    if (healthyOther.length > 0) return selectFromHealthyTier(healthyOther, request, otherSessions, ranks, at)
     return null
   }
 
@@ -479,7 +574,8 @@ export function createModelPool({
 
   function decide(request: PickModelRequest): PickModelDecision {
     const at = now()
-    let eligible = deduplicate(request.candidates, request.exclude)
+    const { candidates: deduped, ranks } = deduplicate(request.candidates, request.exclude)
+    let eligible = deduped
     if (eligible.length === 0) return { ok: false, reason: 'no-candidates' }
 
     const modality = request.modality ?? 'any'
@@ -496,13 +592,43 @@ export function createModelPool({
     const otherSessions = buildOtherSessionCounts(request, at)
     const preferred = request.preferredProvider ?? request.foregroundRoute?.provider ?? null
 
-    const healthy = tryHealthyAcrossProviders(eligible, preferred, request, otherSessions, at)
+    const healthy = tryHealthyAcrossProviders(eligible, preferred, request, otherSessions, ranks, at)
     if (healthy) return { ok: true, route: healthy }
 
     const retryAt = earliestRetryAt(eligible, at)
     if (request.requireHealthy) return { ok: false, reason: 'all-cooling-down', ...(retryAt !== undefined ? { retryAt } : {}) }
 
-    const rankedFallback = [...eligible].sort((left, right) => {
+    const fallbackRank: CandidateRank = {
+      priority: undefined,
+      providerOrder: Number.MAX_SAFE_INTEGER,
+      order: Number.MAX_SAFE_INTEGER,
+      orderedProvider: false,
+    }
+    const fallbackByProvider = new Map<string, PoolCandidate[]>()
+    for (const candidate of eligible) {
+      let group = fallbackByProvider.get(candidate.provider)
+      if (!group) {
+        group = []
+        fallbackByProvider.set(candidate.provider, group)
+      }
+      group.push(candidate)
+    }
+    const fallbackChampions: PoolCandidate[] = []
+    for (const group of fallbackByProvider.values()) {
+      fallbackChampions.push([...group].sort((left, right) => {
+        const untilDiff = effectiveCooldownUntil(left, at) - effectiveCooldownUntil(right, at)
+        if (untilDiff !== 0) return untilDiff
+        const a = stateOf(left, at)
+        const b = stateOf(right, at)
+        if (a.inFlight !== b.inFlight) return a.inFlight - b.inFlight
+        const leftRank = ranks.get(modelRouteKey(left)) ?? fallbackRank
+        const rightRank = ranks.get(modelRouteKey(right)) ?? fallbackRank
+        const prioDiff = compareSameProviderPriority(leftRank, rightRank)
+        if (prioDiff !== 0) return prioDiff
+        return (a.lastAssignedSeq - b.lastAssignedSeq) || (leftRank.order - rightRank.order)
+      })[0]!)
+    }
+    const rankedFallback = [...fallbackChampions].sort((left, right) => {
       const untilDiff = effectiveCooldownUntil(left, at) - effectiveCooldownUntil(right, at)
       if (untilDiff !== 0) return untilDiff
       const prefA = preferred && left.provider === preferred ? 0 : 1
@@ -510,7 +636,10 @@ export function createModelPool({
       if (prefA !== prefB) return prefA - prefB
       const a = stateOf(left, at)
       const b = stateOf(right, at)
-      return (a.inFlight - b.inFlight) || (a.lastAssignedSeq - b.lastAssignedSeq)
+      if (a.inFlight !== b.inFlight) return a.inFlight - b.inFlight
+      const leftRank = ranks.get(modelRouteKey(left)) ?? fallbackRank
+      const rightRank = ranks.get(modelRouteKey(right)) ?? fallbackRank
+      return (a.lastAssignedSeq - b.lastAssignedSeq) || (leftRank.order - rightRank.order)
     })
     const chosen = rankedFallback[0]!
     const route = { provider: chosen.provider, model: chosen.model }

@@ -90,13 +90,21 @@ export function shownNote(note: string): string {
 }
 
 /** What the record of a delivered note says on its line: the tasks it tells of, and whether it came into a turn. */
-export interface ReportRecord { tasks: Array<{ title: string, taskId: string }>, inTurn: boolean }
+export interface ReportRecord { tasks: Array<{ title: string, taskId: string, model?: string }>, inTurn: boolean }
 
 /** A note read back, or null for text that is no task's result. */
 export function reportRecordOf(text: string): ReportRecord | null {
   const body = stripLeadingProvenanceHeader(text)
   if (!body.startsWith(REPORT_HEAD)) return null
   const own = ownLines(body)
-  const tasks = [...own.matchAll(TASK_LINE)].map(([, title, taskId]) => ({ title, taskId }))
+  const matches = [...own.matchAll(TASK_LINE)]
+  const tasks = matches.map((match, index) => {
+    const [, title, taskId] = match
+    const start = (match.index ?? 0) + match[0].length
+    const end = matches[index + 1]?.index ?? own.length
+    const modelMatch = /^模型：([^\n]+)$/m.exec(own.slice(start, end))
+    const model = modelMatch?.[1]?.trim()
+    return { title: title!, taskId: taskId!, ...(model ? { model } : {}) }
+  })
   return tasks.length ? { tasks, inTurn: own.includes(IN_TURN_MARK) } : null
 }

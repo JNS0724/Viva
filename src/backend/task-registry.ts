@@ -7,7 +7,7 @@ import type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskSessionState } from './task-session-state.ts'
 interface Task extends TaskSnapshot { cwd: string, request: string, resultKey?: string, previewTruncated: boolean, resultFromTerminal: boolean }
-export interface TaskMetadata { id: string, runId?: string, title: string, cwd?: string, words?: string, startedAt?: number, endedAt?: number, status?: string, resultPreview?: string, resultKey?: string, resultTruncated?: boolean, resultFromTerminal?: boolean, terminalMessage?: string }
+export interface TaskMetadata { id: string, runId?: string, title: string, model?: string, cwd?: string, words?: string, startedAt?: number, endedAt?: number, status?: string, resultPreview?: string, resultKey?: string, resultTruncated?: boolean, resultFromTerminal?: boolean, terminalMessage?: string }
 export type TaskScope = { kind: 'main', cwd?: string } | { taskId: string }
 export type TaskQuery = {
   op: 'list' | 'get' | 'state'
@@ -70,7 +70,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   function publish(task: Task) {
     task.updatedAt = now(); task.revision++
     // Text chunks already have their own UI event. Do not double renderer work on every token.
-    const signature = JSON.stringify([task.status, task.currentAction, task.waitingFor, task.startedAt, task.endedAt])
+    const signature = JSON.stringify([task.status, task.currentAction, task.waitingFor, task.startedAt, task.endedAt, task.model ?? null])
     if (published.get(task.taskId) === signature) return
     published.set(task.taskId, signature)
     changed(snapshot(task))
@@ -80,10 +80,11 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     if (previous && !restored) return
     const status: TaskStatus = restored ? (Number.isFinite(meta.endedAt) && ['done', 'stopped', 'error'].includes(meta.status ?? '') ? meta.status as TaskStatus : 'interrupted') : 'running'
     const rawPreview = meta.resultPreview ?? ''
+    const initialModel = typeof meta.model === 'string' ? meta.model.trim().slice(0, 200) : ''
     const task: Task = { taskId: meta.id, runId: meta.runId ?? '', title: meta.title.slice(0, 200), cwd: meta.cwd ?? '', request: (meta.words ?? '').slice(0, 20_000),
       status, currentAction: null, waitingFor: null, startedAt: meta.startedAt ?? now(), updatedAt: now(), endedAt: status === 'interrupted' ? null : meta.endedAt ?? null,
       resultPreview: rawPreview.slice(-4000), resultKey: meta.resultKey, previewTruncated: Boolean(meta.resultTruncated) || rawPreview.length > 4000,
-      resultFromTerminal: Boolean(meta.resultFromTerminal), revision: 0 }
+      resultFromTerminal: Boolean(meta.resultFromTerminal), revision: 0, ...(initialModel ? { model: initialModel } : {}) }
     if (typeof meta.terminalMessage === 'string' && meta.terminalMessage.length > 0 && meta.terminalMessage.length <= MAX_TERMINAL_MESSAGE_CHARS) {
       terminalMessages.set(meta.id, meta.terminalMessage)
     } else {
@@ -117,10 +118,14 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     const event = record(raw), id = text(event.taskId)
     if (!id) return
     const type = text(event.type)
-    if (!['task_update', 'task_end', 'permission', 'task_permission_closed', 'task_question', 'task_question_closed'].includes(type)) return
+    if (!['task_update', 'task_model', 'task_end', 'permission', 'task_permission_closed', 'task_question', 'task_question_closed'].includes(type)) return
     // A task is known before its run says anything (task-runtime.ts): what comes of one unknown, or no longer at work, is no task's.
     const task = tasks.get(id)
     if (!task || terminal.has(task.status)) return
+    if (type === 'task_model') {
+      const assigned = text(event.model).trim().slice(0, 200)
+      if (assigned) task.model = assigned
+    }
     const pending = waits.get(id) ?? new Map<string, 'permission' | 'answer'>()
     waits.set(id, pending)
     if (type === 'permission') pending.set(`p:${text(event.requestId)}`, 'permission')
@@ -130,6 +135,10 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     if (type === 'task_update') {
       const update = record(event.update)
       const kind = text(update.sessionUpdate)
+      if (kind === 'viva_model_call') {
+        const callModel = text(record(update.call).model).trim().slice(0, 200)
+        if (callModel) task.model = callModel
+      }
       if (kind === 'tool_call' || kind === 'tool_call_update') {
         const active = tools.get(id) ?? new Map<string, string>(); tools.set(id, active)
         const toolId = text(update.toolCallId)

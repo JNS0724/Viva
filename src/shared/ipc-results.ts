@@ -19,6 +19,7 @@ export interface TaskSummary {
   segmentId: string
   title: string
   words: string
+  model?: string
   /** Where its line sits in the conversation it was started from, for a task kept from an earlier launch. */
   host?: { conversationId: string, at: number, order: number }
 }
@@ -120,12 +121,14 @@ export interface ScheduleView {
   kind: string
   nextAt: string
   status: 'active' | 'paused'
+  lastModel?: string
+  runningModel?: string
 }
 
 export type TaskStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'error' | 'interrupted'
 export interface TaskSnapshot {
   taskId: string, runId: string, title: string, status: TaskStatus, currentAction: string | null,
   waitingFor: 'permission' | 'answer' | null, startedAt: number, updatedAt: number,
-  endedAt: number | null, resultPreview: string, revision: number,
+  endedAt: number | null, resultPreview: string, revision: number, model?: string,
 }
 export type WindowSnapshot = TaskSnapshot & { taskSeq: number, opening?: TaskOpening }

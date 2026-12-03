@@ -110,6 +110,7 @@ export interface ActionPayloads extends ConversationPayloads {
   models_draft_close: {}
   models_row_add: {}
   models_row_remove: { key: number }
+  models_row_move: { key: number, delta: -1 | 1, rows?: readonly ModelRow[] }
   models_discovering: {}
   models_discovered: { models: readonly DiscoveredModel[] }
   models_discovery_failed: { message: string }

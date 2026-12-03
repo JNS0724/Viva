@@ -2,7 +2,7 @@ import { t } from '../../shared/i18n/translate.ts'
 import { DEFAULT_PROVIDER_MAX_REQUEST_MB } from '../../shared/provider-request-limits.ts'
 import type { ProviderForm } from '../model-actions.ts'
 import { shownDiscovered, type Discovery, type ModelDraft, type ModelRow } from '../model-state.ts'
-import { composedInput, h, label } from './dom.ts'
+import { composedInput, h, label, onFieldRestored } from './dom.ts'
 import { icon } from './icons.ts'
 
 /**
@@ -63,25 +63,62 @@ function textField(name: string, title: string, hint: string, version: string, {
   }))
 }
 
-function modelRow(row: ModelRow, models: Models, version: string, handlers: Handlers) {
-  const count = (part: 'ctx' | 'out', value: number | undefined, title: string, hint: number) => h('input', {
-    class: 'field mono', name: fieldName(row, part), value: value ? String(value) : '', placeholder: hint ? String(hint) : '',
-    inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false', 'aria-label': title, 'data-version': version,
-  })
-  return h('div', { class: 'model-row' },
+function modelRow(
+  form: HTMLFormElement,
+  draft: ModelDraft,
+  row: ModelRow,
+  index: number,
+  total: number,
+  models: Models,
+  version: string,
+  handlers: Handlers,
+) {
+  const count = (part: 'ctx' | 'out', value: number | undefined, title: string, hint: number) => h('label', { class: 'model-num' },
+    h('span', { class: 'model-field-label', 'aria-hidden': 'true', text: title }),
     h('input', {
-      class: 'field mono', name: fieldName(row, 'id'), value: row.id, placeholder: 'kimi-k2.6', autocomplete: 'off', spellcheck: 'false',
-      'aria-label': t('models.model.id'), 'data-version': version,
-    }),
+      class: 'field mono', name: fieldName(row, part), value: value ? String(value) : '', placeholder: hint ? String(hint) : '',
+      inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false', 'aria-label': title, 'data-version': version,
+    }))
+  const rank = index + 1
+  const rowName = row.id || `#${rank}`
+  const upBtn = h('button', {
+    class: 'secret-del', type: 'button', disabled: index === 0,
+    title: t('models.move.model.up'), 'aria-label': t('models.move.model.up.named', { model: rowName, rank }),
+    'data-focus-key': `model-up-${row.key}`, 'data-focus-fallback': `model-down-${row.key}`,
+    onClick: () => handlers.moveModelRow(row.key, -1, typedRows(form, draft)),
+  }, icon('chevronUp', 14))
+  const downBtn = h('button', {
+    class: 'secret-del', type: 'button', disabled: index === total - 1,
+    title: t('models.move.model.down'), 'aria-label': t('models.move.model.down.named', { model: rowName, rank }),
+    'data-focus-key': `model-down-${row.key}`, 'data-focus-fallback': `model-up-${row.key}`,
+    onClick: () => handlers.moveModelRow(row.key, 1, typedRows(form, draft)),
+  }, icon('chevron', 14))
+  const delBtn = h('button', {
+    class: 'secret-del', type: 'button', title: t('models.remove.model'), 'aria-label': t('models.remove.model.named', { model: row.id || '—' }),
+    onClick: () => handlers.removeModelRow(row.key),
+  }, icon('close', 14))
+  const idInput = h('input', {
+    class: 'field mono', name: fieldName(row, 'id'), value: row.id, placeholder: 'kimi-k2.6', autocomplete: 'off', spellcheck: 'false',
+    'aria-label': t('models.model.id'), 'data-version': version,
+    onInput: () => syncRowLabels(),
+  })
+  const syncRowLabels = () => {
+    const current = idInput.value.trim()
+    const currentName = current || `#${rank}`
+    upBtn.setAttribute('aria-label', t('models.move.model.up.named', { model: currentName, rank }))
+    downBtn.setAttribute('aria-label', t('models.move.model.down.named', { model: currentName, rank }))
+    delBtn.setAttribute('aria-label', t('models.remove.model.named', { model: current || '—' }))
+  }
+  onFieldRestored(idInput, syncRowLabels)
+  return h('div', { class: 'model-row' },
+    h('span', { class: 'model-rank', 'data-primary': String(index === 0 && total > 1), 'aria-hidden': 'true', text: String(rank) }),
+    idInput,
     count('ctx', row.contextWindow, t('models.context.window'), models.defaults.contextWindow),
     count('out', row.maxTokens, t('models.max.output'), models.defaults.maxTokens),
     h('label', { class: 'intro-check model-image' },
       h('input', { type: 'checkbox', name: fieldName(row, 'image'), checked: row.image === true, 'data-version': version }),
       h('span', { text: t('models.reads.images') })),
-    h('button', {
-      class: 'secret-del', type: 'button', title: t('models.remove.model'), 'aria-label': t('models.remove.model.named', { model: row.id || '—' }),
-      onClick: () => handlers.removeModelRow(row.key),
-    }, icon('close', 14)))
+    h('div', { class: 'model-row-actions' }, upBtn, downBtn, delBtn))
 }
 
 /** What the endpoint listed, to search and pick from. */
@@ -133,8 +170,8 @@ function modelsPart(form: HTMLFormElement, models: Models, draft: ModelDraft, ve
     discovery.found ? discoveredPanel(discovery, version, handlers, () => handlers.adoptDiscovered(typedRows(form, draft))) : null,
     draft.rows.length ? h('div', { class: 'model-rows' },
       h('div', { class: 'model-row model-row-head', 'aria-hidden': 'true' },
-        label(t('models.model.id')), label(t('models.context.window')), label(t('models.max.output')), h('span'), h('span')),
-      draft.rows.map((row) => modelRow(row, models, version, handlers))) : null,
+        label('#'), label(t('models.model.id')), label(t('models.context.window')), label(t('models.max.output')), h('span'), h('span')),
+      draft.rows.map((row, index) => modelRow(form, draft, row, index, draft.rows.length, models, version, handlers))) : null,
     h('button', { class: 'link-btn ext-add-key', type: 'button', text: t('models.add.model.row'), onClick: () => handlers.addModelRow() }),
     h('p', { class: 'help', text: t('models.rows.help', { context: models.defaults.contextWindow, output: models.defaults.maxTokens }) }))
 }

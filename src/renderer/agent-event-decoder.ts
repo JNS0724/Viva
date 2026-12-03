@@ -147,14 +147,16 @@ export function decodeUpdate(value: unknown): ConversationUpdate | null {
 }
 function summary(value: unknown): TaskSummary | null {
   const item = objectOf(value)
-  if (!item || !string(item.id) || !string(item.segmentId) || !string(item.title) || !string(item.words)) return null
+  if (!item || !string(item.id) || !string(item.segmentId) || !string(item.title) || !string(item.words) || !optional(item.model, string)) return null
   const host = objectOf(item.host)
   if (item.host !== undefined && (!host || !string(host.conversationId) || !number(host.at) || !natural(host.order))) return null
-  return { id: item.id, segmentId: item.segmentId, title: item.title, words: item.words, ...(host ? { host: { conversationId: host.conversationId as string, at: host.at as number, order: host.order as number } } : {}) }
+  return { id: item.id, segmentId: item.segmentId, title: item.title, words: item.words,
+    ...(string(item.model) && item.model ? { model: item.model } : {}),
+    ...(host ? { host: { conversationId: host.conversationId as string, at: host.at as number, order: host.order as number } } : {}) }
 }
 function snapshot(value: unknown): WindowSnapshot | null {
   const item = objectOf(value)
-  if (!item || !string(item.taskId) || !string(item.runId) || !string(item.title) || !number(item.startedAt) || !number(item.updatedAt) || !(item.endedAt === null || number(item.endedAt)) || !natural(item.revision) || !natural(item.taskSeq) || !nullableText(item.currentAction) || !string(item.resultPreview)) return null
+  if (!item || !string(item.taskId) || !string(item.runId) || !string(item.title) || !number(item.startedAt) || !number(item.updatedAt) || !(item.endedAt === null || number(item.endedAt)) || !natural(item.revision) || !natural(item.taskSeq) || !nullableText(item.currentAction) || !string(item.resultPreview) || !optional(item.model, string)) return null
   if (item.status !== 'running' && item.status !== 'waiting' && item.status !== 'done' && item.status !== 'stopped' && item.status !== 'error' && item.status !== 'interrupted') return null
   if (item.waitingFor !== null && item.waitingFor !== 'permission' && item.waitingFor !== 'answer') return null
   let opening: TaskOpening | undefined
@@ -165,7 +167,8 @@ function snapshot(value: unknown): WindowSnapshot | null {
     opening = { words: row.words, ...(images?.length ? { images } : {}), hostSession: row.hostSession, task }
   }
   return { taskId: item.taskId, runId: item.runId, title: item.title, startedAt: item.startedAt, updatedAt: item.updatedAt, endedAt: item.endedAt,
-    revision: item.revision, taskSeq: item.taskSeq, currentAction: item.currentAction, resultPreview: item.resultPreview, status: item.status, waitingFor: item.waitingFor, opening }
+    revision: item.revision, taskSeq: item.taskSeq, currentAction: item.currentAction, resultPreview: item.resultPreview, status: item.status, waitingFor: item.waitingFor,
+    ...(string(item.model) && item.model ? { model: item.model } : {}), opening }
 }
 const memoryInjection = (value: unknown): MemoryInjection | null => {
   const item = objectOf(value)

@@ -69,6 +69,18 @@ export function adoptPicked(draft: ModelDraft, current: readonly ModelRow[]): Pi
   return { rows, nextKey: draft.nextKey + adding.length, discovery: NO_DISCOVERY }
 }
 
+/** Swaps row `key` with its neighbor at `index + delta`; out-of-range moves leave `rows` unchanged. */
+export function moveRow(rows: readonly ModelRow[], key: number, delta: -1 | 1): readonly ModelRow[] {
+  const index = rows.findIndex((row) => row.key === key)
+  const target = index + delta
+  if (index < 0 || target < 0 || target >= rows.length) return rows
+  const next = [...rows]
+  const current = next[index]!
+  next[index] = next[target]!
+  next[target] = current
+  return next
+}
+
 export const MODEL_ACTIONS= {
   models_loaded: (state, { view }) => withModels(state, { ...view, loaded: true, busy: false }),
   models_busy: (state) => withModels(state, { busy: true, error: null, notice: null }),
@@ -81,6 +93,7 @@ export const MODEL_ACTIONS= {
   models_draft_close: (state) => withModels(state, { draft: null, error: null, notice: null }),
   models_row_add: (state) => withDraft(state, (draft) => ({ rows: [...draft.rows, { key: draft.nextKey, id: '' }], nextKey: draft.nextKey + 1 })),
   models_row_remove: (state, { key }) => withDraft(state, (draft) => ({ rows: draft.rows.filter((row) => row.key !== key) })),
+  models_row_move: (state, { key, delta, rows }) => withDraft(state, (draft) => ({ rows: moveRow(rows ?? draft.rows, key, delta) })),
   models_discovering: (state) => withDiscovery(state, { busy: true, error: null }),
   models_discovered: (state, { models }) => withDiscovery(state, { busy: false, error: null, found: models, query: '', picked: [] }),
   models_discovery_failed: (state, { message }) => withDiscovery(state, { busy: false, error: message }),

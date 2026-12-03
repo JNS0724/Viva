@@ -39,7 +39,7 @@ function providerItem(provider: Provider, models: Models, handlers: Handlers) {
         h('span', { class: 'ext-name', text: provider.name }),
         h('span', { class: 'badge', text: models.protocols[provider.api] ?? provider.api })),
       h('span', { class: 'ext-detail mono ellipsis', title: provider.baseURL, text: provider.baseURL }),
-      h('span', { class: 'ext-detail', text: t('models.models', { value1: provider.models.map(formatProviderModel).join('、') }) }),
+      h('span', { class: 'ext-detail', text: t('models.models', { value1: provider.models.map(formatProviderModel).join(' → ') }) }),
       h('span', { class: 'ext-detail', text: t('models.request.limit.summary', { mb: formatMaxRequestMb(provider.maxRequestMb) }) }),
       h('span', { class: 'ext-detail', text: provider.keyHint ? t('models.key.encrypted.and.saved', { keyHint: provider.keyHint }) : t('models.no.key') })),
     h('div', { class: 'ext-actions' },

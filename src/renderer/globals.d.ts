@@ -85,6 +85,7 @@ interface QuestionItem {
 interface BackgroundTask {
   id: string
   title: string
+  model?: string
   /** Persisted original position of a standalone background task's history row. */
   host?: { conversationId: string, at: number, order: number }
   /** running, waiting (on the user), done, stopped, error. */

@@ -1,5 +1,7 @@
 import { onLocaleChange } from '../shared/i18n/locale.ts'
 import { t } from '../shared/i18n/translate.ts'
+import { modelValue, parseModelValue, type ModelChoice } from '../shared/model-value.ts'
+export { modelValue, parseModelValue, type ModelChoice } from '../shared/model-value.ts'
 import {
   compactionModelPoliciesForProvider,
   effectiveMaxRequestBytes,
@@ -55,8 +57,6 @@ export interface ModelEntry { id: string, contextWindow?: number, maxTokens?: nu
 export interface ProviderInput { name: string, api: string, baseURL: string, models: ModelEntry[], key: string, maxRequestMb?: number }
 /** A provider as the main process holds it: with its route id, and its key decrypted ('' for none). */
 export interface Provider extends ProviderInput { id: string }
-/** A model to start on: which route, which model of it. */
-export interface ModelChoice { provider: string, model: string }
 
 /** The environment variable that carries one provider's key into dsh. */
 export const keyEnvName = (id: string): string => `${KEY_ENV_PREFIX}${id.slice(ID_PREFIX.length).toUpperCase()}`
@@ -234,21 +234,6 @@ export function defaultModel({ lastModel, providers, hasDeepSeek }: {
   if (providers.length === 0) return null
   return { provider: providers[0].id, model: providers[0].models[0].id }
 }
-
-/** dsh names a model in its picker as the JSON of `[provider, model]`; anything else is not a model choice. */
-export function parseModelValue(value: string): ModelChoice | null {
-  try {
-    const parsed = JSON.parse(value)
-    if (Array.isArray(parsed) && parsed.length === 2 && parsed.every((part) => typeof part === 'string' && part)) {
-      return { provider: parsed[0], model: parsed[1] }
-    }
-  } catch {
-    // not a model choice
-  }
-  return null
-}
-
-export const modelValue = (choice: ModelChoice): string => JSON.stringify([choice.provider, choice.model])
 
 /** Whether `choice` is configured with inline image input support (DeepSeek's vision model or a custom row with `image`). */
 export function modelSupportsImage(

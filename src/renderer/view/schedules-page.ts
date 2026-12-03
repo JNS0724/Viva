@@ -6,6 +6,7 @@ import { h } from './dom.ts'
 import { maidFor, type MaidSlots } from './maid.ts'
 import { whenText } from './proposal-card.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
+import { displayModelName, expectedBackgroundModel, sessionModelBadge, sessionModelTag } from './session-model.ts'
 
 /**
  * 定时任务 (schedules-state.ts): a sub-page of the hub beside 后台, 关于你, 能力 and 设置.
@@ -29,7 +30,27 @@ const scheduleStanding = (schedule: ScheduleView, now: number) => (schedule.stat
   ? t('schedules-page.paused')
   : t('schedules-page.next.at', { when: whenText(Date.parse(schedule.nextAt), now) }))
 
-interface RowEntry { el: HTMLButtonElement, name: HTMLSpanElement, meta: HTMLSpanElement }
+function scheduleModelOf(schedule: ScheduleView, info: AgentInfo): { prefix: string, model: string, live: boolean } | null {
+  if (schedule.runningModel) {
+    const model = displayModelName(schedule.runningModel, info)
+    if (model) return { prefix: t('schedules-page.model.running'), model, live: true }
+  }
+  if (schedule.lastModel) {
+    const model = displayModelName(schedule.lastModel, info)
+    if (model) return { prefix: t('schedules-page.model.last'), model, live: false }
+  }
+  const expected = expectedBackgroundModel(info)
+  return expected ? { prefix: t('schedules-page.model.scheduled'), model: expected, live: false } : null
+}
+
+interface RowEntry {
+  el: HTMLButtonElement
+  name: HTMLSpanElement
+  meta: HTMLSpanElement
+  standing: Text
+  modelKey: string
+  modelTag: HTMLSpanElement | null
+}
 interface GroupEntry { el: HTMLDivElement, label: Text, count: HTMLSpanElement }
 
 function createSchedulesView(handlers: Handlers) {
@@ -103,21 +124,29 @@ function createSchedulesView(handlers: Handlers) {
           if (!row) {
             const id = schedule.id
             const name = h('span', { class: 'tp-name' })
-            const meta = h('span', { class: 'tp-meta' })
+            const standing = document.createTextNode('')
+            const meta = h('span', { class: 'tp-meta' }, standing)
             const el = h('button', {
               class: 'tp-row fu-row',
               type: 'button',
               onClick: () => handlers.selectSchedule(id),
             }, name, meta) as HTMLButtonElement
-            row = { el, name, meta }
+            row = { el, name, meta, standing, modelKey: '', modelTag: null }
             rows.set(id, row)
           }
           row.el.dataset.status = schedule.status
           if (schedule.id === shownId) row.el.setAttribute('aria-current', 'page')
           else row.el.removeAttribute('aria-current')
           if (row.name.textContent !== schedule.title) row.name.textContent = schedule.title
+          const modelInfo = scheduleModelOf(schedule, state.info)
+          const nextModelKey = modelInfo ? `${modelInfo.prefix}:${modelInfo.model}` : ''
+          if (row.modelKey !== nextModelKey) {
+            row.modelKey = nextModelKey
+            row.modelTag = modelInfo ? sessionModelTag(modelInfo.model, modelInfo.prefix) : null
+            reconcileChildren(row.meta, row.modelTag ? [row.modelTag, row.standing] : [row.standing])
+          }
           const standing = scheduleStanding(schedule, now)
-          if (row.meta.textContent !== standing) row.meta.textContent = standing
+          if (row.standing.data !== standing) row.standing.data = standing
           sideChildren.push(row.el)
         }
       }
@@ -142,8 +171,15 @@ function createSchedulesView(handlers: Handlers) {
       pauseBtn.disabled = busy
       deleteBtn.textContent = t('schedules-page.delete')
       deleteBtn.disabled = busy
+      const pickedModel = scheduleModelOf(picked, state.info)
       const head = detailMain.querySelector<HTMLElement>('header.tp-head')
-        ?? h('header', { class: 'tp-head' }, maidFor(scheduleMaids, 'schedule', 'idle', { size: MAID_PX }), detailTitle, detailStatus)
+        ?? h('header', { class: 'tp-head' })
+      reconcileChildren(head, [
+        maidFor(scheduleMaids, 'schedule', 'idle', { size: MAID_PX }),
+        detailTitle,
+        ...(pickedModel ? [sessionModelBadge(pickedModel.prefix, pickedModel.model, { live: pickedModel.live })] : []),
+        detailStatus,
+      ])
       const actions = detailScroll.querySelector<HTMLElement>('.fu-actions')
         ?? h('div', { class: 'confirm-actions fu-actions' }, pauseBtn, deleteBtn)
       const scrollChildren: HTMLElement[] = [detailPrompt, detailHow, actions]

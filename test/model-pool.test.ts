@@ -203,3 +203,124 @@ test('peek selects the idle non-foreground candidate without advancing round-rob
     model: 'm-text',
   })
 })
+
+test('candidate list order defines selection priority: idle top-priority models are reused sequentially and spill over to lower-priority models when busy or rate-limited', () => {
+  let now = 20_000
+  const pool = createModelPool({ now: () => now })
+  const foregroundRoute = { provider: 'custom-a', model: 'm-main' }
+  const ordered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'm-main' },
+    { provider: 'custom-a', model: 'm-p1' },
+    { provider: 'custom-a', model: 'm-p2' },
+    { provider: 'custom-a', model: 'm-p3' },
+  ]
+
+  // 1. Sequential tasks keep reusing m-p1 once idle, rather than round-robining down to m-p2 / m-p3.
+  const run1 = pool.pick({ candidates: ordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'seq-1' })
+  assert.deepEqual(run1, { provider: 'custom-a', model: 'm-p1' })
+  const lease1 = pool.acquire(run1!, 'seq-1')
+  now += 500
+  pool.markHealthy(run1!, lease1)
+  lease1()
+  pool.releaseReservation('seq-1')
+
+  const run2 = pool.pick({ candidates: ordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'seq-2' })
+  assert.deepEqual(run2, { provider: 'custom-a', model: 'm-p1' }, 'idle top-priority worker is reused on the next task')
+
+  // 2. While seq-2 is running on m-p1 (active stream), concurrent tasks spill over in priority order: m-p2 -> m-p3.
+  const lease2 = pool.acquire(run2!, 'seq-2')
+  const concurrentA = pool.pick({
+    candidates: ordered,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'conc-a',
+    activeSessions: [{ id: 'seq-2', route: run2! }],
+  })
+  const concurrentB = pool.pick({
+    candidates: ordered,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'conc-b',
+    activeSessions: [
+      { id: 'seq-2', route: run2! },
+      { id: 'conc-a', route: concurrentA! },
+    ],
+  })
+  assert.deepEqual(concurrentA, { provider: 'custom-a', model: 'm-p2' })
+  assert.deepEqual(concurrentB, { provider: 'custom-a', model: 'm-p3' })
+
+  // 3. Once seq-2, conc-a, and conc-b finish, priority snaps back to m-p1; reordering the list flips priority immediately.
+  lease2()
+  pool.releaseReservation('seq-2')
+  pool.releaseReservation('conc-a')
+  pool.releaseReservation('conc-b')
+
+  const reordered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'm-main' },
+    { provider: 'custom-a', model: 'm-p3' },
+    { provider: 'custom-a', model: 'm-p1' },
+    { provider: 'custom-a', model: 'm-p2' },
+  ]
+  assert.deepEqual(
+    pool.pick({ candidates: reordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'after-reorder' }),
+    { provider: 'custom-a', model: 'm-p3' },
+    'moving m-p3 above m-p1 makes m-p3 the preferred idle worker',
+  )
+  pool.releaseReservation('after-reorder')
+
+  // 4. Explicit equal priority tiers still balance load across same-tier peers before touching lower tiers.
+  const tiered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'tier1-a', priority: 0 },
+    { provider: 'custom-a', model: 'tier1-b', priority: 0 },
+    { provider: 'custom-a', model: 'tier2-backup', priority: 1 },
+  ]
+  const t1 = pool.pick({ candidates: tiered, preferredProvider: 'custom-a' })
+  const l1 = pool.acquire(t1!)
+  l1()
+  const t2 = pool.pick({ candidates: tiered, preferredProvider: 'custom-a' })
+  assert.deepEqual(t1, { provider: 'custom-a', model: 'tier1-a' })
+  assert.deepEqual(t2, { provider: 'custom-a', model: 'tier1-b' }, 'equal explicit priority peers balance via rolling starts')
+
+  // 5. Cross-provider fallback applies row priority within each provider while balancing across backup providers' #1 models.
+  const multiProvider: readonly PoolCandidate[] = [
+    { provider: 'custom-primary', model: 'p-1' },
+    { provider: 'custom-backup-1', model: 'b1-top' },
+    { provider: 'custom-backup-1', model: 'b1-low' },
+    { provider: 'custom-backup-2', model: 'b2-top' },
+    { provider: 'custom-backup-2', model: 'b2-low' },
+  ]
+  pool.markRateLimited({ provider: 'custom-primary', model: 'p-1' }, { kind: 'account_quota' })
+  const fb1 = pool.pick({ candidates: multiProvider, preferredProvider: 'custom-primary', requireHealthy: true })
+  const fbLease1 = pool.acquire(fb1!)
+  fbLease1()
+  const fb2 = pool.pick({ candidates: multiProvider, preferredProvider: 'custom-primary', requireHealthy: true })
+  assert.deepEqual(fb1, { provider: 'custom-backup-1', model: 'b1-top' })
+  assert.deepEqual(fb2, { provider: 'custom-backup-2', model: 'b2-top' }, 'balances across healthy backup providers using each provider\'s #1 model')
+
+  // 6. A text-only row ahead of a vision row in one backup provider does not starve it against another backup provider,
+  //    and built-in deepseek-official models continue balancing evenly.
+  const mixedVisionBackups: readonly PoolCandidate[] = [
+    { provider: 'custom-primary', model: 'p-text', supportsImage: false },
+    { provider: 'custom-backup-a', model: 'ba-text', supportsImage: false },
+    { provider: 'custom-backup-a', model: 'ba-vision', supportsImage: true },
+    { provider: 'custom-backup-b', model: 'bb-vision', supportsImage: true },
+  ]
+  const v1 = pool.pick({ candidates: mixedVisionBackups, preferredProvider: 'custom-primary', modality: 'require-image' })
+  const vl1 = pool.acquire(v1!)
+  vl1()
+  const v2 = pool.pick({ candidates: mixedVisionBackups, preferredProvider: 'custom-primary', modality: 'require-image' })
+  assert.deepEqual(v1, { provider: 'custom-backup-a', model: 'ba-vision' })
+  assert.deepEqual(v2, { provider: 'custom-backup-b', model: 'bb-vision' })
+
+  const stockPool = createModelPool({ now: () => now })
+  const stockCandidates: readonly PoolCandidate[] = [
+    { provider: 'deepseek-official', model: 'deepseek-flash' },
+    { provider: 'deepseek-official', model: 'deepseek-reasoner' },
+  ]
+  const s1 = stockPool.pick({ candidates: stockCandidates, preferredProvider: 'deepseek-official' })
+  const sl1 = stockPool.acquire(s1!)
+  sl1()
+  const s2 = stockPool.pick({ candidates: stockCandidates, preferredProvider: 'deepseek-official' })
+  assert.deepEqual(s1, { provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.deepEqual(s2, { provider: 'deepseek-official', model: 'deepseek-reasoner' }, 'built-in DeepSeek models keep equal load balancing')
+})

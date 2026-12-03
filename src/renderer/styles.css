@@ -975,7 +975,7 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .task-mark { border-top-color: var(--ink-3); opacity: .8; }
   .pulse-dot { opacity: .85; }
-  .working-dot { opacity: .8; }
+  .working-dot, .session-model[data-live="true"] .session-model-dot { opacity: .8; }
 }
 
 /* ---------- 搜索 · 关于你 · 设置 (view/hub.js) ---------- */
@@ -1069,8 +1069,26 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
 .tp-row[data-unread="true"] .tp-meta { color: var(--accent); }
 .tp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tp-empty { align-items: center; justify-content: center; padding: 40px; }
-.tp-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 28px; border-bottom: 1px solid var(--line); }
-.tp-title { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tp-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 28px; border-bottom: 1px solid var(--line); }
+.tp-title { flex: 1 1 160px; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Prominent model badge on background task and scheduled session headers, and compact inline model tag (view/session-model.ts, view/tasks-page.ts, view/schedules-page.ts, view/task-card.ts, view/report-record.ts). */
+.session-model {
+  flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 280px; min-width: 0;
+  padding: 0 11px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--raised));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-2));
+}
+.session-model-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.session-model[data-live="true"] .session-model-dot { animation: working-pulse 1.4s ease-in-out infinite; }
+.session-model-label { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.session-model-name { min-width: 0; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-model-tag {
+  flex: 0 1 auto; display: inline-flex; align-items: center; height: 20px; max-width: 150px; min-width: 0; padding: 0 7px; border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--raised));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line-2));
+  color: var(--accent); font-family: var(--font-mono); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tp-meta .session-model-tag { height: 18px; max-width: 120px; padding: 0 6px; font-size: 10px; }
 .tp-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
 .tp-acts { flex: none; display: inline-flex; align-items: center; gap: 8px; }
 .tp-act { flex: none; height: 34px; padding: 0 14px; font-size: 13px; }

@@ -7,6 +7,7 @@ const ICONS = {
   down: [['path', { d: 'M12 5v14M6 13l6 6 6-6' }]],
   stop: [['rect', { x: 7, y: 7, width: 10, height: 10, rx: 2, fill: 'currentColor' }]],
   close: [['path', { d: 'M6 6l12 12M18 6L6 18' }]],
+  chevronUp: [['path', { d: 'M6 15l6-6 6 6' }]],
   chevron: [['path', { d: 'M6 9l6 6 6-6' }]],
   back: [['path', { d: 'M15 6l-6 6 6 6' }]],
   forward: [['path', { d: 'M9 6l6 6-6 6' }]],

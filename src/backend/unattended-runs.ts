@@ -11,9 +11,9 @@ import { ended, updated, type Transcript } from './task-transcript.ts'
 export const RUN_TIMEOUT_MS = 10 * 60 * 1000
 
 export type RunResult = (
-  | { ok: true, text: string }
+  | { ok: true, text: string, model?: string }
   /** `unavailable`: dsh is not there now (not started, restarting); run it again once it is. */
-  | { ok: false, problem: string, unavailable?: boolean }
+  | { ok: false, problem: string, unavailable?: boolean, model?: string }
 )
 
 export interface UnattendedAgent {
@@ -22,18 +22,41 @@ export interface UnattendedAgent {
   closeTask: (taskId: string) => unknown
 }
 
-export interface TaskEvent { type: string, taskId: string, update?: unknown, stopReason?: unknown, message?: unknown }
+export interface TaskEvent { type: string, taskId: string, update?: unknown, stopReason?: unknown, message?: unknown, model?: unknown }
 
-interface Running { cwd: string, transcript: Transcript, finish: (result: RunResult) => void }
+interface Running {
+  cwd: string
+  transcript: Transcript
+  model: string | null
+  onModel?: (model: string) => void
+  finish: (result: RunResult) => void
+}
 
 const UNAVAILABLE = Object.freeze({ ok: false, problem: 'unavailable', unavailable: true } as const)
 
+function extractModelFromEvent(event: TaskEvent): string | null {
+  if (event.type === 'task_model' && typeof event.model === 'string' && event.model.trim()) {
+    return event.model.trim().slice(0, 200)
+  }
+  if (event.type === 'task_update' && event.update && typeof event.update === 'object') {
+    const update = event.update as { sessionUpdate?: unknown, call?: unknown }
+    if (update.sessionUpdate === 'viva_model_call' && update.call && typeof update.call === 'object') {
+      const model = (update.call as { model?: unknown }).model
+      if (typeof model === 'string' && model.trim()) return model.trim().slice(0, 200)
+    }
+  }
+  return null
+}
+
 /** The turn's last answer, when it ended as a turn should. */
-function resultOf(transcript: Transcript, event: TaskEvent): RunResult {
+function resultOf(transcript: Transcript, event: TaskEvent, model: string | null): RunResult {
+  const withModel = model ? { model } : {}
   const last = ended(transcript, event.stopReason).at(-1)
-  if (event.stopReason === 'end_turn' && last?.role === 'assistant' && last.text.trim()) return { ok: true, text: last.text.trim() }
+  if (event.stopReason === 'end_turn' && last?.role === 'assistant' && last.text.trim()) {
+    return { ok: true, text: last.text.trim(), ...withModel }
+  }
   const problem = typeof event.message === 'string' && event.message ? event.message : last?.text ?? String(event.stopReason)
-  return { ok: false, problem }
+  return { ok: false, problem, ...withModel }
 }
 
 export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later = setTimeout, cancel = clearTimeout }: {
@@ -54,15 +77,26 @@ export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later 
   function receive(event: TaskEvent): void {
     const running = runs.get(event.taskId)
     if (!running) return
-    if (event.type === 'task_update') {
-      runs = new Map([...runs, [event.taskId, { ...running, transcript: updated(running.transcript, event.update) }]])
+    const nextModel = extractModelFromEvent(event)
+    const model = nextModel ?? running.model
+    const modelChanged = Boolean(nextModel && nextModel !== running.model)
+    if (event.type === 'task_model') {
+      if (modelChanged) {
+        runs = new Map([...runs, [event.taskId, { ...running, model }]])
+        running.onModel?.(nextModel!)
+      }
       return
     }
-    if (event.type === 'task_end') running.finish(resultOf(running.transcript, event))
+    if (event.type === 'task_update') {
+      runs = new Map([...runs, [event.taskId, { ...running, model, transcript: updated(running.transcript, event.update) }]])
+      if (modelChanged) running.onModel?.(nextModel!)
+      return
+    }
+    if (event.type === 'task_end') running.finish(resultOf(running.transcript, event, model))
   }
 
   /** `prompt` run in `cwd`, which the caller has checked is there. */
-  async function run(prompt: string, cwd: string): Promise<RunResult> {
+  async function run(prompt: string, cwd: string, options?: { onModel?: (model: string) => void }): Promise<RunResult> {
     const now = agent()
     if (!now) return UNAVAILABLE
     starting += 1
@@ -76,13 +110,15 @@ export function createUnattendedRuns({ agent, timeoutMs = RUN_TIMEOUT_MS, later 
     const taskId = started.taskId
     const result = await new Promise<RunResult>((resolve) => {
       const finish = (value: RunResult) => {
-        if (runs.get(taskId)?.finish !== finish) return
+        const current = runs.get(taskId)
+        if (current?.finish !== finish) return
         cancel(timer as never)
         runs = new Map([...runs].filter(([id]) => id !== taskId))
-        resolve(agent() === now ? value : UNAVAILABLE)
+        const enriched = current.model && !value.model ? { ...value, model: current.model } : value
+        resolve(agent() === now ? enriched : UNAVAILABLE)
       }
       const timer = later(() => finish({ ok: false, problem: t('main.unattended-runs.timed.out') }), timeoutMs)
-      runs = new Map([...runs, [taskId, { cwd, transcript: [], finish }]])
+      runs = new Map([...runs, [taskId, { cwd, transcript: [], model: null, onModel: options?.onModel, finish }]])
       Promise.resolve(now.promptTask(taskId, prompt, { origin: 'unattended' })).catch((err: unknown) => finish({ ok: false, problem: err instanceof Error ? err.message : String(err) }))
     })
     Promise.resolve(now.closeTask(taskId)).catch(() => {})

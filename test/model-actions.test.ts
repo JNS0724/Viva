@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createModelActions, type ProviderForm } from '../src/renderer/model-actions.ts'
-import { adoptPicked, openDraft, shownDiscovered, type ModelDraft } from '../src/renderer/model-state.ts'
+import { adoptPicked, moveRow, openDraft, shownDiscovered, type ModelDraft } from '../src/renderer/model-state.ts'
 import { readListing } from '../src/backend/model-discovery.ts'
 import { modelSupportsImage } from '../src/backend/model-providers.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
@@ -32,15 +32,32 @@ test('a new provider opens with one empty row; editing one opens its models, eac
   ])
 })
 
-test('rows are added and removed by key; the form closes on cancel, and nothing changes while none is open', () => {
+test('rows are added, moved in priority order, and removed by key; the form closes on cancel, and nothing changes while none is open', () => {
   const { actions, state, draft } = setup()
   actions.addModelRow()
-  assert.equal(state().models.draft, null, 'no form, nothing to add to')
-  actions.openProviderForm()
+  actions.moveModelRow(0, -1)
+  assert.equal(state().models.draft, null, 'no form, nothing to add or move')
+
+  const baseRows = [{ key: 0, id: 'a' }, { key: 1, id: 'b' }, { key: 2, id: 'c' }]
+  assert.equal(moveRow(baseRows, 0, -1), baseRows, 'moving first row up is a no-op')
+  assert.equal(moveRow(baseRows, 2, 1), baseRows, 'moving last row down is a no-op')
+  assert.equal(moveRow(baseRows, 99, 1), baseRows, 'unknown row key is a no-op')
+
+  actions.openProviderForm(PROVIDER)
   actions.addModelRow()
-  actions.addModelRow()
-  actions.removeModelRow(1)
-  assert.deepEqual(draft().rows.map((row) => row.key), [0, 2])
+  // Sync typed values while moving row key=2 ('qwen-max') up twice to top priority.
+  actions.moveModelRow(2, -1, [
+    { key: 0, id: 'glm-5.2', contextWindow: 131072, image: true },
+    { key: 1, id: 'kimi-k2.6' },
+    { key: 2, id: 'qwen-max', maxTokens: 16384 },
+  ])
+  assert.deepEqual(draft().rows.map((row) => [row.key, row.id]), [[0, 'glm-5.2'], [2, 'qwen-max'], [1, 'kimi-k2.6']])
+  actions.moveModelRow(2, -1)
+  assert.deepEqual(draft().rows.map((row) => [row.key, row.id]), [[2, 'qwen-max'], [0, 'glm-5.2'], [1, 'kimi-k2.6']])
+  actions.moveModelRow(2, 1)
+  assert.deepEqual(draft().rows.map((row) => [row.key, row.id]), [[0, 'glm-5.2'], [2, 'qwen-max'], [1, 'kimi-k2.6']])
+  actions.removeModelRow(2)
+  assert.deepEqual(draft().rows.map((row) => row.key), [0, 1])
   actions.closeProviderForm()
   assert.equal(state().models.draft, null)
 })

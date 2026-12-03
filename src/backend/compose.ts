@@ -1360,6 +1360,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       runId: item.key,
       title: item.title,
       status: item.status,
+      ...(item.model ? { model: item.model } : {}),
       host: null,
       cwd: item.cwd,
       output: bounded.text,
@@ -1378,9 +1379,9 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   /** A schedule's prompt run in its own folder; one whose folder is gone fails without leaking host paths to the model. */
-  async function runSchedule(prompt: string, cwd: string): Promise<RunResult> {
+  async function runSchedule(prompt: string, cwd: string, options?: { onModel?: (model: string) => void }): Promise<RunResult> {
     if (!isFolder(cwd)) return { ok: false, problem: t('main.schedule-runs.folder.gone') }
-    return unattended.run(prompt, cwd)
+    return unattended.run(prompt, cwd, options)
   }
 
   function registerPersonalIpc(config: Config) {
@@ -1446,6 +1447,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     registerPersonalIpc(config)
     const schedulesChanged = () => emitToRenderer({ type: 'schedules_changed' })
     schedules = createSchedules({ db: appDb.db, apply: applyChange, emit: event => emitToRenderer({ ...event, context: sessions.context() }),
+      runningModelOf: id => scheduleRuns?.runningModelOf(id) ?? null,
       changed: () => { scheduleRuns?.wake(); schedulesChanged() } })
     scheduleRuns = createScheduleRuns({
       db: appDb.db,

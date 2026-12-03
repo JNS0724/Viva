@@ -29,6 +29,8 @@ export interface Schedule {
   cwd: string
   createdAt: number
   revision: number
+  /** Model used by the schedule's most recent unattended session run, when recorded. */
+  lastModel: string | null
 }
 
 /** One occurrence taken: its key (one delivery per key) and the schedule as it was. */
@@ -58,6 +60,7 @@ const scheduleOf = (row: Row): Schedule => ({
   cwd: String(row.cwd),
   createdAt: Number(row.created_at),
   revision: Number(row.revision),
+  lastModel: row.last_model == null || row.last_model === '' ? null : String(row.last_model),
 })
 
 /** dsh's record for a rule: its first time strictly after `now`; dsh throws on what it does not accept. */
@@ -73,10 +76,12 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
   db.exec(SCHEMA)
   const fields = db.prepare('PRAGMA table_info(schedules)').all()
   if (!fields.some(row => row.name === 'revision')) db.exec('ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+  if (!fields.some(row => row.name === 'last_model')) db.exec('ALTER TABLE schedules ADD COLUMN last_model TEXT')
   const selectById = db.prepare('SELECT * FROM schedules WHERE id = ?')
   const selectState = db.prepare('SELECT status, revision FROM schedules WHERE id = ?')
   const insertRow = db.prepare('INSERT INTO schedules (id, record, status, conversation_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)')
   const updateRow = db.prepare('UPDATE schedules SET record = ?, status = ?, revision = ? WHERE id = ?')
+  const updateLastModel = db.prepare('UPDATE schedules SET last_model = ? WHERE id = ?')
   const deleteById = db.prepare('DELETE FROM schedules WHERE id = ?')
   const selectActive = db.prepare(`SELECT * FROM schedules WHERE status != 'ended'`)
 
@@ -91,13 +96,19 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
   const write = (schedule: Schedule) => updateRow
     .run(JSON.stringify(schedule.record), schedule.status, schedule.revision, schedule.id)
 
+  function noteRunModel(id: string, model: string): boolean {
+    const trimmed = model.trim().slice(0, 200)
+    if (!trimmed) return false
+    return Number(updateLastModel.run(trimmed, id).changes) > 0
+  }
+
   function create(input: { title: string, prompt: string, rule: ScheduleRule, cwd: string, conversationId?: string | null }): Schedule {
     const id = newId()
     const at = now()
     const record = recordOf(id, input.title, input.prompt, input.rule, at)
     const conversationId = input.conversationId ?? null
     insertRow.run(id, JSON.stringify(record), 'active', conversationId, input.cwd, at)
-    return { id, record, status: 'active', conversationId, cwd: input.cwd, createdAt: at, revision: 0 }
+    return { id, record, status: 'active', conversationId, cwd: input.cwd, createdAt: at, revision: 0, lastModel: null }
   }
 
   /** Its title, prompt or time changed; a new time is reckoned from now, as dsh does. */
@@ -159,7 +170,7 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
   /** What `create` would keep, kept nowhere: for the card that asks the user (dsh throws on what it refuses). */
   const preview = (input: { title: string, prompt: string, rule: ScheduleRule }): ScheduleRecord => recordOf('preview', input.title, input.prompt, input.rule, now())
 
-  return { create, update, setPaused, remove, get, isRunnable, list, nextDueAt, takeDue, preview }
+  return { create, update, setPaused, noteRunModel, remove, get, isRunnable, list, nextDueAt, takeDue, preview }
 }
 
 export type ScheduleStore = ReturnType<typeof openScheduleStore>

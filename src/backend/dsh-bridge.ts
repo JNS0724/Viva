@@ -665,9 +665,14 @@ export function createDshBridge({
     operations,
     permissions: broker,
     questions,
-    selectTaskModel: overlay ? async ({ sessionId: taskId, resumed, hasImages }) => {
+    selectTaskModel: async ({ sessionId: taskId, resumed, hasImages }) => {
       const currentModelValue = configNow?.find(option => option.id === 'model')?.currentValue
       const foregroundModel = typeof currentModelValue === 'string' ? parseModelValue(currentModelValue) ?? undefined : undefined
+      const fallbackModel = foregroundModel?.model || describeConfig(configNow).model || undefined
+      if (!overlay) {
+        if (resumed || !fallbackModel) return undefined
+        return { ...(foregroundModel?.provider ? { provider: foregroundModel.provider } : {}), model: fallbackModel }
+      }
       const routed = await routeTaskModel({
         sessionId: taskId,
         preferredProvider: foregroundModel?.provider,
@@ -676,7 +681,12 @@ export function createDshBridge({
         resumed,
       })
       if (hasImages && !routed.ok) throw new Error(noImagesMessage())
-    } : undefined,
+      if (routed.ok && routed.model) {
+        return { ...(routed.provider ? { provider: routed.provider } : {}), model: routed.model }
+      }
+      if (resumed || !fallbackModel) return undefined
+      return { ...(foregroundModel?.provider ? { provider: foregroundModel.provider } : {}), model: fallbackModel }
+    },
     preparePrompt: async (_id, text, meta) => {
       const origin = meta?.origin ?? 'router'
       const wrapped = withTaskRequestSource(text, randomUUID())
