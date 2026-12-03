@@ -433,9 +433,9 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       const initial = briefMessage(text, images?.refs)
       // A conversation whose only turns started background tasks may have no messages kept yet. Keep its identity too,
       // otherwise the task points at an absent parent and its history row cannot return after a restart.
-      if (!db.get(main.id)) db.save(main, [], { keepEmpty: true })
+      if (!db.hasConversation(main.id)) db.save(main, [], { keepEmpty: true })
       const segment = db.save(db.create({ sessionId: taskId, mode, model, cwd: main.cwd, parentId: main.id }), [initial])
-      db.fold(segment.id, { into: main.id, at: db.get(main.id)?.messages.length ?? 0, kind: 'side' })
+      db.fold(segment.id, { into: main.id, at: db.messageCount(main.id), kind: 'side' })
       const begun: TaskSummary = { id: taskId, segmentId: segment.id, title: titleOf(name?.trim() || text), words: text }
       store.add({ ...begun, runId, runStart: 0, keep: 0, next: main.id, cwd: main.cwd ?? '', startedAt, by: 'agent' })
       opens(taskId, { words: text, ...(images?.refs.length ? { images: [...images.refs] } : {}), task: begun, hostSession: main.sessionId ?? null })
@@ -488,7 +488,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       ...(resultFromTerminal ? { resultFromTerminal: true } : { resultFromTerminal: undefined }),
       ...(persistedTerminalMessage ? { terminalMessage: persistedTerminalMessage } : { terminalMessage: undefined }) })
     const saved = store.list().find((item) => item.id === snapshot.taskId)
-    const host = typeof entry.next === 'string' ? db.get(entry.next) : null
+    const hostTitle = typeof entry.next === 'string' ? (db.conversationMeta(entry.next)?.title || null) : null
     const verifiedOutput = resultFromTerminal ? null : fullOutputOf(snapshot.taskId)
     const reportOutput = terminalMessage ?? (resultFromTerminal ? snapshot.resultPreview : (verifiedOutput?.text ?? ''))
     const persistedTranscript = !resultFromTerminal
@@ -503,7 +503,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       ...(windowedOutput.truncated ? { outputTruncated: true } : {}), token: randomUUID().replaceAll('-', ''),
       // Its background, for a note given while the conversation is on another topic.
       request: typeof entry.words === 'string' ? entry.words.slice(0, REQUEST_CHARS) : '',
-      topic: host?.conversation.title || null,
+      topic: hostTitle,
       startedAt: typeof entry.startedAt === 'number' ? entry.startedAt : null, by: entry.by === 'agent' || entry.by === 'user' ? entry.by : null }
     effects?.queue(REPORT, reportId(snapshot.taskId, snapshot.runId), report, now() + GATHER_MS)
     store.list().filter(isEnded).sort((a, b) => b.endedAt - a.endedAt).slice(KEEP_ENDED).forEach((old) => {

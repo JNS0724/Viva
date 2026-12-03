@@ -178,13 +178,19 @@ export function updateEarlierControls(container: HTMLElement, state: State) {
 }
 
 export function renderEarlier(container: HTMLElement, state: State, handlers: Handlers, now = Date.now()) {
-  const inputs = [localeRevision(), state.earlier, state.info.cwd, state.topic.parentId]
+  const recentEnd = reachedRecentEnd(state.earlier, now)
+  const inputs = [localeRevision(), state.earlier.segments, state.earlier.hasMore, recentEnd, state.info.cwd, state.topic.parentId]
   const previous = earlierViews.get(container)
   const cached = previous?.inputs[0] === localeRevision() ? previous : undefined
   const opened = previous && !cached
     ? new Set([...container.querySelectorAll<HTMLDetailsElement>('details.topic-old[open]')].map(fold => fold.dataset.segments))
     : null
   if (cached && inputs.every((value, i) => cached.inputs[i] === value)) {
+    if (state.earlier.hasMore && state.earlier.segments.length > 0 && !recentEnd && cached.nodes[0] instanceof HTMLButtonElement) {
+      cached.nodes[0].disabled = state.earlier.loading
+      const label = state.earlier.loading ? t("earlier.loading") : t("earlier.earlier.conversations")
+      if (cached.nodes[0].textContent !== label) cached.nodes[0].textContent = label
+    }
     reconcileChildren(container, [...cached.nodes, ...startLine(topicStart(state), handlers, { now, busy: isBusy(state) || state.switching })].filter((view): view is Node | string => Boolean(view)))
     updateEarlierControls(container, state)
     return

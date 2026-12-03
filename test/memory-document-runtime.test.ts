@@ -434,6 +434,32 @@ test('opening a verified file brings its first publication forward from backoff'
   assert.match(await f.memory.handleModelRequest({ op: 'recall', session: origin.session, query: 'Silver' }, origin, () => true), /Silver ledger/u)
 })
 
+test('opening an updated verified file brings its stale publication forward from backoff', async t => {
+  const f = fixture(t), source = randomUUID(), path = 'digest/wiki/platinum.md'
+  f.memory.accept('Platinum schedule v1.', origin, source)
+  const { workspace, reference } = f.ref(source)
+  const created = f.documents.commit({ operationId: 'platinum-1', workspace, path, action: 'CREATE',
+    markdown: 'Platinum schedule v1.', expectedRevision: null, sources: [reference], reads: [] })
+  await f.memory.wake()
+  assert.match(await f.memory.handleModelRequest({ op: 'recall', session: origin.session, query: 'Platinum' }, origin, () => true), /v1/u)
+  f.wrapPhysicalRead(read => (area, file, signal) => {
+    if (file === path) throw new RequestTimeout()
+    return read(area, file, signal)
+  })
+  f.documents.commit({ operationId: 'platinum-2', workspace, path, action: 'REFINE',
+    markdown: 'Platinum schedule v2.', expectedRevision: created.revision, sources: [reference], reads: [] })
+  const job = () => f.store.db.prepare("SELECT attempts FROM effects WHERE kind='memory.file-index-publish' AND key=?")
+    .get(JSON.stringify([workspace, created.documentId]))
+  await f.memory.wake()
+  assert.ok(Number(job()?.attempts) > 0)
+  f.wrapPhysicalRead(read => read)
+  const detail = await f.memory.readFileAsync({ kind: 'digest', workspace, id: created.documentId })
+  assert.equal(detail?.markdown, 'Platinum schedule v2.')
+  for (let attempt = 0; attempt < 50 && job(); attempt++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(job(), undefined)
+  assert.match(await f.memory.handleModelRequest({ op: 'recall', session: origin.session, query: 'Platinum' }, origin, () => true), /v2/u)
+})
+
 test('a restored accepted revision becomes searchable again through targeted index repair', async t => {
   const f = fixture(t), source = randomUUID(), markdown = 'Cobalt preference.'
   f.memory.accept(markdown, origin, source)

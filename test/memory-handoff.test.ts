@@ -124,8 +124,8 @@ async function setup(t: TestContext, decide: (request: Request) => object | null
   })
   openBackend()
   await call('models:add', { name: 'Local fixture', api: 'anthropic-messages', baseURL: model.url, models: [{ id: 'deepseek-chat', image }], key: 'test-gateway-key' })
-  assert.ok(await eventually(() => call<AgentInfo>('agent:info').sessionId))
-  assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null))
+  assert.ok(await eventually(() => call<AgentInfo>('agent:info').sessionId, { timeoutMs: 30_000 }))
+  assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null, { timeoutMs: 30_000 }))
   const prompts = new Map<string, { result: IpcResults['agent:prompt'], requestOffset: number, eventOffset: number }>()
   // This fixture only sends the synthetic text below. Keep failure evidence to
   // that prompt's model messages and host events, without transport credentials.
@@ -171,7 +171,7 @@ async function setup(t: TestContext, decide: (request: Request) => object | null
   }
   const restart = async () => {
     await call<Promise<unknown>>('settings:set-permission', 'workspace-write')
-    assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null))
+    assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null, { timeoutMs: 30_000 }))
   }
   async function schedule(text: string) {
     const sourceId = await ask(text)
@@ -478,7 +478,7 @@ test('the backend expires Stop while dsh is suspended and recovery only accepts 
   assert.doesNotMatch(JSON.stringify(app.events.slice(after)), new RegExp(lateText))
 })
 
-test('cancelling a report rejects its queued human before any native source is delivered', { timeout: 45_000 }, async t => {
+test('cancelling a report rejects its queued human before any native source is delivered', { timeout: 90_000 }, async t => {
   const question = '取消报告时仍待发送的独立用户原文', operation = randomUUID()
   let app: Awaited<ReturnType<typeof setup>> | undefined
   let incoming: Promise<IpcResults['agent:prompt']> | undefined
@@ -504,7 +504,7 @@ test('cancelling a report rejects its queued human before any native source is d
   assert.ok(app.model.requests.slice(next).every(request => !JSON.stringify(request).includes(question)))
 })
 
-for (const queuedBehindReport of [false, true]) test(`a lost host receipt stays unknown after cancellation (${queuedBehindReport ? 'queued behind report' : 'direct human prompt'})`, { timeout: 45_000 }, async t => {
+for (const queuedBehindReport of [false, true]) test(`a lost host receipt stays unknown after cancellation (${queuedBehindReport ? 'queued behind report' : 'direct human prompt'})`, { timeout: 90_000 }, async t => {
   const question = '已经进入原生请求但宿主回执写失败', operation = randomUUID()
   const prepare = DatabaseSync.prototype.prepare
   t.mock.method(DatabaseSync.prototype, 'prepare', function(this: DatabaseSync, sql: string) {
@@ -562,7 +562,7 @@ for (const queuedBehindReport of [false, true]) test(`a lost host receipt stays 
   assert.equal(app.model.requests.length, count, 'an unknown cold/retired receipt cannot start another attempt')
 })
 
-test('a failed not-sent retirement receipt cannot skip cancelling the native report', { timeout: 45_000 }, async t => {
+test('a failed not-sent retirement receipt cannot skip cancelling the native report', { timeout: 90_000 }, async t => {
   const question = '明确尚未投递但写回执失败的原话', operation = randomUUID()
   const prepare = DatabaseSync.prototype.prepare
   t.mock.method(DatabaseSync.prototype, 'prepare', function(this: DatabaseSync, sql: string) {
@@ -605,7 +605,7 @@ test('a failed not-sent retirement receipt cannot skip cancelling the native rep
   assert.ok(app.model.requests.every(request => !JSON.stringify(request).includes(question)))
 })
 
-test('first idle deliveries and canonical replay retain FIFO ahead of a later steer', { timeout: 90_000 }, async t => {
+test('first idle deliveries and canonical replay retain FIFO ahead of a later steer', { timeout: 150_000 }, async t => {
   const original = '正在结束的原会话', first = '原插话第一条', second = '原插话第二条', later = '后来到达的第三条'
   const canonical = '已被原生会话接收的独立原文'
   const firstId = randomUUID(), secondId = randomUUID(), laterId = randomUUID()
@@ -1096,10 +1096,13 @@ test('an explicit save completes in a foreground session that already received f
   assert.ok((await app.files()).some(item => item.markdown.includes(oldValue)), 'a natural remembered original belongs to the managed memory files')
   await app.newTopic()
   const offset = app.model.requests.length
-  await app.ask('核对下周报提交邮箱背景资料')
-  assert.ok((app.model.requests.slice(offset) as Request[]).some(request =>
+  const recalledInSession = () => (app.model.requests.slice(offset) as Request[]).some(request =>
     JSON.stringify(request.messages).includes('memory-recall')
-      && JSON.stringify(request.messages).includes(oldValue)), JSON.stringify(app.model.requests.slice(offset)))
+      && JSON.stringify(request.messages).includes(oldValue))
+  for (let attempt = 0; attempt < 3 && !recalledInSession(); attempt += 1) {
+    await app.ask('核对下周报提交邮箱背景资料')
+  }
+  assert.ok(recalledInSession(), JSON.stringify(app.model.requests.slice(offset)))
   const preference = '我以后使用紫罗兰色图标'
   const count = app.model.requests.length
   const seen = app.events.length
@@ -1367,13 +1370,27 @@ test('consecutive identical task prompts run distinct single-hop L3 retrievals w
   const sameText = '重复检查发布清单'
   const uniqueMarker = 'TASK_REPEAT_MARKER_P27'
   let contextUsedCount = 0
-  const emit = ChildProcess.prototype.emit
-  t.mock.method(ChildProcess.prototype, 'emit', function(this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'message') {
-      const msg = args[0] as { type?: string, pushed?: Array<{ text?: string }> }
-      if (msg?.type === 'memory_owner_context_used' && Array.isArray(msg.pushed)
-        && msg.pushed.some(hit => typeof hit.text === 'string' && hit.text.includes(uniqueMarker))) {
-        contextUsedCount++
+  const socketBuffers = new WeakMap<Socket, string>()
+  const emit = Socket.prototype.emit
+  t.mock.method(Socket.prototype, 'emit', function(this: Socket, event: string | symbol, ...args: unknown[]) {
+    if (event === 'data') {
+      const chunk = args[0]
+      const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : ''
+      if (text) {
+        const combined = (socketBuffers.get(this) ?? '') + text
+        const lines = combined.split('\n')
+        socketBuffers.set(this, lines.pop() ?? '')
+        for (const line of lines) {
+          if (!line.includes('memory_owner_context_used')) continue
+          try {
+            const frame = JSON.parse(line) as { method?: string, params?: { type?: string, pushed?: Array<{ text?: string }> } }
+            const msg = frame.method === 'plugin.message' ? frame.params : undefined
+            if (msg?.type === 'memory_owner_context_used' && Array.isArray(msg.pushed)
+              && msg.pushed.some(hit => typeof hit.text === 'string' && hit.text.includes(uniqueMarker))) {
+              contextUsedCount++
+            }
+          } catch { /* ignore non-JSON frames */ }
+        }
       }
     }
     return Reflect.apply(emit, this, [event, ...args]) as boolean

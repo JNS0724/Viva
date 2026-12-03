@@ -15,10 +15,20 @@ export async function checkMessageFold(win: SmokeWindow): Promise<string[]> {
     const handlers = new Proxy({}, { get: () => () => {} })
     try {
       const state = reduce(initialState, { type: 'history_loaded', conversationId: 'fold-fixture', savedAt: 1, messages: [
-        { role: 'user', text: long('很长的问题') }, { role: 'assistant', text: long('很长的回答') },
+        { role: 'user', text: long('很长的问题') }, { role: 'assistant', text: long('很长的回答'), receipt: { ms: 1200, tools: 1, thoughts: 0, stopReason: 'end_turn' } },
         { role: 'user', text: '短问题' }, { role: 'assistant', text: long('最新的回答') },
       ] })
       renderThread(host, state, handlers, Date.now())
+      const agentBeforeTrace = host.querySelector('.msg-agent')
+      const markdownBeforeTrace = host.querySelector('.msg-agent .msg-text.markdown')
+      const receiptBeforeTrace = host.querySelector('.msg-agent .receipt')?.tagName ?? null
+      renderThread(host, { ...state, restoredTrace: 'loaded' }, handlers, Date.now())
+      const traceRefresh = {
+        sameAgent: host.querySelector('.msg-agent') === agentBeforeTrace,
+        sameMarkdown: host.querySelector('.msg-agent .msg-text.markdown') === markdownBeforeTrace,
+        beforeTag: receiptBeforeTrace,
+        afterTag: host.querySelector('.msg-agent .receipt')?.tagName ?? null,
+      }
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
       const folds = [...host.querySelectorAll('.msg-fold')].map((el) => ({ folded: el.dataset.folded ?? null, text: el.textContent.slice(0, 6), height: Math.round(el.getBoundingClientRect().height) }))
       const toggle = host.querySelector('.msg-fold-toggle')
@@ -44,11 +54,12 @@ export async function checkMessageFold(win: SmokeWindow): Promise<string[]> {
       const rebuilt = [...fresh.querySelectorAll('.msg-fold')].find((el) => el.textContent.startsWith('最新的回答'))
       const kept = { folded: rebuilt?.dataset.folded ?? null, toggle: rebuilt?.nextElementSibling?.getAttribute('aria-expanded') ?? null }
       fresh.remove()
-      return { folds, toggles, opened, again, followed, kept }
+      return { folds, toggles, opened, again, followed, kept, traceRefresh }
     } finally { host.remove() }
   })()`) as {
     folds: Array<{ folded: string | null, text: string, height: number }>, toggles: number, opened: boolean, again: boolean,
     followed: { before: string | null, after: string | null }, kept: { folded: string | null, toggle: string | null },
+    traceRefresh: { sameAgent: boolean, sameMarkdown: boolean, beforeTag: string | null, afterTag: string | null },
   }
   report(`message fold: ${JSON.stringify(seen)}`)
   const problems: string[] = []
@@ -59,5 +70,8 @@ export async function checkMessageFold(win: SmokeWindow): Promise<string[]> {
   if (seen.toggles !== 2 || !seen.opened || !seen.again) problems.push(`展开 / 收起 should open and fold again: ${JSON.stringify(seen)}`)
   if (seen.followed.before === 'true' || seen.followed.after !== 'true') problems.push(`the latest answer should fold once a question follows it: ${JSON.stringify(seen.followed)}`)
   if (seen.kept.folded !== 'false' || seen.kept.toggle !== 'true') problems.push(`an unfolded message built again should stay open with 收起: ${JSON.stringify(seen.kept)}`)
+  if (!seen.traceRefresh.sameAgent || !seen.traceRefresh.sameMarkdown || seen.traceRefresh.beforeTag !== 'SPAN' || seen.traceRefresh.afterTag !== 'BUTTON') {
+    problems.push(`restored trace readiness should swap receipt in place without rebuilding Markdown: ${JSON.stringify(seen.traceRefresh)}`)
+  }
   return problems
 }

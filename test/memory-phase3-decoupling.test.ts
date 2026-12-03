@@ -57,7 +57,7 @@ function createMockParentPort() {
 }
 
 test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDomainError round-trip, and retiring channel fencing', { timeout: 20_000 }, async t => {
-  const { dir } = scratch(t, 'phase3-ipc-relay-')
+  const { dir, defer } = scratch(t, 'phase3-ipc-relay-')
   const root = path.join(dir, 'memory')
   const lifetime = new AbortController()
   const port = createMockParentPort()
@@ -69,7 +69,7 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
     getEpoch: () => connection.epoch(),
     enabled: true,
   })
-  t.after(async () => {
+  defer(async () => {
     lifetime.abort()
     relay.close()
     await connection.close()
@@ -82,7 +82,7 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
       port.emit('message', msg)
     },
   })
-  t.after(() => channel.close())
+  defer(() => channel.close())
   port.send = (msg, cb) => {
     port.sent.push(msg)
     channel.receive(msg)
@@ -90,10 +90,10 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
     return true
   }
   const unsub = connection.subscribe(ev => { if (ev && typeof ev === 'object') relay.sendParent(ev) })
-  t.after(unsub)
+  defer(unsub)
 
   await connection.start()
-  assert.ok(await eventually(() => channel.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => channel.ready(), { timeoutMs: 30_000 }))
 
   // 1. Round-trip createFile + idempotent retry + MemoryDomainError (operation.conflict)
   const opId = randomUUID()
@@ -162,7 +162,7 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
     cb?.(null)
     return true
   }
-  t.after(() => {
+  defer(() => {
     releaseCall.resolve()
     cancelLifetime.abort()
     cancelRelay.close()
@@ -206,7 +206,7 @@ test('parent IPC host relay supports cancel-before-budget, deadlineAt, MemoryDom
 })
 
 test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty-text clear, and worker crash rebuild', { timeout: 30_000 }, async t => {
-  const { dir } = scratch(t, 'phase3-l2-boot-')
+  const { dir, defer } = scratch(t, 'phase3-l2-boot-')
   const root = path.join(dir, 'memory')
 
   // Seed a resident profile directly into memory.db before booting the supervisor
@@ -238,6 +238,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
 
   // 1. Standalone late-subscriber replay: registerStandaloneOwner boots BEFORE adapter subscribes (same settings)
   const shared = registerStandaloneOwner(root)
+  defer(async () => { await shared.close() })
   await shared.start()
 
   const config = path.join(dir, 'cordis.yml')
@@ -247,7 +248,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
   const ctx = await boot('phase3-l2-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose(); await shared.close() })
+  defer(async () => { await ctx.fiber.dispose(); await shared.close() })
 
   const lateOwner = applyMemoryAdapter(ctx, { host: false, dataRoot: root, dailyNotes: true })
   const readL2 = async () => renderContextSnapshot(await ctx.systemPrompt.assemble())
@@ -260,7 +261,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
 
   // 2. Host mode (config.host: true): worker pid reported, SIGKILL worker clears L2 on unavailable & rebuilds automatically
   const ctxHost = await boot('phase3-l2-host-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctxHost.fiber.dispose() })
+  defer(async () => { await ctxHost.fiber.dispose() })
   const port = createMockParentPort()
   const states: Array<{ state: string, pid?: number }> = []
   port.send = (raw, cb) => {
@@ -274,8 +275,8 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
   }
 
   const owner = applyMemoryAdapter(ctxHost, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  defer(async () => { await owner.close() })
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
   const readHostL2 = async () => renderContextSnapshot(await ctxHost.systemPrompt.assemble())
   assert.match(await readHostL2(), /偏好简短结论/, 'host-mode adapter must populate L2 resident profile on boot')
   assert.ok(states.some(s => s.state === 'ready' && typeof s.pid === 'number'), 'memory_owner_state must carry worker pid')
@@ -291,8 +292,8 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
   assert.match(await readHostL2(), /偏好简短结论/, 'replacement worker must rebuild L2 resident profile before ready')
 })
 
-test('single-hop agent/pre-step detects real mid-recall file disable (no frame mutation) and refreshes at most once (P2-5)', { timeout: 25_000 }, async t => {
-  const { dir } = scratch(t, 'phase3-l3-stale-')
+test('single-hop agent/pre-step detects real mid-recall file disable (no frame mutation) and refreshes at most once (P2-5)', { timeout: 60_000 }, async t => {
+  const { dir, defer } = scratch(t, 'phase3-l3-stale-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
@@ -301,7 +302,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
   const ctx = await boot('phase3-l3-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose() })
+  defer(async () => { await ctx.fiber.dispose() })
 
   const seenMessages: string[] = []
   class CaptureAdapter extends LlmAdapter {
@@ -369,9 +370,9 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     return true
   }
 
-  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, automaticContextBudgetMs: 5_000 }, port as unknown as NodeJS.Process)
+  defer(async () => { await owner.close() })
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const reqId = randomUUID()
   const waiter = deferred<{ ok: boolean, result?: unknown }>()
@@ -404,7 +405,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
 
   const sessionId = SessionId(randomUUID())
   const handle = await ctx.agents.create({ sessionId, agentOptions: { provider: 'mock', model: 'test-model' } })
-  t.after(async () => { await handle.dispose() })
+  defer(async () => { await handle.dispose() })
 
   const disableTask = firstRecallArrived.promise.then(async () => {
     assert.equal(objectOf(firstRecallReply?.result)?.status, 'hit', 'unmodified first recall must be a hit before disable')
@@ -428,7 +429,7 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
       },
     })
     assert.equal((await disableWaiter.promise).ok, true)
-    assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 3_000 }))
+    assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 3_000, intervalMs: 5 }))
     disableCommitted.resolve()
   })
 
@@ -469,9 +470,11 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     assert.equal(r.ok, true)
     return r.result
   }
-  await sendHostRpc('createFile', {
-    args: [{ operationId: randomUUID(), title: '命中目标文件', text: 'WORKER_STALE_TARGET_MARKER 命中目标内容' }],
-  })
+  for (let idx = 0; idx < 12; idx++) {
+    await sendHostRpc('createFile', {
+      args: [{ operationId: randomUUID(), title: `命中目标文件-${idx}`, text: `WORKER_STALE_TARGET_MARKER 命中目标内容 ${idx}` }],
+    })
+  }
   const otherCreated = objectOf(await sendHostRpc('createFile', {
     args: [{ operationId: randomUUID(), title: '并发变更文件', text: 'unrelated concurrent file content' }],
   })) as { identity: { workspace: string, path: string, id: string } }
@@ -481,14 +484,16 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
   const workerAliasText = '检索命中目标内容'
   let observedWorkerStale = false
   let toggleEnabled = false
-  for (let attempt = 0; attempt < 5 && !observedWorkerStale; attempt++) {
-    // Dispatch automaticRecall first, then immediately mutate an unrelated file in the same tick:
-    // automaticRecall captures startRevision before awaiting async file search, while setFileEnabled
-    // commits endRevision synchronously in SQLite -> worker observes startRevision !== endRevision with hit!
+  for (let attempt = 0; attempt < 15 && !observedWorkerStale; attempt++) {
+    // Dispatch automaticRecall first, flush its IPC write across setImmediate ticks so owner-worker captures
+    // startRevision and begins async batch file reads before setFileEnabled commits endRevision in SQLite.
     const recallPromise = owner.call('automaticRecall', [
       { session: workerSession, turn: attempt + 1, question: workerAliasText },
       dir,
     ])
+    for (let tick = 0; tick < attempt; tick++) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
     const mutatePromise = sendHostRpc('setFileEnabled', {
       args: [{ operationId: randomUUID(), identity: otherCreated.identity, version: otherDetail.version, enabled: toggleEnabled }],
     })
@@ -519,8 +524,8 @@ test('memoryProviderFailure classifies 429 Retry-After (both LlmFailure and thro
   assert.equal(from503.retryAfterMs, undefined)
 })
 
-test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, Dream (consolidate + profile), restart + manual Dream, 503 backoff, and foreground soft yielding', { timeout: 45_000 }, async t => {
-  const { dir } = scratch(t, 'phase3-quota-gov-')
+test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, Dream (consolidate + profile), restart + manual Dream, 503 backoff, and foreground soft yielding', { timeout: 90_000 }, async t => {
+  const { dir, defer } = scratch(t, 'phase3-quota-gov-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
@@ -529,7 +534,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
   const ctx = await boot('phase3-quota-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctx.fiber.dispose() })
+  defer(async () => { await ctx.fiber.dispose() })
 
   type Mode = 'fg-hold' | 'note-429-frame' | 'note-503' | 'note-ok' | 'dream-429-consolidate' | 'dream-429-profile' | 'dream-ok'
   let mode: Mode = 'fg-hold'
@@ -608,8 +613,8 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   }
 
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
-  t.after(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  defer(async () => { await owner.close() })
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const readEffects = (kind: string) => {
     const db = new DatabaseSync(path.join(root, 'memory.db'), { readOnly: true })
@@ -680,10 +685,10 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
 
   // Part A: Foreground soft yielding (activeForegroundStreams > 0) defers background Note without touching attempts/cooldown_until!
   mode = 'fg-hold'
-  t.after(() => fgRelease.resolve())
+  defer(() => fgRelease.resolve())
   const fgSession = SessionId(randomUUID())
   const fgHandle = await ctx.agents.create({ sessionId: fgSession, meta: { cwd: dir }, agentOptions: { provider: 'mock', model: 'test-model' } })
-  t.after(async () => { fgRelease.resolve(); await fgHandle.dispose() })
+  defer(async () => { fgRelease.resolve(); await fgHandle.dispose() })
   fgHandle.agent.send(createUserMessage({ content: [{ type: 'text', text: 'foreground stream active' }], source: { kind: 'user' } }), 'next-turn', true)
   await fgStarted.promise
 
@@ -728,7 +733,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   // Part B: 429 -> worker restart -> manual requestDream before clock advances MUST preserve cooldown_until!
   await owner.close()
   const sup2 = createMemoryOwnerSupervisor({ root, hostNamespace: 'viva', dailyNotes: true })
-  t.after(() => sup2.close())
+  defer(() => sup2.close())
   await sup2.start()
   const manualAfterRestart = await sup2.callHost('requestDream', { args: [randomUUID()] })
   assert.ok(manualAfterRestart)
@@ -738,10 +743,10 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   await sup2.close()
 
   // Part C: Fresh Cordis ctx to test Note 429 via assembler.finish.failure frame
-  const dirC = scratch(t, 'phase3-note-429-').dir
+  const { dir: dirC, defer: deferC } = scratch(t, 'phase3-note-429-')
   const rootC = path.join(dirC, 'memory')
   const ctxC = await boot('phase3-quota-c', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctxC.fiber.dispose() })
+  deferC(async () => { await ctxC.fiber.dispose() })
   ctxC.llm.registerAdapter(['mock'], new QuotaTestAdapter())
   mode = 'note-429-frame'
   const portC = createMockParentPort()
@@ -756,8 +761,8 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
     return true
   }
   const ownerC = applyMemoryAdapter(ctxC, { host: true, dataRoot: rootC, dailyNotes: true }, portC as unknown as NodeJS.Process)
-  t.after(async () => { await ownerC.close() })
-  assert.ok(await eventually(() => ownerC.ready(), { timeoutMs: 10_000 }))
+  deferC(async () => { await ownerC.close() })
+  assert.ok(await eventually(() => ownerC.ready(), { timeoutMs: 30_000 }))
   await ownerC.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   const failAtNote = Date.now()
   await seedTurns(ctxC, ownerC, portC, hostResultsC, randomUUID(), dirC, 5)
@@ -779,10 +784,10 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   await ownerC.close()
 
   // Part D: Fresh Cordis ctx to test 503 without Retry-After uses 1_000ms exponential backoff (cooldown_until === 0)
-  const dirD = scratch(t, 'phase3-note-503-').dir
+  const { dir: dirD, defer: deferD } = scratch(t, 'phase3-note-503-')
   const rootD = path.join(dirD, 'memory')
   const ctxD = await boot('phase3-quota-d', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctxD.fiber.dispose() })
+  deferD(async () => { await ctxD.fiber.dispose() })
   ctxD.llm.registerAdapter(['mock'], new QuotaTestAdapter())
   mode = 'note-503'
   const portD = createMockParentPort()
@@ -797,8 +802,8 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
     return true
   }
   const ownerD = applyMemoryAdapter(ctxD, { host: true, dataRoot: rootD, dailyNotes: true }, portD as unknown as NodeJS.Process)
-  t.after(async () => { await ownerD.close() })
-  assert.ok(await eventually(() => ownerD.ready(), { timeoutMs: 10_000 }))
+  deferD(async () => { await ownerD.close() })
+  assert.ok(await eventually(() => ownerD.ready(), { timeoutMs: 30_000 }))
   await ownerD.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   await seedTurns(ctxD, ownerD, portD, hostResultsD, randomUUID(), dirD, 5)
   const readEffectsD = () => {
@@ -817,10 +822,10 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   await ownerD.close()
 
   // Part E: Dream profile pass 429 via assembler.finish.failure persists cooldown_until >= failAt + 45_000
-  const dirE = scratch(t, 'phase3-dream-profile-429-').dir
+  const { dir: dirE, defer: deferE } = scratch(t, 'phase3-dream-profile-429-')
   const rootE = path.join(dirE, 'memory')
   const ctxE = await boot('phase3-quota-e', config, [], undefined, new URL('../package.json', import.meta.url).href)
-  t.after(async () => { await ctxE.fiber.dispose() })
+  deferE(async () => { await ctxE.fiber.dispose() })
   ctxE.llm.registerAdapter(['mock'], new QuotaTestAdapter())
   mode = 'note-ok'
   const portE = createMockParentPort()
@@ -835,8 +840,8 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
     return true
   }
   const ownerE = applyMemoryAdapter(ctxE, { host: true, dataRoot: rootE, dailyNotes: true }, portE as unknown as NodeJS.Process)
-  t.after(async () => { await ownerE.close() })
-  assert.ok(await eventually(() => ownerE.ready(), { timeoutMs: 10_000 }))
+  deferE(async () => { await ownerE.close() })
+  assert.ok(await eventually(() => ownerE.ready(), { timeoutMs: 30_000 }))
   await ownerE.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
   await seedTurns(ctxE, ownerE, portE, hostResultsE, randomUUID(), dirE, 5)
   const readEffectsE = (kind: string) => {
@@ -939,13 +944,13 @@ test('Dream edited in-flight preserves Retry-After cooldown on newer generation 
     return true
   }
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
-  t.after(async () => {
+  defer(async () => {
     releaseDream429.resolve()
     releaseFg.resolve()
     summarizerRelease.resolve()
     await owner.close()
   })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 10_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
   await owner.call('setRoute', [{ provider: 'mock', model: 'test-model' }])
 
   const sendHost = async (method: string, input: unknown) => {

@@ -527,6 +527,8 @@ async function fileLifecycleSteps(win: SmokeWindow, outDir: string, expect: Expe
   await until(win, `(${button('停止使用这条记忆')}) && document.querySelector(${JSON.stringify(detail)})?.textContent.includes(${JSON.stringify(REPORT_MEMORY)})`,
     'the same note is enabled again')
   await closeProfile(win)
+  await until(win, pollFileDetail(note.identity, 'file?.enabled === true && file'),
+    'the file is enabled in storage')
   let after: object[] = []
   for (let attempt = 0; attempt < 4; attempt++) {
     after = await askUsingMemory(win, hooks, '周报提交约定。')

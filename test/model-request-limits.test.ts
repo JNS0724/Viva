@@ -37,6 +37,7 @@ import {
   measureOutboundRequestBytes,
 } from '../plugins/host/lib/request-body-guard.ts'
 import { createImageStore } from '../src/backend/image-store.ts'
+import { scratch } from './fixtures/scratch.js'
 import {
   modelValue,
   piAiProviders,
@@ -1396,7 +1397,7 @@ test('deleting historical custom Provider A aligns Guard and DSH replay degradat
 })
 
 test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, target.maxBytes, pixels * 0.75) resolve exact variant bytes and block >1MB sends', async (t) => {
-  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-rgba-bound-'))
+  const { dir: tmpHome, defer } = scratch(t, 'viva-rgba-bound-')
   const originalFetch = globalThis.fetch
   const wireBytes: number[] = []
 
@@ -1411,9 +1412,8 @@ test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, targe
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }) as typeof fetch
 
-  t.after(() => {
+  defer(() => {
     globalThis.fetch = originalFetch
-    fs.rmSync(tmpHome, { recursive: true, force: true })
   })
 
   // Build two 512x512 RGBA PNGs with 4-bit-per-pixel palette entropy (~150 KB in PNG deflate,
@@ -1472,6 +1472,7 @@ test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, targe
   const spec = limits['custom-rgba']!
 
   const ctx = new Context()
+  defer(async () => { await ctx.fiber.dispose() })
   const llm = new LlmRuntime(ctx)
   const sessionId = brandString<SessionId>('session-rgba')
   const imgSeq = SessionSeq(1)

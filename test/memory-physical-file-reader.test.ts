@@ -10,7 +10,7 @@ import { createMemoryPhysicalFileReader, memoryFileRevision, readMemoryFileAtCom
 
 const workspace = 'a'.repeat(64)
 function fixture(t: test.TestContext) {
-  const { dir } = scratch(t, 'viva-physical-memory-read-')
+  const { dir, defer } = scratch(t, 'viva-physical-memory-read-')
   const root = join(dir, 'files')
   function put(path: string, text: string) {
     const file = join(root, workspace, path)
@@ -18,14 +18,14 @@ function fixture(t: test.TestContext) {
     writeFileSync(file, text)
     return file
   }
-  return { root, put }
+  return { root, put, defer }
 }
 
 test('exact-path verification checks the current hash, missing files, unsafe paths and symlinks', async t => {
-  const { root, put } = fixture(t)
+  const { root, put, defer } = fixture(t)
   const path = 'digest/wiki/safe.md'
   const read = createMemoryPhysicalFileReader(() => root)
-  t.after(read.close)
+  defer(read.close)
   put(path, 'first revision')
   assert.deepEqual(await read(workspace, path), { path, markdown: 'first revision', revision: memoryFileRevision('first revision') })
   put(path, 'second revision')

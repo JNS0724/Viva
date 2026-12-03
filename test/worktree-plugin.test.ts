@@ -65,6 +65,7 @@ function initGitRepo(repoDir: string, files: Record<string, string>, initArgs: s
     encoding: 'utf8',
   }).trim()
   git('init', ...initArgs, '-b', 'main')
+  git('config', 'core.autocrlf', 'false')
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(repoDir, rel)
     fs.mkdirSync(path.dirname(full), { recursive: true })
@@ -88,7 +89,7 @@ function supportsReftable(probeDir: string): boolean {
 
 test(
   'concurrent tasks isolate multi-repo edits in .agents/worktrees, retain gitignored files on cleanup, and recover incomplete/cleaned checkouts on resume',
-  { timeout: DSH_TIMEOUT_MS * 2 },
+  { timeout: DSH_TIMEOUT_MS * 3 },
   async (t) => {
     let task1WtA = ''
     let task1BranchA = ''
@@ -102,6 +103,8 @@ test(
     const { dshHome, userData, workspace, events, llm, bridge } = await startHarness(t, {
       decideFirst: routeFixtureTools((raw: RawRequest) => {
         try {
+        // Background daily-note / Dream LLM extraction calls carry no agent tools and summarize completed turns.
+        if (!raw.tools?.length) return null
         const texts = userTexts(raw)
         const uses = toolUses(raw)
         const results = toolResults(raw)
@@ -268,7 +271,7 @@ test(
             assert.equal(reused.branch, task1BranchA)
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/app.ts') } } }
           }
-          const resolvedConflict = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').endsWith('src/app.ts'))
+          const resolvedConflict = uses.some(u => u.name === 'write' && String(u.input.file_path ?? '').replaceAll('\\', '/').endsWith('src/app.ts'))
           if (!resolvedConflict) {
             return {
               tool: {

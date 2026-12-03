@@ -46,9 +46,11 @@ test('a request is decided once, by its own session, through the protocol; task 
 
 test('endTurn settles only the ending turn\'s undecided requests while preserving requests already registered for a newer turn, and refuses report-turn routing', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'requests-turn-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const app = openAppDb({ file: path.join(dir, 'app.db') })
-  t.after(() => app.close())
+  t.after(() => {
+    app.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
   const core = createEventCore({ app, publish: () => {} })
   const store = createRequestStore({ db: app.db })
   let currentTurn: { id: string, by: '' | 'user' | 'task', stopping?: boolean } | null = { id: 'turn-1', by: 'user' }

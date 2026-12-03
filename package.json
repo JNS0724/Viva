@@ -93,7 +93,7 @@
       "!out/test/**/*"
     ],
     "asar": true,
-    "npmRebuild": false,
+    "beforeBuild": "scripts/before-build.cjs",
     "mac": {
       "icon": "build/icons/viva.icns",
       "target": [

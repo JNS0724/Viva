@@ -184,7 +184,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   })
 
   type AmbientPool = {
-    pickMemoryRouteSync?: (options: { preferredProvider?: string | null }) => MemoryModelRoute | null
+    pickMemoryRouteSync?: (options: { preferredProvider?: string | null, peek?: boolean }) => MemoryModelRoute | null
     pickMemoryRoute?: (options: { preferredProvider?: string | null, exclude?: readonly MemoryModelRoute[], requireHealthy?: boolean }) => Promise<MemoryAlternateOutcome>
   }
   const ambientPool = (): AmbientPool | undefined => (ctx as unknown as { get?: (key: string) => AmbientPool | undefined }).get?.('vivaModelPool')
@@ -264,7 +264,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
 
   function publishRoute() {
     if (!available()) return
-    const selected = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: route?.provider })
+    const selected = ambientPool()?.pickMemoryRouteSync?.({ preferredProvider: route?.provider, peek: true })
       ?? route
       ?? ctx.agents.list().map(agent => agent.model.current()).find(value => value !== undefined)
     if (!selected) return
@@ -512,7 +512,10 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     if (!messages.length) return baseDecision
     if (process.env.VIVA_MEMORY_BENCHMARK_BYPASS_AUTO === '1') return baseDecision
 
-    const stepDeadlineAt = Date.now() + DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs
+    const contextBudgetMs = typeof config.automaticContextBudgetMs === 'number' && config.automaticContextBudgetMs > 0
+      ? config.automaticContextBudgetMs
+      : (process.platform === 'win32' ? 650 : DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
+    const stepDeadlineAt = Date.now() + contextBudgetMs
     const resolved = await resolveRecallForMessages(sessionId, agent.session.header.cwd, turn, messages, stepDeadlineAt, signal)
     if (signal.aborted) return baseDecision
 

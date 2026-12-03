@@ -73,19 +73,31 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
   db.exec(SCHEMA)
   const fields = db.prepare('PRAGMA table_info(schedules)').all()
   if (!fields.some(row => row.name === 'revision')) db.exec('ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+  const selectById = db.prepare('SELECT * FROM schedules WHERE id = ?')
+  const selectState = db.prepare('SELECT status, revision FROM schedules WHERE id = ?')
+  const insertRow = db.prepare('INSERT INTO schedules (id, record, status, conversation_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+  const updateRow = db.prepare('UPDATE schedules SET record = ?, status = ?, revision = ? WHERE id = ?')
+  const deleteById = db.prepare('DELETE FROM schedules WHERE id = ?')
+  const selectActive = db.prepare(`SELECT * FROM schedules WHERE status != 'ended'`)
+
   const get = (id: string): Schedule | null => {
-    const row = db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row | undefined
+    const row = selectById.get(id) as Row | undefined
     return row ? scheduleOf(row) : null
   }
-  const write = (schedule: Schedule) => db.prepare('UPDATE schedules SET record = ?, status = ?, revision = ? WHERE id = ?')
+  const isRunnable = (id: string, revision: number): boolean => {
+    const row = selectState.get(id) as { status?: unknown, revision?: unknown } | undefined
+    return Boolean(row && row.status !== 'paused' && Number(row.revision) === revision)
+  }
+  const write = (schedule: Schedule) => updateRow
     .run(JSON.stringify(schedule.record), schedule.status, schedule.revision, schedule.id)
 
   function create(input: { title: string, prompt: string, rule: ScheduleRule, cwd: string, conversationId?: string | null }): Schedule {
     const id = newId()
-    const record = recordOf(id, input.title, input.prompt, input.rule, now())
-    db.prepare('INSERT INTO schedules (id, record, status, conversation_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, JSON.stringify(record), 'active', input.conversationId ?? null, input.cwd, now())
-    return get(id) as Schedule
+    const at = now()
+    const record = recordOf(id, input.title, input.prompt, input.rule, at)
+    const conversationId = input.conversationId ?? null
+    insertRow.run(id, JSON.stringify(record), 'active', conversationId, input.cwd, at)
+    return { id, record, status: 'active', conversationId, cwd: input.cwd, createdAt: at, revision: 0 }
   }
 
   /** Its title, prompt or time changed; a new time is reckoned from now, as dsh does. */
@@ -95,22 +107,25 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
     const title = changes.title ?? found.record.title
     const prompt = changes.prompt ?? found.record.prompt
     const record = changes.rule ? recordOf(id, title, prompt, changes.rule, now()) : { ...found.record, title, prompt }
-    write({ ...found, record, revision: found.revision + 1 })
-    return get(id)
+    const updated: Schedule = { ...found, record, revision: found.revision + 1 }
+    write(updated)
+    return updated
   }
 
   function setPaused(id: string, paused: boolean): Schedule | null {
     const found = get(id)
     if (!found || found.status === 'ended') return null
-    const status = paused ? 'paused' : 'active'
-    if (found.status !== status) write({ ...found, status, revision: found.revision + 1 })
-    return get(id)
+    const status: ScheduleStatus = paused ? 'paused' : 'active'
+    if (found.status === status) return found
+    const updated: Schedule = { ...found, status, revision: found.revision + 1 }
+    write(updated)
+    return updated
   }
 
-  const remove = (id: string): boolean => Number(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes) > 0
+  const remove = (id: string): boolean => Number(deleteById.run(id).changes) > 0
 
   /** All but the ended, the soonest first. */
-  const list = (): Schedule[] => (db.prepare(`SELECT * FROM schedules WHERE status != 'ended'`).all() as Row[]).map(scheduleOf)
+  const list = (): Schedule[] => (selectActive.all() as Row[]).map(scheduleOf)
     .toSorted((a, b) => Date.parse(a.record.scheduledAt) - Date.parse(b.record.scheduledAt))
 
   /** When the next active one is due, or null. */
@@ -144,7 +159,7 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
   /** What `create` would keep, kept nowhere: for the card that asks the user (dsh throws on what it refuses). */
   const preview = (input: { title: string, prompt: string, rule: ScheduleRule }): ScheduleRecord => recordOf('preview', input.title, input.prompt, input.rule, now())
 
-  return { create, update, setPaused, remove, get, list, nextDueAt, takeDue, preview }
+  return { create, update, setPaused, remove, get, isRunnable, list, nextDueAt, takeDue, preview }
 }
 
 export type ScheduleStore = ReturnType<typeof openScheduleStore>

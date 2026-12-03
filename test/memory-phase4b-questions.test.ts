@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { removeTreeAsync } from '../src/backend/remove-tree.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { performance } from 'node:perf_hooks'
 import { Context } from '@deepseek-ai/cordis'
@@ -42,7 +43,7 @@ function scratch(t: { after(fn: () => void | Promise<void>): void }, prefix: str
     for (let i = cleanups.length - 1; i >= 0; i--) {
       try { await cleanups[i]!() } catch {}
     }
-    rmSync(dir, { recursive: true, force: true })
+    await removeTreeAsync(dir)
   })
   return { dir, defer: (fn: () => void | Promise<void>) => { cleanups.push(fn) } }
 }

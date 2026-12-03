@@ -305,6 +305,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   }
   const fileRetrieval = filePolicy && fileIndex ? createMemoryFileRetrieval({ index: fileIndex, policy: filePolicy,
     workspaces: fileWorkspaces, hash: memoryHash, embedder, now, diagnostics,
+    automaticSearchBudgetMs: resources.automaticSearchBudgetMs,
     resolveId: resolveFileId,
     onStale(file) { scheduleStaleProjection(file.workspace, file.id) },
   }) : null
@@ -753,7 +754,15 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     signal?.throwIfAborted()
     if (closed) return null
     const detail = fileManagement.detail(identity, managementAllows, batch?.managementRead)
-    if (detail?.enabled && path && fileIndex && !fileIndex.nodeAt(workspace, path) && batch?.read(workspace, path) != null) {
+    const verified = path ? batch?.read(workspace, path) ?? null : null
+    const indexed = path && fileIndex ? fileIndex.nodeAt(workspace, path) : null
+    const indexStale = !indexed || (verified != null && (
+      indexed.id !== verified.id
+      || indexed.revision !== verified.revision
+      || indexed.usageVersion !== verified.usageVersion
+      || indexed.policyToken !== verified.policyToken
+    ))
+    if (detail?.enabled && path && fileIndex && verified != null && indexStale) {
       const key = publicationKey(workspace, identity.id)
       const pending = effects.timing(INDEX_PUBLISH, key)
       if (pending && pending.dueAt > now()) {
@@ -781,7 +790,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     if (!current()) return { status: 'unavailable' }
     if (!request.question.trim() || looksSecret(request.question)) return { status: 'skipped' }
     if (!fileRetrieval) return { status: 'empty' }
-    const budget = createRequestBudget(DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs, signal)
+    const budget = createRequestBudget(resources.automaticSearchBudgetMs ?? DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs, signal)
     const batch = filePolicy?.readBatch(budget.signal)
     try {
       const result = await budget.run(() => fileRetrieval.search({

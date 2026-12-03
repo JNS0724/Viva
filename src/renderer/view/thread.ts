@@ -104,13 +104,20 @@ const hasReceipt = (message: ThreadMessage): message is ThreadMessage & { receip
 
 /** Where an answer's text, shown so far and still being typed are among its inputs (messageInputs). */
 const TYPED_INPUTS: ReadonlySet<number> = new Set([1, 2, 3])
+const TRACE_READY_INPUT = 12
 
 /**
- * An answer still being typed out, with only its text grown since last frame: drawn on in the view it already has
- * (its finished blocks, and the view around them, stay as they are laid out), instead of a view built again.
- * @returns whether it was; if not, the view is built again
+ * Updates a message view in place when only its streamed text or its restored-trace readiness changed,
+ * keeping laid-out Markdown blocks, fold observers, and message elements attached.
+ * @returns whether it was updated in place; if not, the view is built again
  */
 function typeOn(message: ThreadMessage, handlers: Handlers, look: Look, before: readonly unknown[], after: readonly unknown[], view: View): boolean {
+  if (hasReceipt(message) && before.length === after.length && before.every((value, i) => i === TRACE_READY_INPUT || value === after[i])) {
+    const current = firstElement(view)?.querySelector<HTMLElement>('.receipt')
+    if (!current) return false
+    current.replaceWith(receiptButton(message, handlers, Boolean(after[TRACE_READY_INPUT])))
+    return true
+  }
   const typing = message.open || (message.shown ?? message.text.length) < message.text.length
   if (message.role !== 'assistant' || !typing || !look.streams) return false
   if (before.length !== after.length || before.some((value, i) => !TYPED_INPUTS.has(i) && value !== after[i])) return false
@@ -393,7 +400,7 @@ function cachedView(cache: Map<string, CachedView>, key: string, inputs: readonl
 function messageInputs(message: ThreadMessage, traceReady: boolean) {
   return [message.role, message.text, message.shown, message.open, message.receipt, message.images,
     message.asked, message.steered, message.via, message.failed, message.delivery, message.restored,
-    message.role === 'user' ? null : traceReady]
+    message.role !== 'user' && message.restored && hasReceipt(message) ? traceReady : null]
 }
 
 function messageView(message: ThreadMessage, handlers: Handlers, traceReady: boolean, look: Look): View {

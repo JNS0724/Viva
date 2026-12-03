@@ -183,3 +183,23 @@ test('same-millisecond pre-429 stream completion never clears cooldown, and post
   assert.deepEqual(firstPick, primary)
   assert.deepEqual(secondPick, backup, 'second concurrent caller before acquire() uses healthy peer instead of double-probing')
 })
+
+test('peek selects the idle non-foreground candidate without advancing round-robin order, reserving, or claiming probes', () => {
+  let now = 2_000
+  const pool = createModelPool({ now: () => now })
+  const foregroundRoute = { provider: 'custom-a', model: 'm-main' }
+
+  assert.deepEqual(pool.pick({ candidates: CANDIDATES, preferredProvider: 'custom-a', foregroundRoute, peek: true }), {
+    provider: 'custom-a',
+    model: 'm-text',
+  })
+  assert.deepEqual(pool.pick({ candidates: CANDIDATES, preferredProvider: 'custom-a', foregroundRoute, peek: true }), {
+    provider: 'custom-a',
+    model: 'm-text',
+  })
+  // First real task assignment still receives m-text because peek did not mutate lastAssignedSeq.
+  assert.deepEqual(pool.pick({ candidates: CANDIDATES, preferredProvider: 'custom-a', foregroundRoute, callerId: 'task-1' }), {
+    provider: 'custom-a',
+    model: 'm-text',
+  })
+})

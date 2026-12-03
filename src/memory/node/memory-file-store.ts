@@ -100,27 +100,38 @@ export function createMemoryPhysicalFileReader(root: () => string) {
       if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_PHYSICAL_FILE_BYTES_BIGINT) throw new MemoryFileError('not-file')
       return info
     }
-    const expected = await safeStat()
-    const handle = await openForRead(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), signal)
-    try {
-      signal.throwIfAborted()
-      const stat = await handle.stat({ bigint: true })
-      signal.throwIfAborted()
-      if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.size > MAX_PHYSICAL_FILE_BYTES_BIGINT) throw new MemoryFileError('version')
-      const bytes = Buffer.allocUnsafe(Number(stat.size) + 1)
-      let offset = 0
-      while (offset < bytes.length) {
-        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
-        signal.throwIfAborted()
-        if (!bytesRead) break
-        offset += bytesRead
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const expected = await safeStat()
+        const handle = await openForRead(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), signal)
+        try {
+          signal.throwIfAborted()
+          const stat = await handle.stat({ bigint: true })
+          signal.throwIfAborted()
+          if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.size > MAX_PHYSICAL_FILE_BYTES_BIGINT) throw new MemoryFileError('version')
+          const bytes = Buffer.allocUnsafe(Number(stat.size) + 1)
+          let offset = 0
+          while (offset < bytes.length) {
+            const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+            signal.throwIfAborted()
+            if (!bytesRead) break
+            offset += bytesRead
+          }
+          const after = await safeStat()
+          if (BigInt(offset) !== stat.size || after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size
+            || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) throw new MemoryFileError('version')
+          const markdown = bytes.subarray(0, offset).toString('utf8')
+          return rememberPhysicalStat({ path, revision: memoryFileRevision(markdown), markdown }, after)
+        } finally { await handle.close() }
+      } catch (error) {
+        if (!(error instanceof MemoryFileError) || error.code !== 'version' || attempt >= 2 || signal.aborted) throw error
+        await new Promise<void>(resolve => {
+          const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
+          const timer = setTimeout(done, 15)
+          signal.addEventListener('abort', done, { once: true })
+        })
       }
-      const after = await safeStat()
-      if (BigInt(offset) !== stat.size || after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size
-        || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) throw new MemoryFileError('version')
-      const markdown = bytes.subarray(0, offset).toString('utf8')
-      return rememberPhysicalStat({ path, revision: memoryFileRevision(markdown), markdown }, after)
-    } finally { await handle.close() }
+    }
   }
 
   const read: ReadMemoryPhysicalFile = async (workspace, path, signal) => {

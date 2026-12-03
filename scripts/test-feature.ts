@@ -19,7 +19,7 @@ const FEATURES = {
   capabilities: /^(?:capabilit|extensions[.-]|plugins?[.-]|app-plugins[.-]|import-flow[.-]|config-actions[.-]|commands[.-])/,
   files: /^(?:file(?:s[.-]|-access)|workspace-files[.-]|attachments[.-]|image-(?:ipc|store)[.-]|paste[.-]|csv[.-]|remove-tree[.-])/,
   memory: /^(?:remote-)?memory[.-]/,
-  rendering: /^(?:column-resize|earlier-(?:row|state)|frame|full-screen|hub-state|island-(?:desk-card|dom|view)|done-notice|long-answer|markdown|prompt-card|reader-control|reconcile|renderer-(?:css|hotpaths)|review-(?:actions|state)|scroll-follow|selectors|stars|theme|timeline-search|turn-rail|ui-polish|user-error)\.test\.(?:js|ts)$/,
+  rendering: /^(?:column-resize|earlier-(?:row|state)|frame|full-screen|hub-state|island-(?:desk-card|dom|view)|done-notice|long-answer|markdown|prompt-card|reader-control|reconcile|renderer-(?:css|hotpaths)|review-(?:actions|state)|scroll-follow|selectors|settings-view|stars|theme|timeline-search|turn-rail|ui-polish|user-error)\.test\.(?:js|ts)$/,
   storage: /^(?:app-db|envelope|journal|preferences|settings|history-db|task-store)\.test\.(?:js|ts)$/,
   i18n: /^i18n[.-]/,
   shell: /^(?:desk-(?:island|place)|island-main|theme|tray|window-options)\.test\.(?:js|ts)$/,
@@ -113,13 +113,26 @@ export function runFeatures(args: readonly string[]): number {
   console.log(`[test:feature] ${label}: ${files.length} files; full verification is still required.`)
   const electron: string = createRequire(import.meta.url)('electron')
   const started = performance.now()
-  // An argument array, not a shell/glob command: spaces and Windows paths remain literal arguments.
-  const result = spawnSync(electron, ['--test', ...files], {
-    cwd: ROOT, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit',
-  })
+  const fastSet = new Set<string>(testLevels.fast)
+  const throttled = (file: string) => !fastSet.has(stem(file)) && /^(?:diagnostics|memory)[.-]/.test(path.basename(file))
+  const batches: Array<{ args: string[], files: string[] }> = process.platform === 'win32' && files.length > 1
+    ? [
+        { args: ['--test'], files: files.filter(file => !throttled(file)) },
+        // Multi-process diagnostics and memory suites spawn dsh + owner + embedder workers; cap concurrency on 4-vCPU Windows VMs.
+        { args: ['--test', '--test-concurrency=2'], files: files.filter(throttled) },
+      ].filter(batch => batch.files.length > 0)
+    : [{ args: ['--test'], files }]
+  let status = 0
+  for (const batch of batches) {
+    // An argument array, not a shell/glob command: spaces and Windows paths remain literal arguments.
+    const result = spawnSync(electron, [...batch.args, ...batch.files], {
+      cwd: ROOT, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit',
+    })
+    if (result.error) console.error(`[test:feature] ${result.error.message}`)
+    if ((result.status ?? 1) !== 0 && status === 0) status = result.status ?? 1
+  }
   console.log(`[test:feature] ${(performance.now() - started).toFixed(0)} ms`)
-  if (result.error) console.error(`[test:feature] ${result.error.message}`)
-  return result.status ?? 1
+  return status
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

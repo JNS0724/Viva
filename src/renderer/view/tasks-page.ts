@@ -187,9 +187,9 @@ function updateSteps(section: HTMLElement, state: State, task: BackgroundTask, h
     next.set(item.key, { item, node })
     return node
   })
-  let list = section.querySelector<HTMLOListElement>('.trace')
-  if (!list) { list = h('ol', { class: 'trace' }); section.append(list) }
-  reconcileChildren(list, nodes)
+  const list = section.querySelector<HTMLOListElement>('.trace')
+  if (!list) section.append(h('ol', { class: 'trace' }, nodes))
+  else reconcileChildren(list, nodes)
   stepRows.set(section, next)
 }
 
@@ -276,18 +276,25 @@ function restoreScroll(scroller: HTMLElement, follow: boolean, top: number, obse
   })
 }
 
+function sameOwnExcept(a: object, b: object, except: readonly string[]): boolean {
+  for (const key in a) {
+    if (!Object.hasOwn(a, key) || except.includes(key)) continue
+    if (!Object.hasOwn(b, key) || Reflect.get(a, key) !== Reflect.get(b, key)) return false
+  }
+  for (const key in b) {
+    if (!Object.hasOwn(b, key) || except.includes(key)) continue
+    if (!Object.hasOwn(a, key)) return false
+  }
+  return true
+}
+
 /** Only a local disclosure changed; all other render inputs must still match. */
 export function onlyTaskStepsChanged(before: State, after: State): boolean {
-  const sameExcept = (a: object, b: object, except: readonly string[]) => {
-    const left = Object.entries(a).filter(([key]) => !except.includes(key))
-    const right = Object.entries(b).filter(([key]) => !except.includes(key))
-    return left.length === right.length && left.every(([key, value]) => Reflect.get(b, key) === value)
-  }
   return before.tasks.page.open && after.tasks.page.open
     && (before.tasks.page.steps !== after.tasks.page.steps || before.tasks.page.allSteps !== after.tasks.page.allSteps)
-    && sameExcept(before, after, ['tasks'])
-    && sameExcept(before.tasks, after.tasks, ['page'])
-    && sameExcept(before.tasks.page, after.tasks.page, ['steps', 'allSteps'])
+    && sameOwnExcept(before, after, ['tasks'])
+    && sameOwnExcept(before.tasks, after.tasks, ['page'])
+    && sameOwnExcept(before.tasks.page, after.tasks.page, ['steps', 'allSteps'])
 }
 
 /** Rebuilt as task content changes; a disclosure keeps the conversation and input alive. */
@@ -308,20 +315,21 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
   const sameTask = container.querySelector<HTMLElement>('.tp-main')?.dataset.task === state.tasks.page.selected
   const atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40
   const top = scroller?.scrollTop ?? 0
-  side.update(state, now)
   const task = pageTask(state)
   const activeDetail = selectedTaskDetail(state, task)
   const activeDetailKey = activeDetail?.key ?? null
-  if (!activeDetail) releaseTraceDetail(container)
   const steps = container.querySelector<HTMLElement>('.tp-steps')
   const toggle = steps?.querySelector<HTMLButtonElement>('.tp-toggle')
   if (prior && !localeChanged && prior.handlers === handlers && sameTask && task && steps && toggle && !activeDetail
     && onlyTaskStepsChanged(prior.state, shown)) {
+    releaseTraceDetail(container)
     updateSteps(steps, state, task, handlers)
     if (scroller) restoreScroll(scroller, atBottom, top)
-    renderedPages.set(container, { state: shown, handlers, now, locale: getLocale(), side, detailKey: null })
+    renderedPages.set(container, { state: shown, handlers, now: prior.now, locale: getLocale(), side, detailKey: null })
     return
   }
+  side.update(state, now)
+  if (!activeDetail) releaseTraceDetail(container)
   // A stream changes the task view, not its identity. Keep the thread's keyed
   // rendering cache, any open step detail, and the live textarea attached.
   const previousTask = prior && pageTask(onPage(prior.state))

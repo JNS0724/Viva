@@ -30,6 +30,7 @@ export interface AmbientModelPoolService {
   }>
   pickMemoryRouteSync(options: {
     preferredProvider?: string | null
+    peek?: boolean
   }): ModelRoute | null
   pickMemoryRoute(options: {
     preferredProvider?: string | null
@@ -412,7 +413,7 @@ export function createRuntimeModelPool(ctx: Context, {
         ...(info?.reasoningEfforts ? { reasoningEfforts: info.reasoningEfforts } : {}),
       }
     },
-    pickMemoryRouteSync({ preferredProvider }) {
+    pickMemoryRouteSync({ preferredProvider, peek }) {
       if (cachedCandidates.length === 0) {
         void ensureCatalog().catch(() => {})
         return null
@@ -424,6 +425,7 @@ export function createRuntimeModelPool(ctx: Context, {
         foregroundRoute: fg,
         activeSessions: activeBackgroundSessions(),
         modality: 'any',
+        ...(peek ? { peek: true } : {}),
       })
     },
     async pickMemoryRoute({ preferredProvider, exclude, requireHealthy = true }) {

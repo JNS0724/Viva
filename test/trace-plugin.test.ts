@@ -80,18 +80,26 @@ test('inside dsh the plugin records each turn, and the app reads it without dsh 
 
 test('viva-trace records live steps during an active turn before turn-stopping fires', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-live-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let cleanup: (() => void) | null = null
+  let reader: ReturnType<typeof openTraceDb> | null = null
+  let faultInjector: DatabaseSync | null = null
+  let rawCheck: DatabaseSync | null = null
+  t.after(() => {
+    try { rawCheck?.close() } catch {}
+    try { faultInjector?.close() } catch {}
+    try { reader?.close() } catch {}
+    try { cleanup?.() } catch {}
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
   const file = path.join(dir, 'trace.db')
   const { apply } = await import('../plugins/trace/index.ts')
 
   const handlers = new Map<string, (arg1: unknown, arg2?: unknown) => void>()
-  let cleanup: (() => void) | null = null
   const fakeCtx = {
     effect: (fn: () => () => void) => { cleanup = fn() },
     on: (event: string, listener: (arg1: unknown, arg2?: unknown) => void) => { handlers.set(event, listener) },
   }
   apply(fakeCtx as never, { file }, {} as never)
-  t.after(() => cleanup?.())
 
   type FakeEvent = { seq: number, time: number, type: string, data: Record<string, unknown>, surfaceOp?: unknown }
   const history: FakeEvent[] = [
@@ -110,8 +118,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
   emitEvent({ seq: 2, time: 102, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
   await Promise.resolve()
 
-  const reader = openTraceDb({ file })
-  t.after(() => reader.close())
+  reader = openTraceDb({ file })
   // Even if DSH crashes right here without agent/turn-stopping, both steps are already committed in trace.db on the microtask tick.
   assert.deepEqual(reader.stepsOf('bg-live').map(step => [step.kind, step.seq, step.kind === 'tool' ? step.status : step.text]), [
     ['thought', 1, '先跑测试'],
@@ -147,7 +154,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
   assert.deepEqual(toolStep.result?.content, [{ type: 'text', text: fullOutput }], 'compaction replacement never overwrites original full tool result')
 
   // Transient SQLite failure on initial tool/call flush followed by cancellation (no agent/turn-stopping) retains and commits the step on session/flush.
-  const faultInjector = new DatabaseSync(file)
+  faultInjector = new DatabaseSync(file)
   faultInjector.exec(`CREATE TRIGGER fail_once BEFORE INSERT ON steps WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'simulated transient fault'); END`)
   emitEvent({ seq: 10, time: 300, type: 'tool/call', data: { turn: 2, step: 1, callId: 'call-cancel', name: 'bash', arguments: '{"command":"sleep 30"}' } })
   await Promise.resolve()
@@ -155,6 +162,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
 
   faultInjector.exec('DROP TRIGGER fail_once')
   faultInjector.close()
+  faultInjector = null
   emitEvent({
     seq: 11, time: 305, type: 'tool/result', surfaceOp: 'append',
     data: { turn: 2, step: 1, message: { toolCallId: 'call-cancel', isError: true, content: [{ type: 'text', text: '[AbortError] Cancelled' }] }, error: { name: 'AbortError', code: 'ABORTED' } },
@@ -164,8 +172,7 @@ test('viva-trace records live steps during an active turn before turn-stopping f
   assert.ok(recovered?.kind === 'tool', 'retained call+settle auto-flushes on microtask without session/flush or turn-stopping')
   assert.equal(recovered.status, 'failed')
 
-  const rawCheck = new DatabaseSync(file)
-  t.after(() => rawCheck.close())
+  rawCheck = new DatabaseSync(file)
   assert.equal(
     (rawCheck.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-live') as { from_seq?: number } | undefined)?.from_seq,
     0,

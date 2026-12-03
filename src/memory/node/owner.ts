@@ -245,6 +245,7 @@ function assembleOwner(options: Options, lock: ReturnType<typeof lockMemoryRoot>
       : undefined,
     diagnostics: options.diagnostics,
     ...(options.now ? { now: options.now } : {}),
+    ...(process.platform === 'win32' ? { automaticSearchBudgetMs: 600 } : {}),
     dailyNotes: options.dailyNotes ?? true,
     ...(options.embedding ? { embedder: createMemoryEmbedder(options.embedding) } : {}),
     changed: change => { options.onChange?.(change) },
