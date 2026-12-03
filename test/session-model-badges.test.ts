@@ -13,13 +13,17 @@ import { openScheduleStore } from '../src/backend/schedule-store.ts'
 import { createScheduleRuns, type DeliveredScheduleRun } from '../src/backend/schedule-runs.ts'
 import { createSchedules } from '../src/backend/schedules.ts'
 import { reportRecordOf } from '../src/shared/task-report.ts'
+import { modelValue } from '../src/shared/model-value.ts'
 import { setLocale } from '../src/shared/i18n/locale.ts'
+import { transaction } from '../src/backend/app-db.ts'
 import { decodeAgentEvent } from '../src/renderer/agent-event-decoder.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
+import { keepingInput } from '../src/renderer/view/dom.ts'
 import { renderTasksPage } from '../src/renderer/view/tasks-page.ts'
 import { taskCard, taskCardInputs } from '../src/renderer/view/task-card.ts'
 import { renderSchedulesPage } from '../src/renderer/view/schedules-page.ts'
 import { reportRecord } from '../src/renderer/view/report-record.ts'
+import { displayModelName, expectedBackgroundModel } from '../src/renderer/view/session-model.ts'
 import { providerForm } from '../src/renderer/view/model-form.ts'
 import { initialModels } from '../src/renderer/model-state.ts'
 
@@ -387,11 +391,11 @@ test('background task captures assigned and upgraded models, persists across res
       ...initialState.info,
       sessionId: 'fg-1',
       model: 'kimi-k2.5',
-      modelValue: 'p1/kimi-k2.5',
+      modelValue: modelValue({ provider: 'p1', model: 'kimi-k2.5' }),
       models: [
-        { value: 'p1/kimi-k2.5', name: 'kimi-k2.5', group: 'Gateway' },
-        { value: 'p1/glm-5', name: 'glm-5', group: 'Gateway' },
-        { value: 'p1/glm-4.6v', name: 'glm-4.6v', group: 'Gateway', image: true },
+        { value: modelValue({ provider: 'p1', model: 'kimi-k2.5' }), name: 'kimi-k2.5', group: 'Gateway' },
+        { value: modelValue({ provider: 'p1', model: 'glm-5' }), name: 'glm-5', group: 'Gateway' },
+        { value: modelValue({ provider: 'p1', model: 'glm-4.6v' }), name: 'glm-4.6v', group: 'Gateway', image: true },
       ],
     },
   } as State
@@ -540,21 +544,31 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
   assert.deepEqual(liveModels, ['glm-5', 'qwen3-coder'])
   assert.deepEqual(directResult, { ok: true, text: '早报整理完毕。', model: 'qwen3-coder' })
 
-  // 2. ScheduleRuns + Schedules + renderSchedulesPage lifecycle: Pool model -> Running -> Last run.
+  // 2. ScheduleRuns + Schedules + renderSchedulesPage lifecycle: Pool model -> Running -> Last run (plus retry cleanup).
   let finishRun: ((res: { ok: true, text: string, model?: string }) => void) | null = null
   let notifyModel: ((model: string) => void) | null = null
   const delivered: DeliveredScheduleRun[] = []
   let runningModelLookup: (id: string) => string | null = () => null
+  let changes = 0
+  let failDeliveryOnce = true
 
   const schedules = createSchedules({
     db,
     emit: () => {},
+    changed: () => { changes++ },
     runningModelOf: (id) => runningModelLookup(id),
     now: () => now,
     newId: () => 'p1',
   })
   const runner = createScheduleRuns({
     db,
+    apply: (kind, _data, write) => {
+      if (kind === 'schedule.ran' && failDeliveryOnce) {
+        failDeliveryOnce = false
+        throw new Error('database is locked')
+      }
+      return { value: transaction(db, write) }
+    },
     store: schedules.store,
     run: (_prompt, _cwd, options) => new Promise((resolve) => {
       notifyModel = options?.onModel ?? null
@@ -562,6 +576,7 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
     }),
     keep: (item) => { delivered.push(item) },
     delivered: () => {},
+    changed: () => { changes++ },
     now: () => now,
     later: () => 0,
     cancel: () => {},
@@ -583,13 +598,15 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
     const baseInfo = {
       ...initialState.info,
       model: 'kimi-k2.5',
-      modelValue: 'p1/kimi-k2.5',
+      modelValue: modelValue({ provider: 'p1', model: 'kimi-k2.5' }),
       models: [
-        { value: 'p1/kimi-k2.5', name: 'kimi-k2.5', group: 'Gateway' },
-        { value: 'p1/glm-5', name: 'glm-5', group: 'Gateway' },
-        { value: 'p1/qwen3-coder', name: 'qwen3-coder', group: 'Gateway' },
+        { value: modelValue({ provider: 'p1', model: 'kimi-k2.5' }), name: 'kimi-k2.5', group: 'Gateway' },
+        { value: modelValue({ provider: 'p1', model: 'glm-5' }), name: 'glm-5', group: 'Gateway' },
+        { value: modelValue({ provider: 'p1', model: 'vendor-b/qwen3-coder' }), name: 'vendor-b/qwen3-coder', group: 'Gateway' },
       ],
     }
+    assert.equal(expectedBackgroundModel(baseInfo), 'glm-5', 'decodes JSON [provider, model] picker values to select priority peer')
+    assert.equal(displayModelName('vendor-a/qwen3-coder', baseInfo), 'vendor-a/qwen3-coder', 'preserves slash namespaces in raw model IDs')
 
     // Stage A: Before first run, displays highest-priority background pool peer (`glm-5`, avoiding foreground `kimi-k2.5`).
     let viewState = reduce(initialState as State, { type: 'schedules_open', id: created.id })
@@ -620,14 +637,22 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
     return { container, handlers, baseInfo, viewState, initialRow }
   })
 
-  // Stage C: Run completes on spilled-over `qwen3-coder` -> persists lastModel in SQLite and delivers report with model.
-  finishRun!({ ok: true, text: '昨日共 6 个提交。', model: 'qwen3-coder' })
+  // Stage C1: First delivery write throws (`database is locked`) -> runningModel is cleared and changed() fires immediately!
+  const changesBeforeFail = changes
+  finishRun!({ ok: true, text: '昨日共 6 个提交。', model: 'vendor-b/qwen3-coder' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(runner.runningModelOf(created.id), null, 'clears runningModel when schedule.ran save fails')
+  assert.ok(changes > changesBeforeFail, 'notifies renderer when clearing runningModel on save failure')
+
+  // Stage C2: Retry after hold window commits cached outcome -> persists namespaced lastModel in SQLite and delivers report.
+  now += 60_000
+  runner.wake()
   await new Promise((resolve) => setImmediate(resolve))
 
-  assert.equal(delivered[0]?.model, 'qwen3-coder')
+  assert.equal(delivered[0]?.model, 'vendor-b/qwen3-coder')
   const reopenedStore = openScheduleStore({ db, now: () => now })
-  assert.equal(reopenedStore.get(created.id)?.lastModel, 'qwen3-coder', 'persists last_model across store reopen')
-  assert.equal(schedules.list()[0]?.lastModel, 'qwen3-coder')
+  assert.equal(reopenedStore.get(created.id)?.lastModel, 'vendor-b/qwen3-coder', 'persists last_model across store reopen')
+  assert.equal(schedules.list()[0]?.lastModel, 'vendor-b/qwen3-coder')
   assert.equal(schedules.list()[0]?.runningModel, undefined)
 
   withFakeDom(({ createContainer }) => {
@@ -639,10 +664,10 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
 
     const lastBadge = container.querySelector('.tp-head .session-model')
     assert.equal(lastBadge?.getAttribute('data-live'), 'false')
-    assert.match(lastBadge?.textContent ?? '', /上次使用qwen3-coder/)
-    assert.equal(container.querySelector('.fu-row .session-model-tag')?.textContent, 'qwen3-coder')
+    assert.match(lastBadge?.textContent ?? '', /上次使用vendor-b\/qwen3-coder/)
+    assert.equal(container.querySelector('.fu-row .session-model-tag')?.textContent, 'vendor-b/qwen3-coder')
 
-    // Delivered schedule report record also shows the model pill.
+    // Delivered schedule report record also shows the full namespaced model pill.
     const scheduleNote = recordedNote({
       taskId: `schedule:${created.id}`,
       runId: delivered[0]!.key,
@@ -654,16 +679,16 @@ test('scheduled sessions track live runningModel, persist lastModel across resta
       token: 't'.repeat(32),
     })
     const scheduleRecordEl = reportRecord({ reportId: 'sr-1', at: now, text: scheduleNote, after: 0 }, handlers) as unknown as FakeElement
-    assert.equal(scheduleRecordEl.querySelector('.delivered-row .session-model-tag')?.textContent, 'qwen3-coder')
+    assert.equal(scheduleRecordEl.querySelector('.delivered-row .session-model-tag')?.textContent, 'vendor-b/qwen3-coder')
   })
 
   runner.close()
   db.close()
 })
 
-test('providerForm renders stacked narrow field labels and syncs reorder button aria-labels on typing', () => {
+test('providerForm renders stacked narrow field labels and syncs reorder button aria-labels on typing and keepingInput rebuilds', () => {
   setLocale('zh-CN')
-  withFakeDom(() => {
+  withFakeDom(({ createContainer }) => {
     const handlers = new Proxy({}, { get: () => () => {} }) as unknown as Handlers
     const modelsState = {
       ...initialModels,
@@ -680,17 +705,31 @@ test('providerForm renders stacked narrow field labels and syncs reorder button 
       ],
       discovery: { busy: false, error: '', found: null, query: '', picked: [] },
     }
-    const form = providerForm(modelsState as unknown as State['models'], draft, null, handlers) as unknown as FakeElement
+    const container = createContainer()
+    container.replaceChildren(providerForm(modelsState as unknown as State['models'], draft, null, handlers) as unknown as FakeElement)
 
-    const fieldLabels = form.querySelectorAll('.model-field-label').map((el) => el.textContent)
+    const fieldLabels = container.querySelectorAll('.model-field-label').map((el) => el.textContent)
     assert.deepEqual(fieldLabels, ['上下文长度', '最大输出', '上下文长度', '最大输出'])
 
-    const secondIdInput = form.elements.namedItem('model-id-2')!
-    const upR2 = form.querySelector('[data-focus-key="model-up-2"]')!
+    const secondIdInput = container.querySelector('form')!.elements.namedItem('model-id-2')!
+    const upR2 = container.querySelector('[data-focus-key="model-up-2"]')!
     assert.match(upR2.getAttribute('aria-label') ?? '', /#2/)
 
     secondIdInput.value = 'qwen3-coder'
     secondIdInput.dispatchEvent('input')
     assert.match(upR2.getAttribute('aria-label') ?? '', /qwen3-coder/)
+
+    // Simulate adding a third row (draft still has row 2's id as '' in state, restored by keepingInput).
+    const draftWithAddedRow = {
+      ...draft,
+      nextKey: 4,
+      rows: [...draft.rows, { key: 3, id: '' }],
+    }
+    keepingInput(container as unknown as HTMLElement, () => {
+      container.replaceChildren(providerForm(modelsState as unknown as State['models'], draftWithAddedRow, null, handlers) as unknown as FakeElement)
+    })
+    assert.equal(container.querySelector('form')!.elements.namedItem('model-id-2')?.value, 'qwen3-coder')
+    assert.match(container.querySelector('[data-focus-key="model-up-2"]')?.getAttribute('aria-label') ?? '', /qwen3-coder/,
+      'rebuilds reorder button aria-label from keepingInput-restored value')
   })
 })

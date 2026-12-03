@@ -161,7 +161,6 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
 
   /** Done with a run: its report and notice queued and the run removed together. */
   function deliver(item: Run, { status, body, model }: Delivery): void {
-    const hadRunning = runningModels.delete(item.scheduleId)
     const made = change('schedule.ran', { key: item.key }, () => {
       const deleted = Number(deleteRun.run(item.key).changes) > 0
       if (deleted) {
@@ -170,6 +169,7 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
       }
       return deleted
     }).value
+    const hadRunning = runningModels.delete(item.scheduleId)
     emitDiagnostic({ event: 'state.changed', operation: 'schedule', stage: 'applied', reason: made ? 'normal' : 'idempotent',
       identities: { jobId: item.key, resourceId: item.scheduleId, generation: item.scheduleRevision }, metrics: { attempt: item.attempts } })
     if (made) {

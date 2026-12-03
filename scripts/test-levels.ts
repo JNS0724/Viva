@@ -145,6 +145,7 @@ export const testLevels = {
     'model-pool',
     'model-providers',
     'models-ipc',
+    'session-model-badges',
     'module-boundaries',
     'new-topic-actions',
     'paste',

@@ -1,20 +1,28 @@
 import { t } from '../../shared/i18n/translate.ts'
+import { parseModelValue } from '../../shared/model-value.ts'
 import { h } from './dom.ts'
 
 type ModelInfoSource = Pick<AgentInfo, 'models'>
 type PoolInfoSource = Pick<AgentInfo, 'model' | 'modelValue' | 'models'>
 
-/** Resolves a model ID or provider/model value to its unambiguous UI display name when available. */
+/**
+ * Resolves a raw model ID (which may contain `/` namespaces like `vendor/model`) or a JSON-encoded
+ * `[provider, model]` picker value to its unambiguous UI display name, preserving raw namespaces intact.
+ */
 export function displayModelName(rawModel: string | null | undefined, info?: ModelInfoSource): string | null {
   const trimmed = typeof rawModel === 'string' ? rawModel.trim() : ''
   if (!trimmed) return null
-  const matches = info?.models?.filter((item) => item.value === trimmed || item.value.endsWith(`/${trimmed}`)) ?? []
+  const encoded = parseModelValue(trimmed)
+  if (encoded) {
+    const exact = info?.models?.find((item) => item.value === trimmed)
+    return exact?.name.trim() || encoded.model
+  }
+  const matches = info?.models?.filter((item) => item.value === trimmed || parseModelValue(item.value)?.model === trimmed) ?? []
   if (matches.length > 0) {
     const names = new Set(matches.map((item) => item.name.trim()).filter(Boolean))
     if (names.size === 1) return [...names][0]!
   }
-  const slash = trimmed.indexOf('/')
-  return slash > 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed
+  return trimmed
 }
 
 /**
@@ -22,14 +30,15 @@ export function displayModelName(rawModel: string | null | undefined, info?: Mod
  * foreground provider (avoiding the foreground conversation's model), falling back to the foreground model.
  */
 export function expectedBackgroundModel(info: PoolInfoSource): string | null {
-  const modelValue = typeof info.modelValue === 'string' ? info.modelValue.trim() : ''
-  const slash = modelValue.indexOf('/')
-  if (slash > 0 && info.models?.length) {
-    const provider = modelValue.slice(0, slash)
-    const inProvider = info.models.filter((item) => item.value.startsWith(`${provider}/`))
+  const fg = typeof info.modelValue === 'string' ? parseModelValue(info.modelValue.trim()) : null
+  if (fg && info.models?.length) {
+    const inProvider = info.models.flatMap((item) => {
+      const parsed = parseModelValue(item.value)
+      return parsed?.provider === fg.provider ? [{ item, parsed }] : []
+    })
     if (inProvider.length > 0) {
-      const chosen = inProvider.find((item) => item.value !== modelValue) ?? inProvider[0]!
-      return chosen.name.trim() || chosen.value.slice(provider.length + 1)
+      const chosen = inProvider.find(({ parsed }) => parsed.model !== fg.model) ?? inProvider[0]!
+      return chosen.item.name.trim() || chosen.parsed.model
     }
   }
   const current = typeof info.model === 'string' ? info.model.trim() : ''

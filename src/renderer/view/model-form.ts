@@ -2,7 +2,7 @@ import { t } from '../../shared/i18n/translate.ts'
 import { DEFAULT_PROVIDER_MAX_REQUEST_MB } from '../../shared/provider-request-limits.ts'
 import type { ProviderForm } from '../model-actions.ts'
 import { shownDiscovered, type Discovery, type ModelDraft, type ModelRow } from '../model-state.ts'
-import { composedInput, h, label } from './dom.ts'
+import { composedInput, h, label, onFieldRestored } from './dom.ts'
 import { icon } from './icons.ts'
 
 /**
@@ -100,14 +100,16 @@ function modelRow(
   const idInput = h('input', {
     class: 'field mono', name: fieldName(row, 'id'), value: row.id, placeholder: 'kimi-k2.6', autocomplete: 'off', spellcheck: 'false',
     'aria-label': t('models.model.id'), 'data-version': version,
-    onInput: () => {
-      const current = idInput.value.trim()
-      const currentName = current || `#${rank}`
-      upBtn.setAttribute('aria-label', t('models.move.model.up.named', { model: currentName, rank }))
-      downBtn.setAttribute('aria-label', t('models.move.model.down.named', { model: currentName, rank }))
-      delBtn.setAttribute('aria-label', t('models.remove.model.named', { model: current || '—' }))
-    },
+    onInput: () => syncRowLabels(),
   })
+  const syncRowLabels = () => {
+    const current = idInput.value.trim()
+    const currentName = current || `#${rank}`
+    upBtn.setAttribute('aria-label', t('models.move.model.up.named', { model: currentName, rank }))
+    downBtn.setAttribute('aria-label', t('models.move.model.down.named', { model: currentName, rank }))
+    delBtn.setAttribute('aria-label', t('models.remove.model.named', { model: current || '—' }))
+  }
+  onFieldRestored(idInput, syncRowLabels)
   return h('div', { class: 'model-row' },
     h('span', { class: 'model-rank', 'data-primary': String(index === 0 && total > 1), 'aria-hidden': 'true', text: String(rank) }),
     idInput,

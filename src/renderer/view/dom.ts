@@ -28,6 +28,12 @@ const isCheckbox = (el: Element): el is HTMLInputElement => typeof HTMLInputElem
 
 type ComposingState = { active: boolean, deferred: (() => void) | null }
 const composingIn = new WeakMap<HTMLElement, ComposingState>()
+const restoredHooks = new WeakMap<Element, () => void>()
+
+/** Registers a callback invoked when `keepingInput` restores a saved value onto `el`. */
+export function onFieldRestored(el: Element, sync: () => void): void {
+  restoredHooks.set(el, sync)
+}
 
 function compositionOf(container: HTMLElement): ComposingState | null {
   if (typeof container.addEventListener !== 'function') return null
@@ -90,6 +96,7 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
       el.value = prior.value
       // A select drives what else the form shows; let it update as if picked again.
       if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change'))
+      restoredHooks.get(el)?.()
     }
   }
   if (!focus) return
