@@ -144,6 +144,7 @@ type Options = Pick<NodeMemoryRuntimeOptions, 'compute' | 'route' | 'readSession
   root: string
   hostNamespace?: string
   dailyNotes?: NodeMemoryRuntimeOptions['dailyNotes']
+  automaticSearchBudgetMs?: number
   embedding?: { modelRoot: string, runtimeRoot?: string }
   onChange?: NodeMemoryRuntimeOptions['changed']
   onContextUsed?: (notice: Omit<MemoryOwnerContextUsed, 'type' | 'protocol' | 'epoch'>) => void
@@ -245,7 +246,7 @@ function assembleOwner(options: Options, lock: ReturnType<typeof lockMemoryRoot>
       : undefined,
     diagnostics: options.diagnostics,
     ...(options.now ? { now: options.now } : {}),
-    ...(process.platform === 'win32' ? { automaticSearchBudgetMs: 600 } : {}),
+    ...(options.automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs: options.automaticSearchBudgetMs } : {}),
     dailyNotes: options.dailyNotes ?? true,
     ...(options.embedding ? { embedder: createMemoryEmbedder(options.embedding) } : {}),
     changed: change => { options.onChange?.(change) },

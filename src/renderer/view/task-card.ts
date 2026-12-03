@@ -105,17 +105,32 @@ export function taskCard(task: BackgroundTask, handlers: Handlers, now: number):
 
 /** Ended tasks restored from the last launch, put back under the message they hung from. */
 export function restoredTaskAnchors(state: Pick<State, 'taskCards' | 'messages' | 'tasks' | 'conversationId'> & { historyOffset?: number }): Array<{ taskId: string, at: number }> {
-  const hosted = new Set([...state.taskCards, ...state.messages.flatMap(message => [message.taskId, ...(message.cardsAfter ?? [])])])
+  if (state.tasks.list.length === 0) return []
+  const conversationId = String(state.conversationId)
+  const candidates = state.tasks.list.filter(task => task.host?.conversationId === conversationId
+    && Number.isSafeInteger(task.host.at) && task.host.at >= 0)
+  if (candidates.length === 0) return []
+  const hosted = hostedTaskIds(state)
   const total = (state.historyOffset ?? 0) + state.messages.length
-  return state.tasks.list.filter(task => task.host?.conversationId === String(state.conversationId)
-    && Number.isSafeInteger(task.host.at) && task.host.at >= 0 && !hosted.has(task.id))
+  return candidates.filter(task => !hosted.has(task.id))
     .toSorted((a, b) => a.host!.order - b.host!.order)
     .map(task => ({ taskId: task.id, at: Math.min(task.host!.at, total) }))
 }
 
+function hostedTaskIds(state: Pick<State, 'taskCards' | 'messages'>): Set<string> {
+  const hosted = new Set<string>(state.taskCards)
+  for (const message of state.messages) {
+    if (message.taskId) hosted.add(message.taskId)
+    if (message.cardsAfter) for (const id of message.cardsAfter) hosted.add(id)
+  }
+  return hosted
+}
+
 /** The tasks with a line in the conversation on screen. */
 export function cardedTasks(state: Pick<State, 'taskCards' | 'messages' | 'tasks' | 'conversationId'>): BackgroundTask[] {
-  const hosted = new Set([...state.taskCards, ...state.messages.flatMap(message => [message.taskId, ...(message.cardsAfter ?? [])]),
-    ...restoredTaskAnchors(state).map(anchor => anchor.taskId)])
-  return state.tasks.list.filter((task) => hosted.has(task.id))
+  if (state.tasks.list.length === 0) return []
+  const hosted = hostedTaskIds(state)
+  const conversationId = String(state.conversationId)
+  return state.tasks.list.filter(task => hosted.has(task.id)
+    || (task.host?.conversationId === conversationId && Number.isSafeInteger(task.host.at) && task.host.at >= 0))
 }

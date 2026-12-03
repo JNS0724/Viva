@@ -5,7 +5,7 @@ import type { MemoryOwnerConnection } from './remote-owner.ts'
 type SupervisorOptions = Parameters<typeof createMemoryOwnerSupervisor>[0]
 type Callbacks = NonNullable<SupervisorOptions['callbacks']>
 type Supervisor = ReturnType<typeof createMemoryOwnerSupervisor>
-type OwnerOptions = Pick<SupervisorOptions, 'root' | 'hostNamespace' | 'dailyNotes' | 'embedding'> & { callbacks?: Callbacks }
+type OwnerOptions = Pick<SupervisorOptions, 'root' | 'hostNamespace' | 'dailyNotes' | 'embedding' | 'automaticSearchBudgetMs'> & { callbacks?: Callbacks }
 
 type StandaloneOwner = ReturnType<typeof standaloneOwner>
 const byRoot = new Map<string, StandaloneOwner>()
@@ -64,6 +64,7 @@ function standaloneOwner(initial: OwnerOptions) {
           // activation has no model route or live memory RPCs before this attachment.
           if (settings.hostNamespace !== options.hostNamespace
             || settings.dailyNotes !== options.dailyNotes
+            || settings.automaticSearchBudgetMs !== options.automaticSearchBudgetMs
             || settings.embedding?.modelRoot !== options.embedding?.modelRoot
             || settings.embedding?.runtimeRoot !== options.embedding?.runtimeRoot) {
             await supervisor.close()

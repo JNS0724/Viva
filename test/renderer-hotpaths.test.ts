@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { initialState } from '../src/renderer/state.ts'
 import { traceItems, traceTail } from '../src/renderer/selectors.ts'
 import { isStarred, placeOf } from '../src/renderer/stars.ts'
+import { cardedTasks, restoredTaskAnchors } from '../src/renderer/view/task-card.ts'
 
 test('the trace tail preserves visible rows and original keys across missing references', () => {
   const state: State = { ...initialState,
@@ -63,4 +64,33 @@ test('saved message indexes count only finished messages and refresh on immutabl
   const starred = { ...state, review: { ...state.review, starKeys: ['one:0'] } }
   assert.equal(isStarred(starred, { segmentId: 'one', seq: 0 }), true)
   assert.equal(isStarred({ ...starred, review: { ...starred.review, starKeys: [] } }, { segmentId: 'one', seq: 0 }), false)
+})
+
+test('cardedTasks and restoredTaskAnchors skip message scans when there are no tasks', () => {
+  let reads = 0
+  const messages = new Proxy<State['messages']>(
+    Array.from({ length: 1_000 }, (_, i) => ({ id: `m${i}`, role: i % 2 ? 'assistant' : 'user', text: 'hi' })),
+    {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1
+        return Reflect.get(target, key, receiver)
+      },
+    },
+  )
+  const empty = { ...initialState, conversationId: 'conv', messages }
+  assert.deepEqual(cardedTasks(empty), [])
+  assert.deepEqual(restoredTaskAnchors(empty), [])
+  assert.equal(reads, 0)
+
+  const hostedTask = { id: 'hosted', title: 'Hosted', status: 'done', view: initialState } as unknown as BackgroundTask
+  const restoredTask = { id: 'restored', title: 'Restored', status: 'done', view: initialState, host: { conversationId: 'conv', at: 2, order: 1 } } as unknown as BackgroundTask
+  const otherTask = { id: 'other', title: 'Other', status: 'running', view: initialState, host: { conversationId: 'other-conv', at: 1, order: 2 } } as unknown as BackgroundTask
+  const withTasks: State = {
+    ...initialState,
+    conversationId: 'conv',
+    messages: [{ id: 'm0', role: 'user', text: 'run', taskId: 'hosted' }],
+    tasks: { ...initialState.tasks, list: [hostedTask, restoredTask, otherTask] },
+  }
+  assert.deepEqual(cardedTasks(withTasks).map(t => t.id), ['hosted', 'restored'])
+  assert.deepEqual(restoredTaskAnchors(withTasks), [{ taskId: 'restored', at: 1 }])
 })

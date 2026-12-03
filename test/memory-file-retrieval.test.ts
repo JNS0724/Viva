@@ -605,6 +605,26 @@ test('the automatic context deadline leaves a cold query worker warming until it
   } finally { release() }
 })
 
+test('a stalled keep-warm embedder is still bounded by the core warm-up deadline', async t => {
+  const { embedder } = encoder()
+  const { retrieval } = setup(t, [view('a', 'needle')], embedder)
+  assert.ok(await retrieval.prepareVectors())
+  const caller = new AbortController()
+  let signal: AbortSignal | undefined, release!: () => void
+  embedder.embedBatch = async (_inputs, infer) => { signal = infer; await new Promise<void>(resolve => { release = resolve }); return [unit(0)] }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pending = retrieval.search({ query: 'needle', automatic: true, allows, signal: caller.signal })
+  try {
+    assert.ok(signal)
+    caller.abort(new RequestTimeout())
+    t.mock.timers.tick(30_000)
+    await pending
+    assert.equal(signal.aborted, false)
+    t.mock.timers.tick(5_000)
+    assert.equal(signal.aborted, true)
+  } finally { release() }
+})
+
 test('vector preparation allows a corpus to exceed one inference deadline across completed batches', async t => {
   const { embedder } = encoder()
   const { retrieval, index } = setup(t, [view('a', 'first'), view('b', 'second'), view('c', 'third')], embedder)

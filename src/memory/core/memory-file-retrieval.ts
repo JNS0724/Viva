@@ -54,6 +54,8 @@ const sameVersion = (a: IndexedVersion, b: IndexedVersion) => a.workspace === b.
   && a.revision === b.revision && a.usageVersion === b.usageVersion && a.policyToken === b.policyToken
 export { memoryFileLexicalQuery } from './search-tokens.ts'
 
+const KEEP_WARM_DEADLINE_MS = 35_000
+
 /** Shared file retrieval over published index snapshots. No filesystem, database, transport or host state crosses this layer. */
 export function createMemoryFileRetrieval({ index, policy, workspaces, hash, embedder, resolveId, onStale, diagnostics, automaticSearchBudgetMs }: {
   index: MemoryFileIndex, policy: FileReadPolicy, workspaces(): string[], hash(text: string): string,
@@ -198,7 +200,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     catch (error) { if (!(error instanceof RequestTimeout) && !signal?.aborted) throw error }
     finally { budget.close() }
   }
-  function scopedController(signal?: AbortSignal, { keepWarm = false, deadline = true } = {}) {
+  function scopedController(signal?: AbortSignal, { keepWarm = false, deadlineMs = defaults.requestTimeoutMs }: { keepWarm?: boolean, deadlineMs?: number | null } = {}) {
     const controller = new AbortController()
     const abort = () => controller.abort()
     const parentAborted = () => {
@@ -206,7 +208,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     }
     signal?.addEventListener('abort', parentAborted, { once: true })
     if (signal?.aborted) parentAborted()
-    const timer = deadline ? setTimeout(abort, defaults.requestTimeoutMs) : undefined
+    const timer = deadlineMs !== null ? setTimeout(abort, deadlineMs) : undefined
     controllers.add(controller)
     return { controller, done() { clearTimeout(timer); signal?.removeEventListener('abort', parentAborted); controllers.delete(controller) } }
   }
@@ -226,7 +228,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     let complete = false, staged = 0
     const revision = publicationRevision
     preparing = true
-    const run = scopedController(signal, { deadline: false })
+    const run = scopedController(signal, { deadlineMs: null })
     // A large rebuild may take many batches. Each inference has its own deadline.
     const encodeBatch = async (inputs: readonly MemoryEmbeddingInput[]) => {
       const batch = scopedController(run.controller.signal)
@@ -298,7 +300,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
   async function boundedQuery(query: string, timeoutMs: number, signal?: AbortSignal, keepWarm = false) {
     clearTimeout(scheduledPreparation)
     scheduledPreparation = undefined
-    const run = scopedController(signal, { keepWarm, deadline: !keepWarm })
+    const run = scopedController(signal, { keepWarm, deadlineMs: keepWarm ? Math.max(defaults.requestTimeoutMs, KEEP_WARM_DEADLINE_MS) : defaults.requestTimeoutMs })
     activeQueries++
     // Let an already-started worker finish warming up after the foreground budget
     // expires. Cancellation, shutdown and the normal inference deadline still apply.
