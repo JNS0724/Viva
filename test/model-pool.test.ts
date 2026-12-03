@@ -280,4 +280,20 @@ test('candidate list order defines selection priority: idle top-priority models 
   const t2 = pool.pick({ candidates: tiered, preferredProvider: 'custom-a' })
   assert.deepEqual(t1, { provider: 'custom-a', model: 'tier1-a' })
   assert.deepEqual(t2, { provider: 'custom-a', model: 'tier1-b' }, 'equal explicit priority peers balance via rolling starts')
+
+  // 5. Cross-provider fallback applies row priority within each provider while balancing across backup providers' #1 models.
+  const multiProvider: readonly PoolCandidate[] = [
+    { provider: 'custom-primary', model: 'p-1' },
+    { provider: 'custom-backup-1', model: 'b1-top' },
+    { provider: 'custom-backup-1', model: 'b1-low' },
+    { provider: 'custom-backup-2', model: 'b2-top' },
+    { provider: 'custom-backup-2', model: 'b2-low' },
+  ]
+  pool.markRateLimited({ provider: 'custom-primary', model: 'p-1' }, { kind: 'account_quota' })
+  const fb1 = pool.pick({ candidates: multiProvider, preferredProvider: 'custom-primary', requireHealthy: true })
+  const fbLease1 = pool.acquire(fb1!)
+  fbLease1()
+  const fb2 = pool.pick({ candidates: multiProvider, preferredProvider: 'custom-primary', requireHealthy: true })
+  assert.deepEqual(fb1, { provider: 'custom-backup-1', model: 'b1-top' })
+  assert.deepEqual(fb2, { provider: 'custom-backup-2', model: 'b2-top' }, 'balances across healthy backup providers using each provider\'s #1 model')
 })

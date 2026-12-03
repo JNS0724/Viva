@@ -134,12 +134,13 @@ select.field { cursor: pointer; font-family: var(--font-sans); }
 
 /* A provider's models, one row each in priority order, and what 获取可用模型 found to pick from (view/model-form.ts). */
 /* One grid for every row, so the head's columns line up with the fields under it. */
-.model-rows { display: grid; grid-template-columns: 22px minmax(0, 1fr) 104px 104px auto auto; gap: 8px; align-items: center; }
+.model-rows { display: grid; grid-template-columns: 22px minmax(140px, 1fr) 96px 96px auto auto; gap: 8px; align-items: center; }
 .model-row { display: contents; }
 .model-row-head > .label { color: var(--ink-3); }
 .model-rank { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); text-align: right; user-select: none; }
 .model-rank[data-primary="true"] { color: var(--accent); font-weight: 700; }
 .model-row-actions { display: flex; align-items: center; gap: 4px; }
+.model-row-actions > .secret-del { width: 30px; height: 30px; }
 .model-image { align-items: center; white-space: nowrap; }
 .model-image input { margin-top: 0; }
 .model-pick { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
@@ -150,9 +151,23 @@ select.field { cursor: pointer; font-family: var(--font-sans); }
 .model-pick-item:hover { background: var(--raised); }
 .model-pick-item input { flex: none; accent-color: var(--accent); }
 
+@media (max-width: 960px) {
+  .model-rows { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+  .model-row-head { display: none; }
+  .model-row {
+    display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px 8px; align-items: center;
+    padding-bottom: 10px; border-bottom: 1px solid var(--line);
+  }
+  .model-row:last-child { padding-bottom: 0; border-bottom: none; }
+  .model-row > input:nth-child(2) { grid-column: 2 / 4; }
+  .model-row > .model-row-actions { grid-column: 4; grid-row: 1; justify-self: end; }
+  .model-row > input:nth-child(3) { grid-column: 2; }
+  .model-row > input:nth-child(4) { grid-column: 3; }
+  .model-row > .model-image { grid-column: 4; justify-self: start; }
+}
+
 @media (max-width: 720px) {
   .intro-pair { grid-template-columns: minmax(0, 1fr); }
-  .model-rows { grid-template-columns: 20px minmax(0, 1fr) 82px 82px auto auto; }
 }
 
 /* A row's fields beside its label (view/prepare-settings.ts). */

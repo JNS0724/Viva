@@ -370,12 +370,13 @@ export function createModelPool({
 
   interface CandidateRank {
     readonly priority: number | undefined
+    readonly providerOrder: number
     readonly order: number
   }
 
   function compareCandidatePriority(leftRank: CandidateRank, rightRank: CandidateRank): number {
     if (leftRank.priority === undefined && rightRank.priority === undefined) {
-      return leftRank.order - rightRank.order
+      return leftRank.providerOrder - rightRank.providerOrder
     }
     const prioA = leftRank.priority ?? Infinity
     const prioB = rightRank.priority ?? Infinity
@@ -388,6 +389,7 @@ export function createModelPool({
   ): { candidates: PoolCandidate[], ranks: Map<string, CandidateRank> } {
     const excluded = new Set(exclude.map(modelRouteKey))
     const seen = new Set<string>()
+    const providerCounts = new Map<string, number>()
     const result: PoolCandidate[] = []
     const ranks = new Map<string, CandidateRank>()
     for (const candidate of candidates) {
@@ -396,11 +398,13 @@ export function createModelPool({
       if (excluded.has(key) || seen.has(key)) continue
       seen.add(key)
       const order = result.length
+      const providerOrder = providerCounts.get(candidate.provider) ?? 0
+      providerCounts.set(candidate.provider, providerOrder + 1)
       const priority = candidate.priority !== undefined && Number.isFinite(candidate.priority)
         ? candidate.priority
         : undefined
       result.push(candidate)
-      ranks.set(key, { priority, order })
+      ranks.set(key, { priority, providerOrder, order })
     }
     return { candidates: result, ranks }
   }
@@ -454,7 +458,7 @@ export function createModelPool({
       }
     }
 
-    const fallbackRank: CandidateRank = { priority: undefined, order: Number.MAX_SAFE_INTEGER }
+    const fallbackRank: CandidateRank = { priority: undefined, providerOrder: Number.MAX_SAFE_INTEGER, order: Number.MAX_SAFE_INTEGER }
     const ranked = [...pool].sort((left, right) => {
       const a = stateOf(left, at)
       const b = stateOf(right, at)
@@ -540,7 +544,7 @@ export function createModelPool({
     const retryAt = earliestRetryAt(eligible, at)
     if (request.requireHealthy) return { ok: false, reason: 'all-cooling-down', ...(retryAt !== undefined ? { retryAt } : {}) }
 
-    const fallbackRank: CandidateRank = { priority: undefined, order: Number.MAX_SAFE_INTEGER }
+    const fallbackRank: CandidateRank = { priority: undefined, providerOrder: Number.MAX_SAFE_INTEGER, order: Number.MAX_SAFE_INTEGER }
     const rankedFallback = [...eligible].sort((left, right) => {
       const untilDiff = effectiveCooldownUntil(left, at) - effectiveCooldownUntil(right, at)
       if (untilDiff !== 0) return untilDiff

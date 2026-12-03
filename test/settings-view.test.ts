@@ -461,6 +461,7 @@ test('provider form reorders model priority up/down, preserves typed fields, and
     assert.ok(up2AfterFirstMove)
     assert.equal(up2AfterFirstMove.disabled, false)
     assert.equal(focused(), up2AfterFirstMove, 'retains focus on Move Up while row is at middle index')
+    assert.match(up2AfterFirstMove.getAttribute('aria-label') ?? '', /第 2 位|#2/, 'accessible name reflects updated priority rank')
 
     // Move row key=2 up once more (index 1 -> index 0): model-up-2 becomes disabled, so focus falls back to model-down-2!
     for (const fn of up2AfterFirstMove.listeners.get('click') ?? []) fn({})

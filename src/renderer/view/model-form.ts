@@ -77,9 +77,10 @@ function modelRow(
     class: 'field mono', name: fieldName(row, part), value: value ? String(value) : '', placeholder: hint ? String(hint) : '',
     inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false', 'aria-label': title, 'data-version': version,
   })
-  const rowName = row.id || `#${index + 1}`
+  const rank = index + 1
+  const rowName = row.id || `#${rank}`
   return h('div', { class: 'model-row' },
-    h('span', { class: 'model-rank', 'data-primary': String(index === 0 && total > 1), 'aria-hidden': 'true', text: String(index + 1) }),
+    h('span', { class: 'model-rank', 'data-primary': String(index === 0 && total > 1), 'aria-hidden': 'true', text: String(rank) }),
     h('input', {
       class: 'field mono', name: fieldName(row, 'id'), value: row.id, placeholder: 'kimi-k2.6', autocomplete: 'off', spellcheck: 'false',
       'aria-label': t('models.model.id'), 'data-version': version,
@@ -92,13 +93,13 @@ function modelRow(
     h('div', { class: 'model-row-actions' },
       h('button', {
         class: 'secret-del', type: 'button', disabled: index === 0,
-        title: t('models.move.model.up'), 'aria-label': t('models.move.model.up.named', { model: rowName }),
+        title: t('models.move.model.up'), 'aria-label': t('models.move.model.up.named', { model: rowName, rank }),
         'data-focus-key': `model-up-${row.key}`, 'data-focus-fallback': `model-down-${row.key}`,
         onClick: () => handlers.moveModelRow(row.key, -1, typedRows(form, draft)),
       }, icon('chevronUp', 14)),
       h('button', {
         class: 'secret-del', type: 'button', disabled: index === total - 1,
-        title: t('models.move.model.down'), 'aria-label': t('models.move.model.down.named', { model: rowName }),
+        title: t('models.move.model.down'), 'aria-label': t('models.move.model.down.named', { model: rowName, rank }),
         'data-focus-key': `model-down-${row.key}`, 'data-focus-fallback': `model-up-${row.key}`,
         onClick: () => handlers.moveModelRow(row.key, 1, typedRows(form, draft)),
       }, icon('chevron', 14)),
