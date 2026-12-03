@@ -232,8 +232,9 @@ async function checkConversation(win: SmokeAppWindow, outDir: string, expect: Ex
   })()`)
   await settle(win)
   let scrolled = await run(win, scrollThrough('#scroll', true, 400, '#thread [data-msg], #earlier [data-msg]', '#earlier .timeline-more:not([disabled])'))
-  if (IS_CI && (p95(scrolled.gaps) > BUDGET.frameP95Ms || (slowest([scrolled]).top[0] ?? 0) > BUDGET.frameMaxMs)) {
-    // Re-sample once on shared CI runners if an isolated hypervisor vCPU pause coincided with the 1s scroll window.
+  const firstSlowest = slowest([scrolled])
+  if (IS_CI && firstSlowest.slowWhileLoading === 0 && (p95(scrolled.gaps) > BUDGET.frameP95Ms || (firstSlowest.top[0] ?? 0) > BUDGET.frameMaxMs)) {
+    // Re-sample once on shared CI runners only when no pagination load caused the slow frame (isolated hypervisor vCPU pause).
     await run(win, `(() => { const el = document.querySelector('#scroll'); el.scrollTop = el.scrollHeight })()`)
     await settle(win)
     scrolled = await run(win, scrollThrough('#scroll', true, 400, '#thread [data-msg], #earlier [data-msg]', '#earlier .timeline-more:not([disabled])'))

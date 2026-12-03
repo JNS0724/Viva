@@ -24,6 +24,7 @@ type Options = {
   root: string
   hostNamespace?: string
   dailyNotes?: boolean
+  automaticSearchBudgetMs?: number
   embedding?: { modelRoot: string, runtimeRoot?: string }
   callbacks?: MemoryOwnerCallbacks
   onStatus?(state: MemoryOwnerState): void
@@ -50,10 +51,12 @@ function workerEntry() {
   return fileURLToPath(new URL('./owner-worker' + suffix, import.meta.url))
 }
 
-function resolveSettings({ root, hostNamespace, dailyNotes, embedding }: Options) {
-  return { root: path.resolve(root), hostNamespace, dailyNotes, ...(embedding ? {
-    embedding: { modelRoot: path.resolve(embedding.modelRoot), ...(embedding.runtimeRoot ? { runtimeRoot: path.resolve(embedding.runtimeRoot) } : {}) },
-  } : {}) }
+function resolveSettings({ root, hostNamespace, dailyNotes, automaticSearchBudgetMs, embedding }: Options) {
+  return { root: path.resolve(root), hostNamespace, dailyNotes,
+    ...(automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs } : {}),
+    ...(embedding ? {
+      embedding: { modelRoot: path.resolve(embedding.modelRoot), ...(embedding.runtimeRoot ? { runtimeRoot: path.resolve(embedding.runtimeRoot) } : {}) },
+    } : {}) }
 }
 
 /** The parent only provides transport and model callbacks. Exactly one confirmed child owns the root. */

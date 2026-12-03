@@ -27,6 +27,7 @@ const MAX_PHYSICAL_FILE_BYTES_BIGINT = BigInt(MAX_PHYSICAL_FILE_BYTES)
 const PHYSICAL_FILE_TIMEOUT_MS = process.platform === 'win32' ? 2_000 : 250
 const PHYSICAL_FILE_CONCURRENCY = 3
 const WIN32_TRANSIENT_OPEN_CODES = new Set(['EBUSY', 'EACCES', 'EPERM'])
+const WIN32_TRANSIENT_OPEN_ATTEMPTS = 6
 
 type PhysicalFileStat = {
   dev: bigint
@@ -61,13 +62,14 @@ function samePhysicalStat(cached: PhysicalFileStat, live: { dev: bigint, ino: bi
 }
 
 async function withWin32OpenRetry<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
     try {
       return await work()
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (process.platform !== 'win32' || !code || !WIN32_TRANSIENT_OPEN_CODES.has(code) || signal.aborted) throw error
+      if (process.platform !== 'win32' || !code || !WIN32_TRANSIENT_OPEN_CODES.has(code)
+        || attempt >= WIN32_TRANSIENT_OPEN_ATTEMPTS || signal.aborted) throw error
       await new Promise<void>(resolve => {
         const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
         const timer = setTimeout(done, 25)

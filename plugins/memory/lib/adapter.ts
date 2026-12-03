@@ -189,8 +189,16 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   }
   const ambientPool = (): AmbientPool | undefined => (ctx as unknown as { get?: (key: string) => AmbientPool | undefined }).get?.('vivaModelPool')
 
+  const configuredContextBudgetMs = typeof config.automaticContextBudgetMs === 'number' && config.automaticContextBudgetMs > 0
+    ? config.automaticContextBudgetMs
+    : undefined
+  const configuredSearchBudgetMs = configuredContextBudgetMs !== undefined
+    ? Math.max(1, configuredContextBudgetMs - (DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs - DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs))
+    : undefined
+
   let sessionPersistence: Context['sessionPersistence'] | undefined
   const connection = openPluginOwner({ root, hostNamespace: config.host ? 'viva' : undefined, embedding, dailyNotes: config.dailyNotes ?? true,
+    ...(configuredSearchBudgetMs !== undefined ? { automaticSearchBudgetMs: configuredSearchBudgetMs } : {}),
     callbacks: {
       async compute({ job, tools }, signal) {
         if (activeForegroundStreams > 0 && job.manual !== true && !yieldExempt) {
@@ -512,10 +520,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     if (!messages.length) return baseDecision
     if (process.env.VIVA_MEMORY_BENCHMARK_BYPASS_AUTO === '1') return baseDecision
 
-    const contextBudgetMs = typeof config.automaticContextBudgetMs === 'number' && config.automaticContextBudgetMs > 0
-      ? config.automaticContextBudgetMs
-      : (process.platform === 'win32' ? 650 : DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
-    const stepDeadlineAt = Date.now() + contextBudgetMs
+    const stepDeadlineAt = Date.now() + (configuredContextBudgetMs ?? DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
     const resolved = await resolveRecallForMessages(sessionId, agent.session.header.cwd, turn, messages, stepDeadlineAt, signal)
     if (signal.aborted) return baseDecision
 

@@ -20,6 +20,7 @@ const bootSchema = z.strictObject({
   hostNamespace: z.string().min(1).max(256).optional(),
   embedding: z.strictObject({ modelRoot: z.string().refine(path.isAbsolute), runtimeRoot: z.string().refine(path.isAbsolute).optional() }).optional(),
   dailyNotes: z.boolean().optional(),
+  automaticSearchBudgetMs: z.number().positive().optional(),
   preserveActiveTurns: z.boolean(),
 })
 const idSchema = z.string().min(1).max(256)

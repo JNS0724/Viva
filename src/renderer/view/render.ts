@@ -118,7 +118,11 @@ function latestQuestionTop(thread: HTMLElement, scroll: HTMLElement) {
 let renderedThreadInputs: unknown[] = []
 
 function threadInputs(thread: HTMLElement, state: State, now: number): unknown[] {
-  const tick = cardedTasks(state).length ? Math.floor(now / 1_000) : state.restored ? Math.floor(now / 60_000) : 0
+  const hasWorkingTurn = state.phase === 'working' && Boolean(state.turn)
+  const hasRunningCard = state.tasks.list.some(task => task.status === 'running')
+    && cardedTasks(state).some(task => task.status === 'running')
+  const tick = hasWorkingTurn ? Math.floor(now / 1_000)
+    : (hasRunningCard || state.restored) ? Math.floor(now / 60_000) : 0
   return [
     thread, localeRevision(), tick, state.initialization,
     state.phase, state.messages, state.historyOffset, state.thoughts, state.tools, state.modelCalls, state.timeline,
@@ -129,8 +133,8 @@ function threadInputs(thread: HTMLElement, state: State, now: number): unknown[]
 }
 
 /** Re-render the thread, then let the follower decide whether (and how far) to scroll. */
-function renderThreadFollowing(dom: Dom, state: State, handlers: Handlers, now: number) {
-  renderedThreadInputs = threadInputs(dom.thread, state, now)
+function renderThreadFollowing(dom: Dom, state: State, handlers: Handlers, now: number, inputs = threadInputs(dom.thread, state, now)) {
+  renderedThreadInputs = inputs
   // Stream updates grow retained text nodes even when the thread's direct children stay attached.
   renderThread(dom.thread, state, handlers, now, state.initialization)
   queueLayout(dom.thread, () => {
@@ -142,7 +146,7 @@ function renderThreadFollowing(dom: Dom, state: State, handlers: Handlers, now: 
 function renderThreadIfChanged(dom: Dom, state: State, handlers: Handlers, now: number) {
   const inputs = threadInputs(dom.thread, state, now)
   if (inputs.length === renderedThreadInputs.length && inputs.every((value, i) => value === renderedThreadInputs[i])) return
-  renderThreadFollowing(dom, state, handlers, now)
+  renderThreadFollowing(dom, state, handlers, now, inputs)
 }
 
 /** The drawer only depends on these slices; skipping identical renders keeps its scroll and hover state intact. */
