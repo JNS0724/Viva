@@ -65,7 +65,7 @@ export function createDshTaskSessions({
   noImagesMessage = () => 'Images are not supported',
 }: {
   preparePrompt?: (id: string, text: string, meta?: TaskDispatchMeta) => Promise<string>
-  selectTaskModel?: (request: { sessionId: string, prompt: string, resumed: boolean, hasImages?: boolean }) => Promise<void>
+  selectTaskModel?: (request: { sessionId: string, prompt: string, resumed: boolean, hasImages?: boolean }) => Promise<{ provider?: string, model?: string } | void>
   canSeeImages?: () => boolean
   noImagesMessage?: () => string
   connection: () => DshTaskSessionConnection
@@ -241,8 +241,12 @@ export function createDshTaskSessions({
       },
     }
     preparingPrompts.set(taskId, prep)
+    let selectedModel: { provider?: string, model?: string } | undefined
     try {
-      if (selectTaskModel) await selectTaskModel({ sessionId: taskId, prompt: rawPrompt, resumed: attachment.resumed, hasImages })
+      const picked = selectTaskModel
+        ? await selectTaskModel({ sessionId: taskId, prompt: rawPrompt, resumed: attachment.resumed, hasImages })
+        : undefined
+      if (picked && typeof picked === 'object') selectedModel = picked
       if (prep.cancelled || !current(taskId, attachment)) return
       text = await preparePrompt(taskId, text, effectiveMeta)
     } catch (error) {
@@ -253,6 +257,14 @@ export function createDshTaskSessions({
       if (preparingPrompts.get(taskId) === prep) preparingPrompts.delete(taskId)
     }
     if (prep.cancelled || !current(taskId, attachment)) return
+    if (selectedModel?.model) {
+      emit({
+        type: 'task_model',
+        taskId,
+        model: selectedModel.model,
+        ...(selectedModel.provider ? { provider: selectedModel.provider } : {}),
+      })
+    }
     attachment.resumed = true
     const prompt: readonly HostPromptBlock[] = images.length
       ? [...images.map(imageToBlock), ...(text ? [{ type: 'text' as const, text }] : [])]

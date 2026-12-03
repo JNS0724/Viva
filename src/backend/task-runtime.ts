@@ -72,7 +72,9 @@ const ENDED_STATUSES = new Set(['done', 'stopped', 'error'])
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TEXT_CHARS
 const isEnded = (entry: StoredTask | null | undefined) => Number.isFinite(entry?.endedAt)
-const summaryOf = ({ id, segmentId, title, words }: StoredTask) => ({ id, segmentId, title, words })
+const summaryOf = ({ id, segmentId, title, words, model }: StoredTask): TaskSummary => ({
+  id, segmentId, title, words, ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
+})
 const titleOf = (words: string) => {
   const line = words.trim().split('\n')[0]
   return line.length > MAX_TITLE_CHARS ? `${line.slice(0, MAX_TITLE_CHARS)}…` : line
@@ -483,7 +485,9 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     const persistedTerminalMessage = terminalMessage && terminalMessage.length <= MAX_TERMINAL_MESSAGE_CHARS ? terminalMessage : undefined
     const resultTruncated = registry.resultTruncatedOf(snapshot.taskId)
     const resultFromTerminal = registry.resultFromTerminalOf(snapshot.taskId)
+    const effectiveModel = snapshot.model ?? (typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : undefined)
     store.add({ ...entry, runId: snapshot.runId, endedAt: snapshot.endedAt, status: snapshot.status, resultKey: registry.resultKeyOf(snapshot.taskId), resultPreview: snapshot.resultPreview,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(resultTruncated ? { resultTruncated: true } : { resultTruncated: undefined }),
       ...(resultFromTerminal ? { resultFromTerminal: true } : { resultFromTerminal: undefined }),
       ...(persistedTerminalMessage ? { terminalMessage: persistedTerminalMessage } : { terminalMessage: undefined }) })
@@ -499,6 +503,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       : (!resultFromTerminal && Boolean(verifiedOutput?.complete) && persistedTranscript.length >= reportOutput.length && reportOutput.length > 0)
     const windowedOutput = windowReportOutput(reportOutput, { readable: durablyReadable })
     const report: ReportPayload = { taskId: snapshot.taskId, runId: snapshot.runId, title: snapshot.title, status: snapshot.status,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       host: typeof entry.next === 'string' ? entry.next : null, output: windowedOutput.text,
       ...(windowedOutput.truncated ? { outputTruncated: true } : {}), token: randomUUID().replaceAll('-', ''),
       // Its background, for a note given while the conversation is on another topic.
@@ -544,6 +549,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       const mark = typeof entry.runId === 'string' && entry.runId
         ? { mark: { runId: entry.runId, seq: seqOf(entry.id), revision: registry.revisionOf(entry.id) ?? 0 } } : {}
       const stands = registry.snapshotOf(entry.id)
+      const entryWithModel = stands?.model ? { ...entry, model: stands.model } : entry
       const status = stands?.status ?? (isEnded(entry) ? entry.status : 'interrupted')
       if (status === 'running' || status === 'waiting') {
         const waits = waitsOf(entry.id)
@@ -553,11 +559,11 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
           const arrival = waitArrivals.get(`${kind}:${wait[field]}`)
           return arrival?.taskId === entry.id ? { ...wait, requestedAt: arrival.at } : value
         }
-        return [{ task: restoredSummary(entry), status, endedAt: null, startedAt: stands?.startedAt ?? entry.startedAt ?? null, messages,
+        return [{ task: restoredSummary(entryWithModel), status, endedAt: null, startedAt: stands?.startedAt ?? entry.startedAt ?? null, messages,
           waits: { permissions: waits.permissions.map(wait => withArrival(wait, 'p', 'requestId')),
             questions: waits.questions.map(wait => withArrival(wait, 'q', 'questionId')) }, tools: registry.activeTools(entry.id), ...mark }]
       }
-      return [{ task: restoredSummary(entry), status, endedAt: stands?.endedAt ?? entry.endedAt ?? entry.startedAt ?? now(), messages, ...mark }]
+      return [{ task: restoredSummary(entryWithModel), status, endedAt: stands?.endedAt ?? entry.endedAt ?? entry.startedAt ?? now(), messages, ...mark }]
     })
   }
 
@@ -833,6 +839,19 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     if (event.type === 'task_end') {
       clearTaskWaitPlaces(taskId)
       return captureEnd(taskId, runId, event)
+    }
+    if (event.type === 'task_model') {
+      const assigned = typeof event.model === 'string' ? event.model.trim().slice(0, 200) : ''
+      const tracked = tasks.get(taskId)
+      if (assigned && tracked) tasks.set(taskId, { ...tracked, model: assigned })
+      depth += 1
+      try {
+        registry.receive(event)
+      } finally {
+        depth -= 1
+      }
+      if (depth === 0) pushQueued()
+      return
     }
     const waitKey = event.type === 'permission' && typeof event.requestId === 'string' ? `p:${event.requestId}`
       : event.type === 'task_question' && typeof event.questionId === 'string' ? `q:${event.questionId}` : null

@@ -80,14 +80,15 @@ const withTools = (view: ConversationView, tools: readonly ActiveTool[], at: num
 } : view)
 
 /**
- * What a task's card shows of its conversation: what it is doing now (its tool, or replying), and what it waits on
- * the user for (permission / question), worked out from its view. How it stands (status: running · waiting · done ·
- * stopped · error · interrupted, and when it started and ended) is its snapshot's alone (task-runtime.ts), never
- * worked out here.
+ * What a task's card shows of its conversation: what it is doing now (its tool, or replying), what model is running it,
+ * and what it waits on the user for (permission / question), worked out from its view. How it stands (status:
+ * running · waiting · done · stopped · error · interrupted, and when it started and ended) is its snapshot's alone
+ * (task-runtime.ts), never worked out here.
  */
 function settled(task: BackgroundTask): BackgroundTask {
   const asks = { permission: task.view.permission, question: task.view.question }
-  return { ...task, ...asks, now: LIVE.has(task.status) ? currentAction(task.view) : null }
+  const model = typeof task.model === 'string' && task.model.trim() ? task.model.trim() : undefined
+  return { ...task, ...asks, ...(model ? { model } : {}), now: LIVE.has(task.status) ? currentAction(task.view) : null }
 }
 
 export const liveTasks = (state: State): BackgroundTask[] => state.tasks.list.filter((task) => LIVE.has(task.status))
@@ -260,7 +261,8 @@ export function taskActions() {
   function made(state: State, snapshot: Untyped, opening: TaskOpening): State {
     const { task, words, images, hostSession = null } = opening
     if (!task) return state
-    const entry = settled({ ...task, runId: snapshot.runId, seq: snapshot.taskSeq ?? 0, revision: snapshot.revision, startedAt: snapshot.startedAt,
+    const entry = settled({ ...task, ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
+      runId: snapshot.runId, seq: snapshot.taskSeq ?? 0, revision: snapshot.revision, startedAt: snapshot.startedAt,
       endedAt: snapshot.endedAt, status: snapshot.status, waitingFor: snapshot.waitingFor,
       view: savedView([{ role: 'user', text: words, ...(images?.length ? { images } : {}) }], snapshot.startedAt) })
     const here = !state.newTopicPending && hostSession !== null && hostSession === (state.info.sessionId ?? null)
@@ -271,7 +273,11 @@ export function taskActions() {
   const ACTIONS: ActionHandlers = {
     tasks_list_folded: (state, { folded }) => withTasks(state, { listFolded: Boolean(folded) }),
 
-    task_update: (state, action) => takePiece(state, action, (taken) => inView(taken, action.taskId, { type: 'acp_update', update: action.update, at: action.at })),
+    task_update: (state, action) => takePiece(state, action, (taken) => {
+      const next = inView(taken, action.taskId, { type: 'acp_update', update: action.update, at: action.at })
+      const callModel = action.update.sessionUpdate === 'viva_model_call' ? action.update.call.model.trim() : ''
+      return callModel ? mapTask(next, action.taskId, (entry) => ({ ...entry, model: callModel })) : next
+    }),
     /**
      * How a task stands (task-runtime.ts). The one that begins a run comes before the run's first piece, with what it
      * begins with: a task new is made from it (its line in the conversation it was started from, when that is the one
@@ -289,7 +295,8 @@ export function taskActions() {
         ? ACTIONS.task_asked!(state, { taskId: task.id, text: opening.words, ...(opening.images?.length ? { images: opening.images } : {}), at: snapshot.startedAt }) : state
       // How it stands is the snapshot's, as it says it; what it is doing now its card works out from its view.
       return withTasks(begun, { list: begun.tasks.list.map((entry) => entry.id !== task.id ? entry : settled({
-        ...entry, status: snapshot.status, updatedAt: snapshot.updatedAt, startedAt: snapshot.startedAt,
+        ...entry, ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
+        status: snapshot.status, updatedAt: snapshot.updatedAt, startedAt: snapshot.startedAt,
         endedAt: snapshot.endedAt, waitingFor: snapshot.waitingFor, revision: snapshot.revision,
         runId: snapshot.runId, seq: Math.max(begun === state ? entry.seq ?? 0 : 0, snapshot.taskSeq ?? 0),
       })) })

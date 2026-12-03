@@ -44,10 +44,11 @@ export interface DeliveredScheduleRun {
   cwd: string
   status: 'done' | 'error'
   body: string
+  model?: string
 }
 
 /** What a run came to, to be kept: delivered (its answer, or that it kept failing), or another try later. */
-type Delivery = { kind: 'deliver', status: 'done' | 'error', body: string }
+type Delivery = { kind: 'deliver', status: 'done' | 'error', body: string, model?: string }
 type Outcome = Delivery | { kind: 'retry', attempts: number }
 
 interface Run { key: string, scheduleId: string, at: string, title: string, prompt: string, cwd: string, attempts: number, dueAt: number, scheduleRevision: number }
@@ -64,7 +65,7 @@ export interface ScheduleRunsDeps {
   apply?: Apply
   store: ScheduleStore
   /** Runs one prompt where nobody watches, in `cwd`. */
-  run: (prompt: string, cwd: string) => Promise<RunResult>
+  run: (prompt: string, cwd: string, options?: { onModel?: (model: string) => void }) => Promise<RunResult>
   /** Queues the completed run's report and notification inside the same transaction that removes `schedule_runs`. */
   keep: (item: DeliveredScheduleRun) => void
   /** That change kept: the effects queue may wake now. */
@@ -98,6 +99,7 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
    * for that try, whatever it said.
    */
   const outcomes = new Map<string, { revision: number, outcome: Outcome }>()
+  const runningModels = new Map<string, string>()
 
   const insertQueue = db.prepare(`INSERT INTO schedule_runs
     (key, schedule_id, at, title, prompt, cwd, attempts, due_at, schedule_revision) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
@@ -158,32 +160,49 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
   }
 
   /** Done with a run: its report and notice queued and the run removed together. */
-  function deliver(item: Run, { status, body }: Delivery): void {
+  function deliver(item: Run, { status, body, model }: Delivery): void {
+    const hadRunning = runningModels.delete(item.scheduleId)
     const made = change('schedule.ran', { key: item.key }, () => {
       const deleted = Number(deleteRun.run(item.key).changes) > 0
-      if (deleted) keep({ key: item.key, scheduleId: item.scheduleId, title: item.title, prompt: item.prompt, cwd: item.cwd, status, body })
+      if (deleted) {
+        if (model) store.noteRunModel(item.scheduleId, model)
+        keep({ key: item.key, scheduleId: item.scheduleId, title: item.title, prompt: item.prompt, cwd: item.cwd, status, body, ...(model ? { model } : {}) })
+      }
       return deleted
     }).value
     emitDiagnostic({ event: 'state.changed', operation: 'schedule', stage: 'applied', reason: made ? 'normal' : 'idempotent',
       identities: { jobId: item.key, resourceId: item.scheduleId, generation: item.scheduleRevision }, metrics: { attempt: item.attempts } })
-    if (made) delivered()
+    if (made) {
+      if (model || hadRunning) changed()
+      delivered()
+    } else if (hadRunning && !closed) {
+      changed()
+    }
   }
 
   /** What a run came to: no dsh (nothing to keep), or what to keep: its delivery, or another try later. */
-  function retry(item: Run, problem: string): Outcome {
+  function retry(item: Run, problem: string, model?: string): Outcome {
     const attempts = item.attempts + 1
     return attempts < MAX_ATTEMPTS ? { kind: 'retry', attempts }
-      : { kind: 'deliver', status: 'error', body: t('main.schedule-runs.failed', { value1: problem }) }
+      : { kind: 'deliver', status: 'error', body: t('main.schedule-runs.failed', { value1: problem }), ...(model ? { model } : {}) }
   }
 
   async function outcomeOf(item: Run): Promise<Outcome | 'unavailable' | 'superseded'> {
     if (closed || !runCurrent(item) || !scheduleCurrent(item)) return 'superseded'
     const pending = outcomes.get(item.key)
     if (pending?.revision === item.scheduleRevision) return pending.outcome
-    const result = await run(item.prompt, item.cwd)
+    const result = await run(item.prompt, item.cwd, {
+      onModel: (model) => {
+        if (closed || runningModels.get(item.scheduleId) === model) return
+        runningModels.set(item.scheduleId, model)
+        changed()
+      },
+    })
     if (closed || !runCurrent(item)) return 'superseded'
     if (!result.ok && result.unavailable) return 'unavailable'
-    const outcome: Outcome = result.ok ? { kind: 'deliver', status: 'done', body: result.text } : retry(item, result.problem)
+    const outcome: Outcome = result.ok
+      ? { kind: 'deliver', status: 'done', body: result.text, ...(result.model ? { model: result.model } : {}) }
+      : retry(item, result.problem, result.model)
     outcomes.set(item.key, { revision: item.scheduleRevision, outcome })
     return outcome
   }
@@ -222,17 +241,21 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
   /** false: dsh is not there. */
   async function runOne(item: Run): Promise<boolean> {
     return withDetachedOperation('schedule', async () => {
-      if (dropIfSuperseded(item)) return true
-      const outcome = await outcomeOf(item)
-      if (closed) return false
-      if (dropIfSuperseded(item)) return true
-      if (outcome === 'unavailable') {
-        emitDiagnostic({ event: 'operation.progress', operation: 'schedule', stage: 'waiting', reason: 'not_ready' })
-        return false
+      try {
+        if (dropIfSuperseded(item)) return true
+        const outcome = await outcomeOf(item)
+        if (closed) return false
+        if (dropIfSuperseded(item)) return true
+        if (outcome === 'unavailable') {
+          emitDiagnostic({ event: 'operation.progress', operation: 'schedule', stage: 'waiting', reason: 'not_ready' })
+          return false
+        }
+        if (outcome === 'superseded') return true
+        commit(item, outcome)
+        return true
+      } finally {
+        if (runningModels.delete(item.scheduleId) && !closed) changed()
       }
-      if (outcome === 'superseded') return true
-      commit(item, outcome)
-      return true
     }, { stage: item.attempts ? 'recovering' : 'dispatch',
       identities: { jobId: item.key, resourceId: item.scheduleId, generation: item.scheduleRevision,
         operationId: JSON.stringify([item.key, item.scheduleRevision]) }, metrics: { attempt: item.attempts } })
@@ -281,10 +304,13 @@ export function createScheduleRuns({ db, apply, store, run, keep, delivered, cha
 
   function close(): void {
     closed = true
+    runningModels.clear()
     arm()
   }
 
-  return { arm, wake, close }
+  const runningModelOf = (scheduleId: string): string | null => runningModels.get(scheduleId) ?? null
+
+  return { arm, wake, close, runningModelOf }
 }
 
 export type ScheduleRuns = ReturnType<typeof createScheduleRuns>

@@ -2,6 +2,7 @@ import { onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { reportRecordOf, scheduleIdOfTask } from '../../shared/task-report.ts'
 import { h } from './dom.ts'
+import { displayModelName, sessionModelTag } from './session-model.ts'
 import { statusMark } from './task-card.ts'
 
 /**
@@ -34,6 +35,7 @@ function setOpen(record: HTMLElement, body: HTMLElement, pre: HTMLElement, toggl
 export function reportRecord(kept: ReportRecord, handlers: Handlers): HTMLElement {
   const record = reportRecordOf(kept.text)
   const first = record?.tasks[0] ?? null
+  const model = displayModelName(first?.model)
   const scheduleId = first ? scheduleIdOfTask(first.taskId) : null
   const key = kept.reportId
   const more = record && record.tasks.length > 1 ? t('thread.report.more', { count: record.tasks.length - 1 }) : ''
@@ -52,6 +54,7 @@ export function reportRecord(kept: ReportRecord, handlers: Handlers): HTMLElemen
     h('div', { class: 'delivered-row' },
       statusMark('done'),
       first ? h('span', { class: 'task-name', text: `#${first.title}` }) : null,
+      model ? sessionModelTag(model) : null,
       more ? h('span', { class: 'delivered-more', text: more }) : null,
       h('span', { class: 'delivered-said', text: t(record?.inTurn ? 'thread.report.in.turn' : 'thread.report.own.turn') }),
       h('span', { class: 'delivered-when', text: clock(kept.at) }),

@@ -169,14 +169,14 @@ let renderedSchedulesPage: unknown[] = []
 
 /** The 后台 page depends on the tasks and on itself; a task at work changes it as it goes. */
 function renderTasksPageIfChanged(container: HTMLElement, state: State, handlers: Handlers, now: number) {
-  const inputs = [localeRevision(), state.tasks.list, state.tasks.page, state.tasks.listFolded, state.traceDetail]
+  const inputs = [localeRevision(), state.tasks.list, state.tasks.page, state.tasks.listFolded, state.traceDetail, state.info.models]
   if (inputs.every((value, i) => value === renderedTasksPage[i])) return
   renderedTasksPage = inputs
   renderTasksPage(container, state, handlers, now)
 }
 
 function renderSchedulesPageIfChanged(container: HTMLElement, state: State, handlers: Handlers, now: number) {
-  const inputs = [localeRevision(), state.schedules, state.schedules.open ? Math.floor(now / 60_000) : 0]
+  const inputs = [localeRevision(), state.schedules, state.info.model, state.info.modelValue, state.info.models, state.schedules.open ? Math.floor(now / 60_000) : 0]
   if (inputs.every((value, i) => value === renderedSchedulesPage[i])) return
   renderedSchedulesPage = inputs
   renderSchedulesPage(container, state, handlers, now)

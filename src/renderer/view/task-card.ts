@@ -3,6 +3,7 @@ import { permissionCard } from '../prompt-card.ts'
 import { formatListTime } from '../selectors.ts'
 import { taskPreview } from '../tasks-state.ts'
 import { h } from './dom.ts'
+import { displayModelName, sessionModelTag } from './session-model.ts'
 
 /**
  * A background task, said the same way everywhere (its line in the conversation, the island, the 后台 page):
@@ -52,7 +53,7 @@ const leads = () => ({ waiting: t('task.take.action'), interrupted: t('task.take
 
 /** The conversation's line shows status, not the task's streaming answer. Keep its node while those words agree. */
 export function taskCardInputs(task: BackgroundTask, now: number): readonly unknown[] {
-  return [task.id, task.title, task.status,
+  return [task.id, task.title, task.status, task.model ?? null,
     task.status === 'running' ? task.now : null,
     task.status === 'running' ? minutesSince(task.startedAt, now) : null,
     task.status === 'waiting' ? task.permission : null,
@@ -87,12 +88,14 @@ function inlineActions(task: BackgroundTask, handlers: Handlers): HTMLElement | 
  */
 export function taskCard(task: BackgroundTask, handlers: Handlers, now: number): View {
   const parts = partsOf(task, now)
+  const model = displayModelName(task.model)
   const line = h('button', {
     class: 'task-line task-card', type: 'button', 'data-status': task.status, 'data-task': task.id,
     title: t("task.open.background"), onClick: () => handlers.openTasks(task.id),
   },
   statusMark(task.status),
   h('span', { class: 'task-name', text: `#${task.title}` }),
+  model ? sessionModelTag(model) : null,
   h('span', { class: 'task-state', text: parts.said }),
   parts.line ? h('span', { class: 'task-line-text', text: parts.line }) : null,
   h('span', { class: 'task-line-go', text: leads()[task.status] ?? t("task.view.result") }))

@@ -16,6 +16,7 @@ import type { ReportState } from '../shared/steer.ts'
 
 export interface EndedTask {
   taskId: string, title: string, status: string, host: string | null, output: string, token?: string
+  model?: string | null
   outputTruncated?: boolean
   request?: string, topic?: string | null, startedAt?: number | null, by?: 'agent' | 'user' | 'schedule' | null
 }
@@ -34,6 +35,7 @@ export const reportsOf = (taskId: string): string => `${taskId}:`
 /** What a report keeps, from the moment the run ended: enough to word its note after a restart. */
 export interface ReportPayload {
   taskId: string, runId: string, title: string, status: string, host: string | null, output: string
+  model?: string | null
   cwd?: string | null
   outputTruncated?: boolean
   token?: string
@@ -115,6 +117,7 @@ function taskBlock(task: EndedTask, { fullOutput = false } = {}): string {
       : windowReportOutput(task.output).text
   return [
     `任务：「${task.title}」（${task.taskId}）`,
+    ...(task.model ? [`模型：${task.model}`] : []),
     ...(task.token ? [`${TOKEN_MARK}${task.token}`] : []),
     ...(task.topic ? [`来自话题：「${task.topic}」`] : []),
     ...(task.startedAt || task.by ? [`开始：${[task.startedAt ? when(task.startedAt) : '', task.by ? BY_WORDS[task.by] : ''].filter(Boolean).join('，')}`] : []),
@@ -167,6 +170,7 @@ export interface TaskReportsDeps {
 const endedOf = (effect: Effect<ReportPayload>): EndedTask => {
   const { payload } = effect
   return { taskId: payload.taskId, title: payload.title, status: payload.status, host: payload.host, output: payload.output, token: payload.token,
+    ...(payload.model ? { model: payload.model } : {}),
     ...(payload.outputTruncated ? { outputTruncated: true } : {}),
     request: payload.request ?? '', topic: payload.topic ?? null, startedAt: payload.startedAt ?? null, by: payload.by ?? null }
 }

@@ -24,15 +24,17 @@ function timeRefused(err: unknown): unknown {
   return err
 }
 
-const viewOf = (schedule: Schedule): ScheduleView => ({
+const viewOf = (schedule: Schedule, runningModel: string | null = null): ScheduleView => ({
   id: schedule.id, title: schedule.record.title, prompt: schedule.record.prompt, kind: schedule.record.kind,
   nextAt: schedule.record.scheduledAt, status: schedule.status === 'paused' ? 'paused' : 'active',
+  ...(schedule.lastModel ? { lastModel: schedule.lastModel } : {}),
+  ...(runningModel ? { runningModel } : {}),
 })
 
 /** The schedules' writes made by the user or the model, each an event (journal.ts); being run is schedule-runs.ts's. */
 const SCHEDULE_WRITES = Object.freeze(['create', 'update', 'setPaused', 'remove'] as const)
 
-export function createSchedules({ db, apply, emit, changed = () => {}, now = Date.now, newId = () => `p${crypto.randomUUID().slice(0, 8)}` }: {
+export function createSchedules({ db, apply, emit, changed = () => {}, runningModelOf = () => null, now = Date.now, newId = () => `p${crypto.randomUUID().slice(0, 8)}` }: {
   db: DatabaseSync
   /** The event core's apply: each write and its event together. Without it (tests), plain writes. */
   apply?: Apply
@@ -40,6 +42,8 @@ export function createSchedules({ db, apply, emit, changed = () => {}, now = Dat
   emit: (event: { type: 'schedule_propose', proposal: ScheduleProposal }) => void
   /** The list changed (the timer looks again; the window reloads it). */
   changed?: () => void
+  /** Active model of a schedule session currently executing in the background, when any. */
+  runningModelOf?: (scheduleId: string) => string | null
   now?: () => number
   newId?: () => string
 }) {
@@ -78,14 +82,14 @@ export function createSchedules({ db, apply, emit, changed = () => {}, now = Dat
     }
     proposals = new Map([...proposals].filter(([id]) => id !== proposalId))
     changed()
-    return viewOf(schedule)
+    return viewOf(schedule, runningModelOf(schedule.id))
   }
 
   function decline(proposalId: string): void {
     proposals = new Map([...proposals].filter(([id]) => id !== proposalId))
   }
 
-  const list = (): ScheduleView[] => store.list().map(viewOf)
+  const list = (): ScheduleView[] => store.list().map((schedule) => viewOf(schedule, runningModelOf(schedule.id)))
 
   function update(id: string, changes: { title?: string, prompt?: string, rule?: ScheduleRule, paused?: boolean }): ScheduleView {
     const { paused, ...rest } = changes
@@ -93,7 +97,7 @@ export function createSchedules({ db, apply, emit, changed = () => {}, now = Dat
     if (found && paused !== undefined) found = store.setPaused(id, paused)
     if (!found || found.status === 'ended') throw new Error(t('main.schedules.not.found'))
     changed()
-    return viewOf(found)
+    return viewOf(found, runningModelOf(found.id))
   }
 
   function remove(id: string): { deleted: boolean } {
