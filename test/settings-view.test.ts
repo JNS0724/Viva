@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { renderSettings } from '../src/renderer/view/settings.ts'
 import { renderModelPicker } from '../src/renderer/view/model-picker.ts'
+import { h, keepingInput } from '../src/renderer/view/dom.ts'
 
 interface FakeAttrMap {
   [key: string]: string | undefined
@@ -483,5 +484,15 @@ test('provider form reorders model priority up/down, preserves typed fields, and
       submittedModels.map(m => [m.id, m.image]),
       [['m-flagship', true], ['m-first', false], ['m-second', false]],
     )
+
+    // Named <button name="..."> controls (e.g. memory-files-panel Back button) also keep focus across keepingInput rebuilds.
+    const host = createContainer()
+    keepingInput(host, () => host.replaceChildren(h('button', { type: 'button', name: 'memory-file-back', text: 'Back' })))
+    const backBtn = (host as unknown as FakeElement).querySelector('[name="memory-file-back"]')
+    assert.ok(backBtn)
+    backBtn.focus()
+    keepingInput(host, () => host.replaceChildren(h('button', { type: 'button', name: 'memory-file-back', text: 'Back' })))
+    const rebuiltBackBtn = (host as unknown as FakeElement).querySelector('[name="memory-file-back"]')
+    assert.equal(focused(), rebuiltBackBtn, 'retains focus on named buttons across keepingInput rebuilds')
   })
 })

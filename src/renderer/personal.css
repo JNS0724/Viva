@@ -153,11 +153,11 @@ select.field { cursor: pointer; font-family: var(--font-sans); }
 
 @media (max-width: 960px) {
   .model-rows { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
-  .model-row-head { display: none; }
   .model-row {
     display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px 8px; align-items: center;
     padding-bottom: 10px; border-bottom: 1px solid var(--line);
   }
+  .model-row.model-row-head { display: none; }
   .model-row:last-child { padding-bottom: 0; border-bottom: none; }
   .model-row > input:nth-child(2) { grid-column: 2 / 4; }
   .model-row > .model-row-actions { grid-column: 4; grid-row: 1; justify-self: end; }

@@ -296,4 +296,31 @@ test('candidate list order defines selection priority: idle top-priority models 
   const fb2 = pool.pick({ candidates: multiProvider, preferredProvider: 'custom-primary', requireHealthy: true })
   assert.deepEqual(fb1, { provider: 'custom-backup-1', model: 'b1-top' })
   assert.deepEqual(fb2, { provider: 'custom-backup-2', model: 'b2-top' }, 'balances across healthy backup providers using each provider\'s #1 model')
+
+  // 6. A text-only row ahead of a vision row in one backup provider does not starve it against another backup provider,
+  //    and built-in deepseek-official models continue balancing evenly.
+  const mixedVisionBackups: readonly PoolCandidate[] = [
+    { provider: 'custom-primary', model: 'p-text', supportsImage: false },
+    { provider: 'custom-backup-a', model: 'ba-text', supportsImage: false },
+    { provider: 'custom-backup-a', model: 'ba-vision', supportsImage: true },
+    { provider: 'custom-backup-b', model: 'bb-vision', supportsImage: true },
+  ]
+  const v1 = pool.pick({ candidates: mixedVisionBackups, preferredProvider: 'custom-primary', modality: 'require-image' })
+  const vl1 = pool.acquire(v1!)
+  vl1()
+  const v2 = pool.pick({ candidates: mixedVisionBackups, preferredProvider: 'custom-primary', modality: 'require-image' })
+  assert.deepEqual(v1, { provider: 'custom-backup-a', model: 'ba-vision' })
+  assert.deepEqual(v2, { provider: 'custom-backup-b', model: 'bb-vision' })
+
+  const stockPool = createModelPool({ now: () => now })
+  const stockCandidates: readonly PoolCandidate[] = [
+    { provider: 'deepseek-official', model: 'deepseek-flash' },
+    { provider: 'deepseek-official', model: 'deepseek-reasoner' },
+  ]
+  const s1 = stockPool.pick({ candidates: stockCandidates, preferredProvider: 'deepseek-official' })
+  const sl1 = stockPool.acquire(s1!)
+  sl1()
+  const s2 = stockPool.pick({ candidates: stockCandidates, preferredProvider: 'deepseek-official' })
+  assert.deepEqual(s1, { provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.deepEqual(s2, { provider: 'deepseek-official', model: 'deepseek-reasoner' }, 'built-in DeepSeek models keep equal load balancing')
 })

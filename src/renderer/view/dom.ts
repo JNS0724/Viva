@@ -74,14 +74,12 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
   }
   if (composition) composition.deferred = null
   const saved = new Map(fieldsIn(container).map((el) => [el.name, { value: el.value, checked: isCheckbox(el) && el.checked, version: el.dataset.version }]))
-  const active = container.contains(document.activeElement) ? document.activeElement as HTMLElement | null : null
-  const isField = Boolean(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT') && (active as Field).name)
-  const activeField = isField ? active as Field : null
-  const typed = activeField && 'selectionStart' in activeField ? activeField as HTMLInputElement | HTMLTextAreaElement : null
-  const focus = activeField
-    ? { kind: 'field' as const, name: activeField.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null }
-    : active && 'dataset' in active && active.dataset.focusKey
-      ? { kind: 'control' as const, key: active.dataset.focusKey, fallback: active.dataset.focusFallback ?? null }
+  const active = container.contains(document.activeElement) ? document.activeElement as (Field | HTMLButtonElement) | null : null
+  const typed = active && 'selectionStart' in active ? active as HTMLInputElement | HTMLTextAreaElement : null
+  const focus = active && 'dataset' in active && active.dataset.focusKey
+    ? { kind: 'control' as const, key: active.dataset.focusKey, fallback: active.dataset.focusFallback ?? null }
+    : active?.name
+      ? { kind: 'named' as const, name: active.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null }
       : null
   rebuild()
   for (const el of fieldsIn(container)) {
@@ -106,8 +104,8 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
     if (target && !isDisabled(target)) target.focus()
     return
   }
-  const target = container.querySelector<Field>(`[name="${CSS.escape(focus.name)}"]`)
-  if (!target) return
+  const target = container.querySelector<Field | HTMLButtonElement>(`[name="${CSS.escape(focus.name)}"]`)
+  if (!target || ('disabled' in target && target.disabled)) return
   target.focus()
   if (typeof focus.start === 'number' && 'setSelectionRange' in target) target.setSelectionRange(focus.start, focus.end)
 }
