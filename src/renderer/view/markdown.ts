@@ -174,11 +174,25 @@ function lexed(text: string): { tokens: Token[], links: string } | null {
 /** Whether two tokens are the same in every field, nested tokens, list and table fields included. */
 function sameToken(a: unknown, b: unknown): boolean {
   if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameToken(a[i], b[i])) return false
+    return true
+  }
+  if (Array.isArray(b)) return false
   const left = a as Record<string, unknown>
   const right = b as Record<string, unknown>
-  const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every((key) => sameToken(left[key], right[key]))
+  if (left.type !== right.type || left.raw !== right.raw) return false
+  let leftCount = 0
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) continue
+    leftCount++
+    if (!Object.hasOwn(right, key) || !sameToken(left[key], right[key])) return false
+  }
+  let rightCount = 0
+  for (const key in right) if (Object.hasOwn(right, key)) rightCount++
+  return leftCount === rightCount
 }
 
 /** A fenced or indented code block (marked's token union has a generic member, so the type alone does not narrow it). */
@@ -213,7 +227,7 @@ function paragraph(token: Tokens.Paragraph, ctx: Context, before?: BuiltBlock): 
     for (const node of part.nodes) node.remove()
   }
   // The streaming caret is owned by thread.ts and stays after the paragraph's text.
-  const caret = el.querySelector('.caret')
+  const caret = el.lastElementChild?.classList.contains('caret') ? el.lastElementChild : el.querySelector('.caret')
   for (const next of tokens.slice(same)) {
     const nodes = [...inlineParts([next], ctx)].map(buildPart)
     for (const node of nodes) el.insertBefore(node, caret)
@@ -238,7 +252,8 @@ function grown(before: BuiltBlock | undefined, token: Token, ctx: Context): Buil
   const code = (before.nodes[0] as Element | undefined)?.querySelector('code')
   if (!code) return null
   const added = token.text.slice(old.text.length)
-  if (added) code.insertBefore(document.createTextNode(added), code.querySelector('.caret'))
+  const caret = code.lastElementChild?.classList.contains('caret') ? code.lastElementChild : code.querySelector('.caret')
+  if (added) code.insertBefore(document.createTextNode(added), caret)
   return { token, nodes: before.nodes }
 }
 
@@ -267,10 +282,27 @@ export function streamMarkdown(previous: MarkdownStream | null, input: string, c
     if (i < same) return before[i]
     return (i === read.tokens.length - 1 && i === same ? grown(before[i], token, ctx) : null) ?? built(token, ctx)
   })
-  const wanted = new Set(blocks.flatMap((block) => block.nodes))
-  for (const node of [...el.childNodes]) if (!wanted.has(node)) node.remove()
+  let anchor: ChildNode | null = null
+  for (let i = same - 1; i >= 0; i--) {
+    const nodes = blocks[i].nodes
+    if (nodes.length > 0) {
+      const candidate = nodes[nodes.length - 1]
+      if (candidate.parentNode === el) anchor = candidate
+      break
+    }
+  }
+  const reconcileFrom = anchor ? same : 0
+  const wanted = new Set<ChildNode>()
+  for (let i = reconcileFrom; i < blocks.length; i++) {
+    for (const node of blocks[i].nodes) wanted.add(node)
+  }
+  for (let node = anchor ? anchor.nextSibling : el.firstChild; node;) {
+    const next = node.nextSibling
+    if (!wanted.has(node)) node.remove()
+    node = next
+  }
   // In order, moving none that is already in place (a moved node is laid out again).
-  let cursor: ChildNode | null = el.firstChild
+  let cursor: ChildNode | null = anchor ? anchor.nextSibling : el.firstChild
   for (const node of wanted) {
     if (node === cursor) cursor = cursor.nextSibling
     else el.insertBefore(node, cursor)
@@ -485,10 +517,23 @@ export async function revealMarkdown(target: HTMLElement, button: HTMLButtonElem
   }
 }
 
+const CARET_HOST_SELECTOR = 'p, li, h3, h4, h5, pre code, td, th'
+
+function lastCaretCandidate(node: Element): Element | null {
+  for (let child = node.lastElementChild; child; child = child.previousElementSibling) {
+    const nested = lastCaretCandidate(child)
+    if (nested) return nested
+  }
+  return node.matches(CARET_HOST_SELECTOR) ? node : null
+}
+
 /** Where a typing caret goes: after the last text in the answer, not below it. */
 export function caretHost(root: HTMLElement): Element {
-  const candidates = root.querySelectorAll('p, li, h3, h4, h5, pre code, td, th')
-  return candidates[candidates.length - 1] ?? root
+  for (let child = root.lastElementChild; child; child = child.previousElementSibling) {
+    const found = lastCaretCandidate(child)
+    if (found) return found
+  }
+  return root
 }
 
 /** Localize generated labels without detaching source text, selection ranges or accessibility identities. */

@@ -38,6 +38,7 @@ const CARD_MAID_PX = 96
 type Look = { latest: boolean, streams?: Map<string, MarkdownStream> }
 /** Per view, the answers being typed out (markdown.ts streamMarkdown): each frame draws only what changed. */
 const containerStreams = new WeakMap<HTMLElement, Map<string, MarkdownStream>>()
+const streamCarets = new WeakMap<HTMLElement, HTMLElement>()
 
 const cardMaids: MaidSlots = new Map()
 
@@ -127,19 +128,31 @@ function typeOn(message: ThreadMessage, handlers: Handlers, look: Look, before: 
   const drawn = streamMarkdown(stream, visibleText(message.text, message.shown), { openLink: handlers.openLink, image: null })
   look.streams.set(message.id, drawn)
   if (drawn.el !== el) return false
-  const caret = el.querySelector('.caret')
+  let caret = streamCarets.get(el)
+  if (!caret) caret = el.querySelector<HTMLElement>('.caret') ?? undefined
   const host = caretHost(el)
-  if (caret?.parentElement !== host) host.append(caret ?? h('span', { class: 'caret', 'aria-hidden': 'true' }))
+  if (caret?.parentElement !== host) {
+    caret ??= h('span', { class: 'caret', 'aria-hidden': 'true' })
+    host.append(caret)
+  }
+  streamCarets.set(el, caret)
   return true
 }
 
 function assistantView(message: ThreadMessage, handlers: Handlers, traceReady: boolean, look: Look) {
   const typing = message.open || (message.shown ?? message.text.length) < message.text.length
   const text = answerText(message, handlers, look)
-  text.querySelector('.caret')?.remove()
-  if (typing) caretHost(text).append(h('span', { class: 'caret', 'aria-hidden': 'true' }))
-  // A long answer folds once it is no longer the latest: the one being read stays whole.
-  else if (!look.latest) foldTall(text, foldKey(message))
+  const priorCaret = streamCarets.get(text) ?? text.querySelector<HTMLElement>('.caret')
+  priorCaret?.remove()
+  if (typing) {
+    const caret = priorCaret ?? h('span', { class: 'caret', 'aria-hidden': 'true' })
+    caretHost(text).append(caret)
+    streamCarets.set(text, caret)
+  } else {
+    streamCarets.delete(text)
+    // A long answer folds once it is no longer the latest: the one being read stays whole.
+    if (!look.latest) foldTall(text, foldKey(message))
+  }
   return h('div', { class: 'msg-agent' },
     h('div', { class: 'msg-body' },
       text,
