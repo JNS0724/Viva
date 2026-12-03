@@ -1,7 +1,7 @@
 import { onLocaleChange, localeRevision } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { reachedRecentEnd } from '../earlier-state.ts'
-import { earlierRows, formatListTime, workspaceName, type EarlierRow } from '../selectors.ts'
+import { earlierRowsBySegment, formatListTime, workspaceName, type EarlierRow } from '../selectors.ts'
 import { isBusy } from '../state.ts'
 import { rowPlace } from '../stars.ts'
 import { topicBlocks, topicStart, topicTitle, turnsOf } from '../topics.ts'
@@ -198,16 +198,11 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
   const { earlier } = state
   const { parentId } = state.topic
   const last = earlier.segments.at(-1)
-  const rows = earlierRows(earlier, { currentCwd: state.info.cwd || null, now, currentContinues: Boolean(last && parentId === last.id) })
+  const { bySegment, tail, hasRows } = earlierRowsBySegment(earlier, { currentCwd: state.info.cwd || null, now, currentContinues: Boolean(last && parentId === last.id) })
   const blocks = topicBlocks(earlier.segments, parentId)
-  const blockOf = new Map(blocks.flatMap((block, i) => block.segments.map((segment) => [segment.id, i])))
-  const grouped: EarlierRow[][] = blocks.map(() => [])
-  const tail: EarlierRow[] = []
-  for (const row of rows) {
-    const i = row.segment === null ? undefined : blockOf.get(row.segment)
-    if (i === undefined) tail.push(row)
-    else grouped[i].push(row)
-  }
+  const grouped: ReadonlyArray<EarlierRow>[] = blocks.map(block => block.segments.length === 1
+    ? (bySegment.get(block.segments[0].id) ?? [])
+    : block.segments.flatMap(segment => bySegment.get(segment.id) ?? []))
   const options = { now, busy: isBusy(state) || state.switching }
   // Scrolling up reads back the recent part only; what is older is read in 回顾 (view/review.ts), by day.
   const more = !earlier.hasMore || earlier.segments.length === 0 ? null
@@ -233,7 +228,7 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
     blockCache.set(key, { inputs, views })
     return views
   })
-  container.hidden = rows.length === 0
+  container.hidden = !hasRows
   const nodes = [more, ...views, ...rowViews(tail, handlers)].filter((view): view is Node | string => Boolean(view))
   earlierViews.set(container, { inputs, nodes, blocks: blockCache, rows: rowCache })
   reconcileChildren(container, [...nodes, ...startLine(topicStart(state), handlers, options)].filter((view): view is Node | string => Boolean(view)))

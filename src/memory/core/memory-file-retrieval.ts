@@ -298,7 +298,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
   async function boundedQuery(query: string, timeoutMs: number, signal?: AbortSignal, keepWarm = false) {
     clearTimeout(scheduledPreparation)
     scheduledPreparation = undefined
-    const run = scopedController(signal, { keepWarm })
+    const run = scopedController(signal, { keepWarm, deadline: !keepWarm })
     activeQueries++
     // Let an already-started worker finish warming up after the foreground budget
     // expires. Cancellation, shutdown and the normal inference deadline still apply.
@@ -483,7 +483,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
             const queryBudget = request.automatic
               ? Math.min(Math.round(defaults.automaticVectorTimeoutMs * budgetScale), searchBudgetMs - defaults.automaticResultReserveMs - (performance.now() - startedAt))
               : defaults.automaticQueryTimeoutMs
-            const output = queryBudget > 0 ? await boundedQuery(request.query, queryBudget, request.signal, request.automatic) : null
+            const output = queryBudget > 0 ? await boundedQuery(request.query, queryBudget, request.signal, true) : null
             if (output?.[0] && !run.controller.signal.aborted) {
               const scoreDeadline = performance.now() + verificationBudget(40, defaults.automaticQueryTimeoutMs)
               const page = await index.vectorCandidates(output[0], space(), scope, candidateProbe(candidates),

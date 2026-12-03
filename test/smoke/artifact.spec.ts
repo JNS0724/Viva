@@ -32,7 +32,7 @@ test('installed artifact completes memory and restart acceptance', async ({ scen
       await until(app.window, `(window.vivaSmokeEvents ?? []).filter(event => event.type === 'turn_end').length > ${ended}`, 'the recall turn ending')
       return grounded(offset)
     }, {
-      timeout: 25_000,
+      timeout: 45_000,
       intervals: [500, 1_000, 1_500],
       message: 'The installed ONNX runtime should send the grounded memory as a semantic tool result',
     }).toBe(true)

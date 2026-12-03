@@ -134,10 +134,11 @@ const segmentRows = new WeakMap<Segment, { day: number, locale: number, beforeDa
  * by topic (topics.js); a directory line says whether the conversation went on there (`continues`).
  * @param earlier earlier-state.js
  */
-export function earlierRows(earlier: State['earlier'], { currentCwd = null, now = Date.now(), currentContinues = false }: {
+export function earlierRowsBySegment(earlier: State['earlier'], { currentCwd = null, now = Date.now(), currentContinues = false }: {
   currentCwd?: string | null, now?: number, currentContinues?: boolean,
-} = {}): EarlierRow[] {
-  const rows: EarlierRow[] = []
+} = {}): { bySegment: Map<string, readonly EarlierRow[]>, tail: EarlierRow[], hasRows: boolean } {
+  const bySegment = new Map<string, readonly EarlierRow[]>()
+  let hasRows = false
   let lastDay: string | null = null
   let lastCwd: string | null = null
   const today = startOfDay(now)
@@ -145,7 +146,8 @@ export function earlierRows(earlier: State['earlier'], { currentCwd = null, now 
     const continues = i > 0 && segment.parentId === earlier.segments[i - 1].id
     const cached = segmentRows.get(segment)
     if (cached && cached.locale === localeRevision() && cached.day === today && cached.beforeDay === lastDay && cached.beforeCwd === lastCwd && cached.continues === continues) {
-      for (const row of cached.rows) rows.push(row)
+      bySegment.set(segment.id, cached.rows)
+      if (cached.rows.length > 0) hasRows = true
       lastDay = cached.lastDay
       lastCwd = cached.lastCwd
       return
@@ -183,9 +185,24 @@ export function earlierRows(earlier: State['earlier'], { currentCwd = null, now 
       own.push(...(recordsByAfter.get(before) ?? []))
     }
     segmentRows.set(segment, { locale: localeRevision(), day: today, beforeDay, beforeCwd, continues, rows: own, lastDay, lastCwd })
-    for (const row of own) rows.push(row)
+    bySegment.set(segment.id, own)
+    if (own.length > 0) hasRows = true
   })
-  if (currentCwd && lastCwd && currentCwd !== lastCwd) rows.push({ kind: 'workdir', cwd: currentCwd, continues: currentContinues, segment: null })
+  const tail: EarlierRow[] = []
+  if (currentCwd && lastCwd && currentCwd !== lastCwd) {
+    tail.push({ kind: 'workdir', cwd: currentCwd, continues: currentContinues, segment: null })
+    hasRows = true
+  }
+  return { bySegment, tail, hasRows }
+}
+
+export function earlierRows(earlier: State['earlier'], options: {
+  currentCwd?: string | null, now?: number, currentContinues?: boolean,
+} = {}): EarlierRow[] {
+  const { bySegment, tail } = earlierRowsBySegment(earlier, options)
+  const rows: EarlierRow[] = []
+  for (const part of bySegment.values()) for (const row of part) rows.push(row)
+  for (const row of tail) rows.push(row)
   return rows
 }
 
