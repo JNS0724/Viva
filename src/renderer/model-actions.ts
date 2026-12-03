@@ -48,6 +48,7 @@ export function createModelActions({ api, getState, dispatch, errorMessage }: Pi
     closeProviderForm: () => dispatch({ type: 'models_draft_close' }),
     addModelRow: () => dispatch({ type: 'models_row_add' }),
     removeModelRow: (key: number) => dispatch({ type: 'models_row_remove', key }),
+    moveModelRow: (key: number, delta: -1 | 1, rows?: readonly ModelRow[]) => dispatch({ type: 'models_row_move', key, delta, rows }),
     /** The form's provider saved: added, or the one edited changed. */
     saveProvider(form: ProviderForm) {
       const editing = getState().models.draft?.editing ?? null

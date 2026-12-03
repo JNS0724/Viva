@@ -127,15 +127,19 @@ select.field { cursor: pointer; font-family: var(--font-sans); }
   background: transparent; color: var(--ink-3); cursor: pointer;
 }
 .secret-del:hover { color: var(--ink); border-color: var(--line-2); }
+.secret-del:disabled { opacity: .38; cursor: default; pointer-events: none; }
 .ext-add-key { margin-left: 0; width: max-content; }
 .ext-edit-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .ext-edit-foot .help { margin: 0 0 0 auto; }
 
-/* A provider's models, one row each, and what 获取可用模型 found to pick from (view/model-form.ts). */
+/* A provider's models, one row each in priority order, and what 获取可用模型 found to pick from (view/model-form.ts). */
 /* One grid for every row, so the head's columns line up with the fields under it. */
-.model-rows { display: grid; grid-template-columns: minmax(0, 1fr) 112px 112px auto 34px; gap: 8px; align-items: center; }
+.model-rows { display: grid; grid-template-columns: 22px minmax(0, 1fr) 104px 104px auto auto; gap: 8px; align-items: center; }
 .model-row { display: contents; }
 .model-row-head > .label { color: var(--ink-3); }
+.model-rank { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); text-align: right; user-select: none; }
+.model-rank[data-primary="true"] { color: var(--accent); font-weight: 700; }
+.model-row-actions { display: flex; align-items: center; gap: 4px; }
 .model-image { align-items: center; white-space: nowrap; }
 .model-image input { margin-top: 0; }
 .model-pick { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
@@ -148,7 +152,7 @@ select.field { cursor: pointer; font-family: var(--font-sans); }
 
 @media (max-width: 720px) {
   .intro-pair { grid-template-columns: minmax(0, 1fr); }
-  .model-rows { grid-template-columns: minmax(0, 1fr) 88px 88px auto 34px; }
+  .model-rows { grid-template-columns: 20px minmax(0, 1fr) 82px 82px auto auto; }
 }
 
 /* A row's fields beside its label (view/prepare-settings.ts). */

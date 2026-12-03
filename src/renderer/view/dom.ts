@@ -74,9 +74,15 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
   }
   if (composition) composition.deferred = null
   const saved = new Map(fieldsIn(container).map((el) => [el.name, { value: el.value, checked: isCheckbox(el) && el.checked, version: el.dataset.version }]))
-  const active = container.contains(document.activeElement) ? document.activeElement as Field | null : null
-  const typed = active && 'selectionStart' in active ? active as HTMLInputElement | HTMLTextAreaElement : null
-  const focus = active?.name ? { name: active.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null } : null
+  const active = container.contains(document.activeElement) ? document.activeElement as HTMLElement | null : null
+  const isField = Boolean(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT') && (active as Field).name)
+  const activeField = isField ? active as Field : null
+  const typed = activeField && 'selectionStart' in activeField ? activeField as HTMLInputElement | HTMLTextAreaElement : null
+  const focus = activeField
+    ? { kind: 'field' as const, name: activeField.name, start: typed?.selectionStart ?? null, end: typed?.selectionEnd ?? null }
+    : active && 'dataset' in active && active.dataset.focusKey
+      ? { kind: 'control' as const, key: active.dataset.focusKey, fallback: active.dataset.focusFallback ?? null }
+      : null
   rebuild()
   for (const el of fieldsIn(container)) {
     const prior = saved.get(el.name)
@@ -88,7 +94,19 @@ export function keepingInput(container: HTMLElement, rebuild: () => void): void 
       if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change'))
     }
   }
-  const target = focus && container.querySelector<Field>(`[name="${CSS.escape(focus.name)}"]`)
+  if (!focus) return
+  if (focus.kind === 'control') {
+    const isDisabled = (el: HTMLElement | null) => !el || ('disabled' in el && Boolean((el as HTMLButtonElement).disabled))
+    const primary = container.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focus.key)}"]`)
+    const target = !isDisabled(primary)
+      ? primary
+      : focus.fallback
+        ? container.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focus.fallback)}"]`)
+        : null
+    if (target && !isDisabled(target)) target.focus()
+    return
+  }
+  const target = container.querySelector<Field>(`[name="${CSS.escape(focus.name)}"]`)
   if (!target) return
   target.focus()
   if (typeof focus.start === 'number' && 'setSelectionRange' in target) target.setSelectionRange(focus.start, focus.end)

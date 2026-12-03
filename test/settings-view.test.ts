@@ -391,3 +391,96 @@ test('provider form exposes accessible decimal maxRequestMb field, preserves inp
     assert.equal((savedForms[0] as { maxRequestMb?: string }).maxRequestMb, '12.5')
   })
 })
+
+test('provider form reorders model priority up/down, preserves typed fields, and retains or transfers keyboard focus at boundaries', () => {
+  withFakeDom(({ createContainer, focused }) => {
+    const savedForms: unknown[] = []
+    let state = reduce(initialState as State, { type: 'settings_open' })
+    const provider = {
+      id: 'custom-prio',
+      name: '多模型池',
+      api: 'openai-completions',
+      baseURL: 'https://pool.example/v1',
+      keyHint: '••••5678',
+      models: [
+        { id: 'm-first' },
+        { id: 'm-second', contextWindow: 131072 },
+        { id: 'm-third', image: true },
+      ],
+    }
+    state = reduce(state, {
+      type: 'settings_loaded',
+      view: { hasKey: false, keyHint: '', source: null, encryptionAvailable: true },
+    })
+    state = reduce(state, {
+      type: 'models_loaded',
+      view: {
+        providers: [provider],
+        protocols: { 'openai-completions': 'OpenAI 兼容' },
+        defaults: { contextWindow: 262144, maxTokens: 32768 },
+      },
+    })
+
+    const handlers = new Proxy({}, {
+      get: (_target, prop) => {
+        if (prop === 'moveModelRow') {
+          return (key: number, delta: -1 | 1, rows?: readonly import('../src/renderer/model-state.ts').ModelRow[]) => {
+            state = reduce(state, { type: 'models_row_move', key, delta, rows })
+          }
+        }
+        if (prop === 'saveProvider') return (form: unknown) => savedForms.push(form)
+        return () => {}
+      },
+    }) as unknown as Handlers
+
+    const container = createContainer() as unknown as FakeElement
+    renderSettings(container as unknown as HTMLElement, state.settings, state.models, handlers)
+    assert.match(container.textContent, /m-first → m-second → m-third/, 'provider card summarizes model priority order')
+
+    state = reduce(state, { type: 'models_draft_open', provider })
+    renderSettings(container as unknown as HTMLElement, state.settings, state.models, handlers)
+
+    // Edit m-third's model ID input before moving it up.
+    const thirdIdInput = container.querySelector('[name="model-id-2"]') as unknown as FakeElement | null
+    assert.ok(thirdIdInput)
+    thirdIdInput.value = 'm-flagship'
+
+    // Focus "Move up" on row key=2 (index 2 -> index 1): focus stays on model-up-2 since it can still move up again.
+    const up2 = container.querySelector('[data-focus-key="model-up-2"]') as unknown as FakeElement | null
+    const up0 = container.querySelector('[data-focus-key="model-up-0"]') as unknown as FakeElement | null
+    const down2 = container.querySelector('[data-focus-key="model-down-2"]') as unknown as FakeElement | null
+    assert.ok(up2 && up0 && down2)
+    assert.equal(up0.disabled, true, 'first row Move Up is disabled')
+    assert.equal(down2.disabled, true, 'last row Move Down is disabled')
+
+    up2.focus()
+    for (const fn of up2.listeners.get('click') ?? []) fn({})
+    renderSettings(container as unknown as HTMLElement, state.settings, state.models, handlers)
+
+    const up2AfterFirstMove = container.querySelector('[data-focus-key="model-up-2"]') as unknown as FakeElement | null
+    assert.ok(up2AfterFirstMove)
+    assert.equal(up2AfterFirstMove.disabled, false)
+    assert.equal(focused(), up2AfterFirstMove, 'retains focus on Move Up while row is at middle index')
+
+    // Move row key=2 up once more (index 1 -> index 0): model-up-2 becomes disabled, so focus falls back to model-down-2!
+    for (const fn of up2AfterFirstMove.listeners.get('click') ?? []) fn({})
+    renderSettings(container as unknown as HTMLElement, state.settings, state.models, handlers)
+
+    const down2AtTop = container.querySelector('[data-focus-key="model-down-2"]') as unknown as FakeElement | null
+    const up2AtTop = container.querySelector('[data-focus-key="model-up-2"]') as unknown as FakeElement | null
+    assert.ok(down2AtTop && up2AtTop)
+    assert.equal(up2AtTop.disabled, true)
+    assert.equal(focused(), down2AtTop, 'falls back focus to Move Down when row reaches top boundary')
+
+    // Submit form and verify models are submitted in the new priority order with typed value preserved!
+    const formEl = container.querySelector('.ext-edit') as unknown as FakeElement | null
+    assert.ok(formEl)
+    for (const fn of formEl.listeners.get('submit') ?? []) fn({ preventDefault() {} })
+    assert.equal(savedForms.length, 1)
+    const submittedModels = (savedForms[0] as { models: Array<{ id: string, image: boolean }> }).models
+    assert.deepEqual(
+      submittedModels.map(m => [m.id, m.image]),
+      [['m-flagship', true], ['m-first', false], ['m-second', false]],
+    )
+  })
+})

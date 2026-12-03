@@ -203,3 +203,81 @@ test('peek selects the idle non-foreground candidate without advancing round-rob
     model: 'm-text',
   })
 })
+
+test('candidate list order defines selection priority: idle top-priority models are reused sequentially and spill over to lower-priority models when busy or rate-limited', () => {
+  let now = 20_000
+  const pool = createModelPool({ now: () => now })
+  const foregroundRoute = { provider: 'custom-a', model: 'm-main' }
+  const ordered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'm-main' },
+    { provider: 'custom-a', model: 'm-p1' },
+    { provider: 'custom-a', model: 'm-p2' },
+    { provider: 'custom-a', model: 'm-p3' },
+  ]
+
+  // 1. Sequential tasks keep reusing m-p1 once idle, rather than round-robining down to m-p2 / m-p3.
+  const run1 = pool.pick({ candidates: ordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'seq-1' })
+  assert.deepEqual(run1, { provider: 'custom-a', model: 'm-p1' })
+  const lease1 = pool.acquire(run1!, 'seq-1')
+  now += 500
+  pool.markHealthy(run1!, lease1)
+  lease1()
+  pool.releaseReservation('seq-1')
+
+  const run2 = pool.pick({ candidates: ordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'seq-2' })
+  assert.deepEqual(run2, { provider: 'custom-a', model: 'm-p1' }, 'idle top-priority worker is reused on the next task')
+
+  // 2. While seq-2 is running on m-p1 (active stream), concurrent tasks spill over in priority order: m-p2 -> m-p3.
+  const lease2 = pool.acquire(run2!, 'seq-2')
+  const concurrentA = pool.pick({
+    candidates: ordered,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'conc-a',
+    activeSessions: [{ id: 'seq-2', route: run2! }],
+  })
+  const concurrentB = pool.pick({
+    candidates: ordered,
+    preferredProvider: 'custom-a',
+    foregroundRoute,
+    callerId: 'conc-b',
+    activeSessions: [
+      { id: 'seq-2', route: run2! },
+      { id: 'conc-a', route: concurrentA! },
+    ],
+  })
+  assert.deepEqual(concurrentA, { provider: 'custom-a', model: 'm-p2' })
+  assert.deepEqual(concurrentB, { provider: 'custom-a', model: 'm-p3' })
+
+  // 3. Once seq-2, conc-a, and conc-b finish, priority snaps back to m-p1; reordering the list flips priority immediately.
+  lease2()
+  pool.releaseReservation('seq-2')
+  pool.releaseReservation('conc-a')
+  pool.releaseReservation('conc-b')
+
+  const reordered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'm-main' },
+    { provider: 'custom-a', model: 'm-p3' },
+    { provider: 'custom-a', model: 'm-p1' },
+    { provider: 'custom-a', model: 'm-p2' },
+  ]
+  assert.deepEqual(
+    pool.pick({ candidates: reordered, preferredProvider: 'custom-a', foregroundRoute, callerId: 'after-reorder' }),
+    { provider: 'custom-a', model: 'm-p3' },
+    'moving m-p3 above m-p1 makes m-p3 the preferred idle worker',
+  )
+  pool.releaseReservation('after-reorder')
+
+  // 4. Explicit equal priority tiers still balance load across same-tier peers before touching lower tiers.
+  const tiered: readonly PoolCandidate[] = [
+    { provider: 'custom-a', model: 'tier1-a', priority: 0 },
+    { provider: 'custom-a', model: 'tier1-b', priority: 0 },
+    { provider: 'custom-a', model: 'tier2-backup', priority: 1 },
+  ]
+  const t1 = pool.pick({ candidates: tiered, preferredProvider: 'custom-a' })
+  const l1 = pool.acquire(t1!)
+  l1()
+  const t2 = pool.pick({ candidates: tiered, preferredProvider: 'custom-a' })
+  assert.deepEqual(t1, { provider: 'custom-a', model: 'tier1-a' })
+  assert.deepEqual(t2, { provider: 'custom-a', model: 'tier1-b' }, 'equal explicit priority peers balance via rolling starts')
+})
