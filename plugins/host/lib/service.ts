@@ -2,6 +2,7 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Receipt } from '../../../src/shared/request-routing/protocol.ts'
 import type { HostTaskRouteRequest, HostTaskRouteResponse } from '../../../src/shared/dsh-host-protocol.ts'
+import type { BrowserRequest } from '../../../src/shared/browser-tool.ts'
 
 export type HostStreamGate = (sessionId: string, step: number) => boolean
 
@@ -34,6 +35,7 @@ export interface VivaHostBridge {
   decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision>
   notifyBudget(notice: Readonly<Record<string, unknown>>): void
   registerRoutingHandlers(handlers: HostRoutingHandlers): () => void
+  executeBrowser(request: BrowserRequest, signal: AbortSignal): Promise<string>
   createPluginPort(): HostPluginPort | null
 }
 
@@ -69,6 +71,10 @@ export class VivaHostService extends Service implements VivaHostBridge {
 
   registerRoutingHandlers(handlers: HostRoutingHandlers): () => void {
     return this.impl.registerRoutingHandlers(handlers)
+  }
+
+  executeBrowser(request: BrowserRequest, signal: AbortSignal): Promise<string> {
+    return this.impl.executeBrowser(request, signal)
   }
 
   createPluginPort(): HostPluginPort | null {

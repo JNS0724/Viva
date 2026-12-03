@@ -71,6 +71,8 @@ import { sameDir } from './work-dir.ts'
 import { registerWorkDirIpc } from './work-dir-ipc.ts'
 import { externalUrl } from './links.ts'
 import { createMcpConfigStore } from './mcp-config.ts'
+import { createBrowserAccounts } from './browser-accounts.ts'
+import { createBrowserDesk } from './browser-runtime.ts'
 import {
   createModelStore,
   defaultModel,
@@ -138,6 +140,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   host: HostCapabilities, ipc: IpcRegistry, dailyNotes?: boolean
 }) {
   const userData = host.paths.userData
+  const browserAccounts = createBrowserAccounts(path.join(userData, 'browser-accounts.json'), host.secrets)
   // What the user does in a page is a signal first (commands.ts); every channel below is registered through this.
   const commands = commandIpc(ipc, (input) => signal(input))
   const ipcMain = commands.ipc
@@ -522,6 +525,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       cwd,
       env: dshEnv({ base: process.env, dshHome: dshHomeOf(config), runtime: config.runtime, settings: dshSettings(config) }),
       mcpServers: () => personal.mcpServers(),
+      browser: createBrowserDesk(browserAccounts),
       configActions: configActions(config),
       onSessionCreated: (id, cwd) => historyDb.recordNativeProject(id, projectScopeKey(cwd)),
       projectMatches: (id, cwd) => {

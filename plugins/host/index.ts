@@ -36,6 +36,8 @@ import {
   type HostStopReason,
 } from '../../src/shared/dsh-host-protocol.ts'
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
+import { BROWSER_TOOL_TIMEOUT_MS } from '../../src/shared/browser-tool.ts'
+import { t } from '../../src/shared/i18n/translate.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../../src/shared/steer.ts'
 import type { ProviderRequestLimitSpec } from '../../src/shared/provider-request-limits.ts'
@@ -822,6 +824,20 @@ export function apply(
       routingHandlers = handlers
       return () => {
         if (routingHandlers === handlers) routingHandlers = null
+      }
+    },
+    async executeBrowser(request, signal) {
+      const current = peer
+      if (!current?.isConnected() || mainSessions.has(request.sessionId)) throw new Error(t('main.browser.task.only'))
+      signal.throwIfAborted()
+      const cancel = () => {
+        if (current.isConnected()) current.notify('browser.cancel', { sessionId: request.sessionId, callId: request.callId })
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        return await current.request<string>('browser.execute', request, { signal, timeoutMs: BROWSER_TOOL_TIMEOUT_MS })
+      } finally {
+        signal.removeEventListener('abort', cancel)
       }
     },
     createPluginPort() {

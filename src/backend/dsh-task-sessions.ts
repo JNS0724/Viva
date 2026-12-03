@@ -50,6 +50,7 @@ export function createDshTaskSessions({
   foreground,
   canResume,
   prepareFresh,
+  closeResources,
   operations,
   permissions,
   questions,
@@ -76,6 +77,7 @@ export function createDshTaskSessions({
   foreground: () => { sessionId: string | null, cwd: string, config: readonly HostConfigOption[] | null }
   canResume: () => boolean
   prepareFresh: () => void
+  closeResources?: (id: string) => Promise<void> | undefined
   operations: Pick<DshOperations, 'run' | 'cancelInTime' | 'count'>
   permissions: { pendingFor: (id: string) => readonly unknown[], waitingSessions: () => Set<string> }
   questions: { declineTask: (id: string) => void, pendingOf: (id: string) => readonly unknown[] }
@@ -103,6 +105,7 @@ export function createDshTaskSessions({
       catch (error) { emitDiagnosticFailure('task', error, { stage: 'draining', identities: { sessionId: id } }) }
       try { await withOperation('task', () => connection().closeSession({ sessionId: id }), { stage: 'closed', identities: { sessionId: id } }) }
       catch (error) { emitDiagnosticFailure('task', error, { stage: 'closed', identities: { sessionId: id } }) }
+      await closeResources?.(id)
     })()
     retiring.set(id, close)
     void close.finally(() => { if (retiring.get(id) === close) retiring.delete(id) }).catch(() => {})

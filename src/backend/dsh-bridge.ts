@@ -6,6 +6,8 @@ import { parseDiagnosticHealth } from '../diagnostics/health.ts'
 import type { ConversationContext } from '../shared/conversation-context.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import { t } from '../shared/i18n/translate.ts'
+import { browserRequestOf } from '../shared/browser-tool.ts'
+import type { createBrowserDesk } from './browser-runtime.ts'
 import { checkImages, type ImageRef } from '../shared/images.ts'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -109,6 +111,7 @@ export function createDshBridge({
   spawnFn = spawn,
   ipcFactory = createLocalIpcServer,
   mcpServers = NO_MCP,
+  browser = null,
   onExit = null as ((exit: { code: number | null, signal: string | null, message: string }) => void) | null,
   platform = process.platform,
   configActions = null as Parameters<typeof createConfigDesk>[0]['actions'] | null,
@@ -143,6 +146,7 @@ export function createDshBridge({
   spawnFn?: typeof spawn
   ipcFactory?: typeof createLocalIpcServer
   mcpServers?: () => McpServerEntry[]
+  browser?: ReturnType<typeof createBrowserDesk> | null
   onExit?: ((exit: { code: number | null, signal: string | null, message: string }) => void) | null
   platform?: string
   configActions?: Parameters<typeof createConfigDesk>[0]['actions'] | null
@@ -480,6 +484,19 @@ export function createDshBridge({
       if (!disposed) toolWatchdog.receive(raw)
     })
 
+    connected.onRequest('browser.execute', raw => {
+      const request = browserRequestOf(raw)
+      if (!request) throw new Error(t('main.browser.invalid'))
+      if (!browser || disposed || !taskSessions.has(request.sessionId) || operations.isReleased(request.sessionId)) {
+        throw new Error(t('main.browser.task.only'))
+      }
+      return browser.execute(request)
+    })
+    connected.onNotification('browser.cancel', raw => {
+      const params = objectOf(raw)
+      if (typeof params?.sessionId === 'string' && typeof params.callId === 'string') browser?.cancel(params.sessionId, params.callId)
+    })
+
     connected.onRequest('permission.request', async raw => {
       const params = raw as HostToBackendRequests['permission.request']['params']
       if (disposed || !params || typeof params.sessionId !== 'string' || !activeToolSession(params.sessionId)) {
@@ -612,6 +629,7 @@ export function createDshBridge({
       ownerChannel.processExited()
       ownerChannel.close()
       taskSessions.dispose()
+      void browser?.dispose()
       pluginsDesk.close()
       peer?.close()
       void server.close()
@@ -659,6 +677,7 @@ export function createDshBridge({
     },
     foreground: () => ({ sessionId, cwd: sessionCwd, config: configNow }),
     canResume: () => canResume,
+    closeResources: (taskId) => browser?.close(taskId),
     prepareFresh,
     canSeeImages: () => seesImages,
     noImagesMessage,
@@ -1166,17 +1185,18 @@ export function createDshBridge({
     currentMemoryOwnerPid = null
     ownerChannel.close()
     taskSessions.dispose()
+    const closedBrowser = browser?.dispose() ?? Promise.resolve()
     broker.cancelAll()
     pluginsDesk.close()
     peer?.close()
     const closedServer = ipcServer?.close() ?? Promise.resolve()
-    if (!child || !isRunning(child)) return closedServer.then(() => undefined)
+    if (!child || !isRunning(child)) return Promise.all([closedServer, closedBrowser]).then(() => undefined)
     const target = child
     const exited = new Promise(resolve => target.once('exit', resolve))
     if (target.connected) target.disconnect?.()
     setTimeout(() => endTree(target), SHUTDOWN_GRACE_MS).unref?.()
     setTimeout(() => isRunning(target) && target.kill('SIGKILL'), SHUTDOWN_GRACE_MS * 2).unref?.()
-    return Promise.all([closedServer, exited]).then(() => undefined)
+    return Promise.all([closedServer, closedBrowser, exited]).then(() => undefined)
   }
 
   const workingTasks = taskSessions.workingCount
