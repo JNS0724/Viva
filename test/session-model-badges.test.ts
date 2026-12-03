@@ -346,8 +346,11 @@ function withFakeDom<T>(fn: (helpers: { createContainer: () => FakeElement }) =>
 test('background task captures assigned and upgraded models, persists across restart, and updates tasks-page & task-card badges in place', async (t) => {
   setLocale('zh-CN')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-model-task-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const db = openIndependentHistory({ file: path.join(dir, 'history.db') })
+  t.after(() => {
+    db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
   const main = db.save(db.create({ sessionId: 'fg-1', cwd: '/work' }), [{ role: 'user', text: '整理仓库架构' }])
 
   let stored: StoredTask[] = []

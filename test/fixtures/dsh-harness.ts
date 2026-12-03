@@ -25,7 +25,7 @@ export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 const DSH_BIN = path.join(ROOT, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
 /** The app's runtime: this test process is the app's Electron running as Node (or DSH_NODE). */
 const RUNTIME = dshRuntime({ env: process.env, execPath: process.execPath })
-export const DSH_TIMEOUT_MS = 60_000
+export const DSH_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 60_000
 type Bridge = ReturnType<typeof createDshBridge>
 type BridgeOptions = Parameters<typeof createDshBridge>[0]
 type Event = Parameters<BridgeOptions['emit']>[0]
