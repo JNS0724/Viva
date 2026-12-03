@@ -86,10 +86,14 @@ const p95 = (samples: number[]) => samples.sort((a, b) => a - b)[Math.ceil(sampl
 const results = []
 try {
   await writer.ready
+  // Isolate diagnostic port overhead from cloud-VM FlushFileBuffers spikes and mid-sample auto-checkpoints on main.db;
+  // SonicBoom diagnostic file writes in `writer` remain untouched.
+  db.exec('PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0')
   const warmupRounds = 20
   // Windows timer coalescing (~15.6 ms) fires the 5 ms deferred sink flush near 16 ms; give paced samples a clear post-flush gap.
   const paceMs = process.platform === 'win32' ? 50 : 20
   for (const [name, work] of Object.entries(flows)) {
+    db.exec('PRAGMA wal_checkpoint(RESTART)')
     const times = { disabled: [] as number[], enabled: [] as number[] }
     // Task and schedule samples span multiple durable transactions. Retain 15 tail samples in each mode.
     const samplesPerMode = name === 'task' || name === 'schedule' ? 300 : 100
@@ -102,9 +106,8 @@ try {
           await work()
           if (round >= warmupRounds) times[enabled ? 'enabled' : 'disabled'].push(performance.now() - start)
         } finally { restore() }
-        db.exec('PRAGMA wal_checkpoint(PASSIVE)')
         await delay(paceMs)
-        for (let settle = 0; settle < 50 && (writer.snapshot().stats.queuedBytes > 0 || writer.snapshot().stats.state !== 'ready'); settle++) await delay(10)
+        for (let settle = 0; settle < 60 && (writer.snapshot().stats.queuedBytes > 0 || writer.snapshot().stats.state === 'initializing'); settle++) await delay(15)
       }
     }
     const disabled = p95(times.disabled), enabled = p95(times.enabled)

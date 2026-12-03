@@ -630,3 +630,38 @@ test('a delayed missing-file repair cannot erase an undo published while repair 
   await f.memory.wake()
   assert.match(recall('indigo'), /indigo/u, 'the older repair must preserve the projection published by undo')
 })
+
+test('readFileAsync reloads when a concurrent commit replaces the physical file mid-read', async t => {
+  const f = fixture(t), source = randomUUID()
+  f.memory.accept('Weekly report rules v1 and v2.', origin, source)
+  const { workspace, reference } = f.ref(source)
+  const created = f.documents.commit({ operationId: 'mid-read-create', workspace, path: 'digest/wiki/weekly.md',
+    expectedRevision: null, markdown: 'Weekly report rules v1.', sources: [reference], reads: [], action: 'CREATE' })
+  await f.memory.wake()
+
+  let captured!: () => void, release!: () => void
+  const observed = new Promise<void>(resolve => { captured = resolve })
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  let interceptFirst = true
+  f.wrapPhysicalRead(read => async (area, path, signal) => {
+    const snapshot = await read(area, path, signal)
+    if (path === created.path && interceptFirst) {
+      interceptFirst = false
+      captured()
+      await barrier
+    }
+    return snapshot
+  })
+
+  const reading = f.memory.readFileAsync({ kind: 'digest', workspace, id: created.documentId })
+  await observed
+  try {
+    f.documents.commit({ operationId: 'mid-read-refine', workspace, path: created.path,
+      expectedRevision: created.revision, markdown: 'Weekly report rules v2.', sources: [reference], reads: [], action: 'REFINE' })
+    f.store.nextRevision()
+  } finally { release() }
+
+  const detail = await reading
+  assert.ok(detail, 'concurrent commit during physical verification must reload instead of returning null')
+  assert.match(detail.markdown, /Weekly report rules v2\./u)
+})

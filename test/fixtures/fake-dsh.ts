@@ -171,6 +171,16 @@ async function runFakeHost() {
     },
   }
   const memoryOwnerPromise = startFakeMemoryOwner(pluginPort)
+  pluginPort.on('message', raw => {
+    if (!raw || typeof raw !== 'object') return
+    const message = raw as Record<string, unknown>
+    if (message.type !== 'plugins_call' || typeof message.id !== 'string') return
+    if (message.op === 'list') {
+      peer.notify('plugin.message', { type: 'plugins_result', id: message.id, ok: true, value: { bundles: [], plugins: [] } })
+    } else {
+      peer.notify('plugin.message', { type: 'plugins_result', id: message.id, ok: false, problem: `unsupported in fake-dsh: ${String(message.op)}` })
+    }
+  })
 
   const sessions = new Map<string, FakeSession>()
   let opSeq = 0

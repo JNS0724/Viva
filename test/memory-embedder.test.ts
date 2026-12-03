@@ -100,6 +100,24 @@ test('a timed-out worker holds the sole slot until exit, then one recovery probe
   assert.deepEqual(starts().map(event => event.stage), ['connecting', 'recovering'])
 })
 
+test('a cold-starting worker gets the startup deadline before entering cooldown', { timeout: 10_000 }, async t => {
+  const { embedder } = await embeddingFixture(t)
+  const kill = ChildProcess.prototype.kill
+  let stopping: ChildProcess | undefined
+  t.mock.method(ChildProcess.prototype, 'kill', function (this: ChildProcess) {
+    stopping = this
+    return true
+  })
+  t.after(() => { if (stopping) kill.call(stopping, 'SIGKILL') })
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const pending = embedder.embedBatch([{ kind: 'query', text: 'hang worker' }])
+  t.mock.timers.tick(6000)
+  assert.equal(stopping, undefined, 'cold startup is not killed at steady-state 6s inference deadline')
+  t.mock.timers.tick(24_000)
+  assert.equal(await pending, null)
+  assert.ok(stopping, 'cold startup is retired at the 30s startup deadline')
+})
+
 test('worker load and inference emit bounded metadata while malformed diagnostic replies cannot retire valid business work', async t => {
   const events: DiagnosticEvent[] = []
   const restore = installDiagnosticPort(recordingDiagnosticPort(event => { events.push(event); return undefined }))

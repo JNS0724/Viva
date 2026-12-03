@@ -14,6 +14,7 @@ import { readMemoryEmbeddingDescriptor } from './memory-embedding-assets.ts'
 import type { MemoryEmbeddingDescriptor } from './memory-embedding-assets.ts'
 export * from '../contracts/embedding.ts'
 const INFERENCE_TIMEOUT_MS = 6000
+const STARTUP_TIMEOUT_MS = 30_000
 const RETRY_AFTER_MS = 30_000
 
 function vectorsFrom(message: unknown, count: number, dimensions: number): MemoryEmbeddingResult | null {
@@ -168,7 +169,8 @@ export function createMemoryEmbedder({ modelRoot, runtimeRoot, timeoutMs = INFER
         retryAfter = 0
         finish(vectors)
       }
-      const timer = setTimeout(() => retire(worker, 'timeout'), timeoutMs)
+      const budgetMs = !authenticated && timeoutMs === INFERENCE_TIMEOUT_MS ? STARTUP_TIMEOUT_MS : timeoutMs
+      const timer = setTimeout(() => retire(worker, 'timeout'), budgetMs)
       timer.unref()
       pending = { id, finish }
       worker.on('message', receive)

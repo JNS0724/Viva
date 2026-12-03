@@ -747,12 +747,19 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   async function readFileAsync(identity: MemoryManagedFileIdentity, signal?: AbortSignal) {
     if (!fileManagement || closed) return null
     signal?.throwIfAborted()
-    const batch = filePolicy?.readBatch(signal)
     const workspace = identity.workspace
-    const path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
-    if (path && batch) await batch.load([{ workspace, path }])
-    signal?.throwIfAborted()
-    if (closed) return null
+    let batch = filePolicy?.readBatch(signal)
+    let path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
+    for (let attempt = 0; attempt < 3 && path && batch; attempt++) {
+      const revision = store.revision()
+      await batch.load([{ workspace, path }])
+      signal?.throwIfAborted()
+      if (closed) return null
+      if (store.revision() === revision) break
+      batch = filePolicy?.readBatch(signal)
+      path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
+    }
+    if (path && batch?.incomplete()) throw new RequestTimeout()
     const detail = fileManagement.detail(identity, managementAllows, batch?.managementRead)
     const verified = path ? batch?.read(workspace, path) ?? null : null
     const indexed = path && fileIndex ? fileIndex.nodeAt(workspace, path) : null

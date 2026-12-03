@@ -26,6 +26,7 @@ import { renderCapabilitiesPage } from './capabilities.ts'
 import { capabilityProblems } from '../capabilities-state.ts'
 import { renderThread } from './thread.ts'
 import { renderTopicLabel } from './topic-label.ts'
+import { topicCount } from '../topics.ts'
 import { renderPermissionPicker } from './permission-picker.ts'
 import { renderWorkDir } from './workdir.ts'
 import { cardedTasks } from './task-card.ts'
@@ -60,7 +61,7 @@ function renderTopicLabelIfChanged(area: HTMLElement | null, state: State, handl
   if (!area) return
   const ready = !setupView(state.info) && state.info.mode !== 'connecting'
   const busy = isBusy(state) || state.phase === 'stopping' || state.stopUnconfirmed
-  const inputs = [localeRevision(), state.topic, state.usage, state.messages.length, state.earlier.segments, ready, busy, state.switching, state.newTopicPending]
+  const inputs = [localeRevision(), state.topic, state.usage, topicCount(state), ready, busy, state.switching, state.newTopicPending]
   if (inputs.every((value, i) => value === renderedTopicInputs[i])) return
   renderedTopicInputs = inputs
   renderTopicLabel(area, state, handlers, { ready, busy })

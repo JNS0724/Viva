@@ -52,9 +52,12 @@ const questionText = (bubble: Element) => bubble.querySelector('.msg-user-text')
 
 export function attachTurnRail(scroll: HTMLElement, rail: HTMLElement) {
   let places: HTMLElement[] = []
+  let earlierPlaces: HTMLElement[] = []
+  let threadPlaces: HTMLElement[] = []
   let marks: HTMLButtonElement[] = []
   let active = -1
-  let dirty = true
+  let earlierDirty = true
+  let threadDirty = true
 
   const markFor = new WeakMap<HTMLElement, HTMLButtonElement>()
   const jump = (place: HTMLElement) => {
@@ -100,12 +103,27 @@ export function attachTurnRail(scroll: HTMLElement, rail: HTMLElement) {
     rail.hidden = places.length < MIN_TURNS
   }
 
+  const scanRegion = (root: ParentNode | null) => root
+    ? [...root.querySelectorAll<HTMLElement>(PLACES)].filter((place) => place.matches(FOLDED) || !place.closest(FOLDED))
+    : []
+
   let shownLocale = -1
   const schedule = () => queueLayout(rail, () => {
     // A question inside a folded topic is that topic's dot, not a line of its own.
-    const found = dirty ? [...scroll.querySelectorAll<HTMLElement>(PLACES)].filter((place) => place.matches(FOLDED) || !place.closest(FOLDED)) : places
-    const changed = dirty || shownLocale !== localeRevision()
-    dirty = false
+    const anyDirty = earlierDirty || threadDirty
+    const earlierEl = scroll.querySelector('#earlier')
+    const threadEl = scroll.querySelector('#thread')
+    let found: HTMLElement[]
+    if (!earlierEl && !threadEl) {
+      found = anyDirty ? scanRegion(scroll) : places
+    } else {
+      if (earlierDirty) earlierPlaces = scanRegion(earlierEl)
+      if (threadDirty) threadPlaces = scanRegion(threadEl)
+      found = anyDirty ? [...earlierPlaces, ...threadPlaces] : places
+    }
+    const changed = anyDirty || shownLocale !== localeRevision()
+    earlierDirty = false
+    threadDirty = false
     const box = scroll.getBoundingClientRect()
     const index = activeTurn(found.length, index => found[index].getBoundingClientRect().top, box.top + box.height * READING_LINE)
     return () => {
@@ -125,9 +143,16 @@ export function attachTurnRail(scroll: HTMLElement, rail: HTMLElement) {
     event.preventDefault()
     marks[Math.min(marks.length - 1, Math.max(0, from + step))].focus()
   })
+  const touchesPlaces = (record: MutationRecord) => record.target instanceof Element && Boolean(record.target.closest('.msg-user'))
+    || [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element && (node.matches(PLACES) || Boolean(node.querySelector(PLACES))))
   new MutationObserver(records => {
-    dirty ||= records.some(record => record.target instanceof Element && Boolean(record.target.closest('.msg-user')) || [...record.addedNodes, ...record.removedNodes].some(node =>
-      node instanceof Element && (node.matches(PLACES) || Boolean(node.querySelector(PLACES)))))
+    for (const record of records) {
+      if (!touchesPlaces(record)) continue
+      const target = record.target instanceof Element ? record.target : null
+      if (target?.closest('#earlier')) earlierDirty = true
+      else if (target?.closest('#thread')) threadDirty = true
+      else { earlierDirty = true; threadDirty = true }
+    }
     schedule()
   }).observe(scroll, { childList: true, subtree: true })
   scroll.addEventListener('scroll', schedule, { passive: true })
