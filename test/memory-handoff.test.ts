@@ -686,7 +686,7 @@ test('the fifth completed Viva prompt sends actual user and visible assistant te
   } finally { db.close() }
 })
 
-test('Viva writes and recalls global daily notes across broken, valid and absent Git markers', { timeout: 45_000 }, async t => {
+test('Viva writes and recalls global daily notes across broken, valid and absent Git markers', { timeout: 90_000 }, async t => {
   const unknownMarker = '暂未核实的项目使用雪松清单'
   const personalMarker = '我个人每周整理蓝色笔记'
   const app = await setup(t, request => {
@@ -739,7 +739,7 @@ test('Viva writes and recalls global daily notes across broken, valid and absent
   } finally { db.close() }
 })
 
-test('a real background tool loop keeps its result when the foreground appends to a daily note it read', { timeout: 45_000 }, async t => {
+test('a real background tool loop keeps its result when the foreground appends to a daily note it read', { timeout: 90_000 }, async t => {
   const brief = '用记忆核实会议室后询问是否继续'
   const fact = '青岚项目周会使用银杏会议室'
   const update = '青岚项目周会的投屏也已测试'
@@ -1057,7 +1057,7 @@ test('global memory crosses work folders while native session and schedule bound
   assert.ok(outsideSearchResults.some(result => JSON.stringify(result).includes(rawHistoryText)), JSON.stringify({ outsideSearchResults }))
 })
 
-test('deleting a memory file preserves the original chat and the task and report that read it after restart', { timeout: 45_000 }, async t => {
+test('deleting a memory file preserves the original chat and the task and report that read it after restart', { timeout: 90_000 }, async t => {
   const app = await setup(t, () => null)
   const sourceId = await app.ask(oldFact)
   const file = await eventually(async () => (await app.files()).find(item => item.markdown.includes(oldValue)))

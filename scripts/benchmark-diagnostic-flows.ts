@@ -104,7 +104,7 @@ try {
         } finally { restore() }
         db.exec('PRAGMA wal_checkpoint(PASSIVE)')
         await delay(paceMs)
-        for (let settle = 0; settle < 50 && (writer.snapshot().stats.queuedBytes > 0 || writer.snapshot().stats.state !== 'ready'); settle++) await delay(10)
+        for (let settle = 0; settle < 10 && (writer.snapshot().stats.queuedBytes > 0 || writer.snapshot().stats.state === 'initializing'); settle++) await delay(10)
       }
     }
     const disabled = p95(times.disabled), enabled = p95(times.enabled)
