@@ -122,10 +122,11 @@ async function setup(t: TestContext, decide: (request: Request) => object | null
       }
     }
   })
+  const memoryReady = () => call<Promise<IpcResults['memory:get']>>('memory:get').then(() => true, () => false)
   openBackend()
   await call('models:add', { name: 'Local fixture', api: 'anthropic-messages', baseURL: model.url, models: [{ id: 'deepseek-chat', image }], key: 'test-gateway-key' })
   assert.ok(await eventually(() => call<AgentInfo>('agent:info').sessionId, { timeoutMs: 30_000 }))
-  assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null, { timeoutMs: 30_000 }))
+  assert.ok(await eventually(async () => backend?.memoryOwnerPid() !== null && await memoryReady(), { timeoutMs: 30_000 }))
   const prompts = new Map<string, { result: IpcResults['agent:prompt'], requestOffset: number, eventOffset: number }>()
   // This fixture only sends the synthetic text below. Keep failure evidence to
   // that prompt's model messages and host events, without transport credentials.
@@ -171,7 +172,7 @@ async function setup(t: TestContext, decide: (request: Request) => object | null
   }
   const restart = async () => {
     await call<Promise<unknown>>('settings:set-permission', 'workspace-write')
-    assert.ok(await eventually(() => backend?.memoryOwnerPid() !== null, { timeoutMs: 30_000 }))
+    assert.ok(await eventually(async () => backend?.memoryOwnerPid() !== null && await memoryReady(), { timeoutMs: 30_000 }))
   }
   async function schedule(text: string) {
     const sourceId = await ask(text)
@@ -195,7 +196,7 @@ async function setup(t: TestContext, decide: (request: Request) => object | null
     assert.equal(edited.status, 'applied')
     assert.ok((await files()).some(item => item.markdown.includes(newValue)))
   }
-  return { ask, call, defer, directory, events, files, model, newTopic, recallOld, replace, restart, schedule, stopBackend, tasks,
+  return { ask, call, defer, directory, events, files, memoryReady, model, newTopic, recallOld, replace, restart, schedule, stopBackend, tasks,
     startBackend: () => openBackend().startBridge(),
     wake: () => backend?.signal({ kind: 'system.woke' }), agentPid: () => backend?.agentPid(), memoryOwnerPid: () => backend?.memoryOwnerPid() ?? null }
 }
@@ -1079,7 +1080,7 @@ test('deleting a memory file preserves the original chat and the task and report
   assert.equal(result.status, 'applied')
   await app.stopBackend()
   await app.startBackend()
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && await app.memoryReady()))
   assert.equal(await app.call('memory:read-file', file.identity), null)
   assert.equal(history.prepare('SELECT text FROM messages WHERE source_id=?').get(sourceId)?.text, oldFact)
   assert.deepEqual(reports(), before)
@@ -1229,7 +1230,7 @@ test('DSH restarts cleanly with a replacement memory worker while continuing cha
   assert.ok(firstOwner)
   await app.ask('重启前的对话')
   await app.restart()
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== firstOwner))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== firstOwner && await app.memoryReady()))
   const words = '重启后继续聊天'
   await app.ask(words)
   assert.ok(app.model.requests.some(request => questionOf(request.messages) === words))
@@ -1258,7 +1259,7 @@ test('owner replacement finishes an in-flight trusted original once from the per
   process.kill(firstPid, 'SIGKILL')
   release()
   await sending
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== firstPid))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== firstPid && await app.memoryReady()))
   assert.ok(await eventually(() => memory.prepare('SELECT outcome FROM memory_sources WHERE id=?').get(original)?.outcome === 'recorded'))
   assert.equal(memory.prepare('SELECT count(*) AS n FROM memory_sources WHERE text=?').get(words)?.n, 1)
 })
@@ -1272,7 +1273,7 @@ test('a new memory database starts after existing DSH events and resumes from a 
   const root = join(app.directory, 'memory')
   fs.renameSync(root, join(app.directory, 'old-memory'))
   await app.startBackend()
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && await app.memoryReady()))
   assert.equal(app.call<AgentInfo>('agent:info').sessionId, session)
   const first = await app.ask('新记忆库中的第一轮真人原话')
   const read = <T>(work: (db: DatabaseSync) => T) => {
@@ -1285,7 +1286,7 @@ test('a new memory database starts after existing DSH events and resumes from a 
   assert.ok(firstCursor > 0)
   await app.stopBackend()
   await app.startBackend()
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && await app.memoryReady()))
   assert.equal(cursor(), firstCursor)
   const second = await app.ask('owner 重连之后的第二轮真人原话')
   assert.ok(await eventually(() => cursor() > firstCursor && read(db => Boolean(db.prepare('SELECT 1 FROM memory_sources WHERE id=?').get(second)))))
@@ -1325,7 +1326,7 @@ test('an ordinary city clarification stays scoped to the routed background task'
   assert.equal((await app.files()).length, 0)
 })
 
-test('a due schedule delivers its result directly to the main conversation without automatic L3 recall or becoming a user memory source', { timeout: 30_000 }, async t => {
+test('a due schedule delivers its result directly to the main conversation without automatic L3 recall or becoming a user memory source', { timeout: 45_000 }, async t => {
   const title = '定时整理原始材料'
   const prompt = '核对这份日报'
   const uniqueMemoryMarker = 'SCHED_UNIQUE_MARKER_P27'
@@ -1366,7 +1367,7 @@ test('a due schedule delivers its result directly to the main conversation witho
   finally { memoryDb.close() }
 })
 
-test('consecutive identical task prompts run distinct single-hop L3 retrievals with unique refs (P2-7)', { timeout: 30_000 }, async t => {
+test('consecutive identical task prompts run distinct single-hop L3 retrievals with unique refs (P2-7)', { timeout: 45_000 }, async t => {
   const sameText = '重复检查发布清单'
   const uniqueMarker = 'TASK_REPEAT_MARKER_P27'
   let contextUsedCount = 0
@@ -1754,7 +1755,7 @@ test('prompts completed during memory worker restart settle from persisted DSH l
     await app.call<Promise<unknown>>('agent:prompt', `重启恢复批次消息 ${i}`, [], id)
   }
   assert.equal(sentMethods.includes('sourceAlias'), false, 'zero sourceAlias RPCs must be emitted in Phase 4A')
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== workerPid, { timeoutMs: 10_000 }))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== workerPid && await app.memoryReady(), { timeoutMs: 15_000 }))
   const placeholders = submittedIds.map(() => '?').join(',')
   assert.ok(await eventually(() => {
     const memoryDb = new DatabaseSync(join(app.directory, 'memory', 'memory.db'), { readOnly: true })
@@ -1765,7 +1766,7 @@ test('prompts completed during memory worker restart settle from persisted DSH l
   }, { timeoutMs: 10_000 }), 'all prompts completed during memory-worker restart must ingest once from persisted DSH logs')
 })
 
-test('native ask_user_question omits source_id for secret cards and known-offline worker, then links cleanly after recovery', { timeout: 30_000 }, async t => {
+test('native ask_user_question omits source_id for secret cards and known-offline worker, then links cleanly after recovery', { timeout: 45_000 }, async t => {
   const brief1 = '敏感问题前置过滤不落空链接'
   const brief2 = '恢复后原生回答写入并对齐历史编号'
   const app = await setup(t, request => {
@@ -1792,7 +1793,7 @@ test('native ask_user_question omits source_id for secret cards and known-offlin
   const oldPid = app.memoryOwnerPid()
   assert.ok(typeof oldPid === 'number' && oldPid > 0)
   process.kill(oldPid, 'SIGKILL')
-  assert.ok(await eventually(() => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== oldPid, { timeoutMs: 10_000 }))
+  assert.ok(await eventually(async () => app.memoryOwnerPid() !== null && app.memoryOwnerPid() !== oldPid && await app.memoryReady(), { timeoutMs: 15_000 }))
 
   const evOffset2 = app.events.length
   await app.ask(`后台做：${brief2}`)
