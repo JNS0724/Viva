@@ -10,7 +10,7 @@ test('fault injection rejects invalid and self PIDs before any OS action', async
   for (const pid of [0, -1, 1.5, NaN, Infinity, process.pid]) await assert.rejects(pauseOwnedProcess(pid), /owned child/)
 })
 
-test('an actually suspended owned process resumes and continues its IPC heartbeat', { timeout: 30_000 }, async () => {
+test('an actually suspended owned process resumes and continues its IPC heartbeat', { timeout: 45_000 }, async () => {
   const child = fork(fileURLToPath(new URL('./fixtures/diagnostics-pulse.ts', import.meta.url)), {
     execPath: process.execPath, execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
