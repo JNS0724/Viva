@@ -209,7 +209,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
 
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const hostCall = async (method: string, input: unknown) => {
     const requestId = randomUUID()

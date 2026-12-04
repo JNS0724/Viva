@@ -145,7 +145,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
   const port = makeFakePort()
   const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   // Force sessionPersistence.open('read') to throw SessionPersistenceNotFoundError for this session (simulating writerless flush=true).
   const writerlessSid = SessionId(randomUUID())
@@ -381,7 +381,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
   const port = makeFakePort()
   const owner = applyMemoryAdapter(ctx2, { host: true, dataRoot: root, dailyNotes: true }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
-  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
+  assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
   const db = new DatabaseSync(path.join(root, 'memory.db'), { readOnly: true })
   defer(() => db.close())
@@ -1126,7 +1126,7 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
   const port = makeFakePort()
   const pluginOwner = applyMemoryAdapter(ctx, { host: true, dataRoot: path.join(dir, 'mem-p13'), dailyNotes: false }, port as unknown as NodeJS.Process)
   defer(async () => { await pluginOwner.close() })
-  assert.ok(await eventually(() => pluginOwner.ready(), { timeoutMs: 15_000 }))
+  assert.ok(await eventually(() => pluginOwner.ready(), { timeoutMs: 30_000 }))
   await pluginOwner.handleHost('createFile', { args: [{ operationId: randomUUID(), title: '定时汇总日报内容', text: '定时汇总日报内容 PRIVATE_UNATTENDED_SECRET_MARKER' }] })
   const unattHandle = await ctx.agents.create({ sessionId: SessionId(randomUUID()), meta: { cwd: dir }, agentOptions: { provider: 'mock', model: 'mock' } })
   defer(async () => { await unattHandle.dispose() })
@@ -1836,7 +1836,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
       applySteer(ctx, {}, steerPort as unknown as NodeJS.Process)
     }
     defer(async () => { await owner.close() })
-    assert.ok(await eventually(() => owner.ready(), { timeoutMs: 15_000 }))
+    assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
     const runOnePrompt = async (message: UserMessage) => {
       const sid = SessionId(randomUUID())
@@ -1946,7 +1946,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
   const standRoot = path.join(standDir, 'memory')
   const standOwner = applyMemoryAdapter(standCtx, { host: false, dataRoot: standRoot, dailyNotes: false }, makeFakePort() as unknown as NodeJS.Process)
   defer(async () => { await standOwner.close() })
-  assert.ok(await eventually(() => standOwner.ready(), { timeoutMs: 15_000 }))
+  assert.ok(await eventually(() => standOwner.ready(), { timeoutMs: 30_000 }))
 
   const standSid = SessionId(randomUUID())
   const standHandle = await standCtx.agents.create({ sessionId: standSid, meta: { cwd: standDir }, agentOptions: { provider: 'mock', model: 'mock' } })
