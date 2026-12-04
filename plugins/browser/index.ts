@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { BROWSER_TOOLS, BROWSER_TOOL_TIMEOUT_MS, browserRequestOf } from '../../src/shared/browser-tool.ts'
+import { BROWSER_TOOLS, browserRequestOf, browserToolTimeoutMs } from '../../src/shared/browser-tool.ts'
 import { t } from '../../src/shared/i18n/translate.ts'
 import type {} from '../host/lib/service.ts'
 
@@ -13,7 +13,6 @@ export function apply(ctx: Context) {
     if (!request) return next()
     const { tool, args } = request
     const reason = tool === 'browser_login' ? t('main.browser.approve.login', { url: args.url, account: args.account })
-      : tool === 'browser_save_login' ? t('main.browser.approve.save')
       : tool === 'browser_open' && args.account ? t('main.browser.approve.account', { url: args.url, account: args.account })
       : tool === 'browser_click' ? t('main.browser.approve.click')
       : tool === 'browser_fill' || tool === 'browser_select' ? t('main.browser.approve.edit')
@@ -26,7 +25,7 @@ export function apply(ctx: Context) {
       name: tool,
       description: spec.description,
       parameters: spec.parameters,
-      timeoutMs: BROWSER_TOOL_TIMEOUT_MS,
+      timeoutMs: browserToolTimeoutMs(tool),
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } },
         render: (_args, result) => [{ type: 'text', text: result.text }],

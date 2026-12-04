@@ -58,31 +58,35 @@ async function fixture() {
   }
 }
 
-type Approval = { requestId: string; taskId: string }
+type Approval = { requestId: string; taskId: string; title: unknown }
 declare global { interface Window { recordBrowserApproval?: (event: unknown) => void } }
 
 function approvalsFrom(page: Page) {
   const pending: Approval[] = []
+  async function take(count = 1) {
+    await expect.poll(() => pending.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(count)
+    return pending.splice(0, count)
+  }
   return {
     async listen() {
       await page.exposeFunction('recordBrowserApproval', (raw: unknown) => {
         const event = objectOf(raw)
         if (event?.type === 'permission' && typeof event.requestId === 'string' && typeof event.taskId === 'string') {
-          pending.push({ requestId: event.requestId, taskId: event.taskId })
+          pending.push({ requestId: event.requestId, taskId: event.taskId, title: objectOf(event.toolCall)?.title })
         }
       })
       await page.evaluate(() => { window.agent.onEvent(event => window.recordBrowserApproval?.(event)) })
     },
+    take,
     async allow(count = 1) {
-      await expect.poll(() => pending.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(count)
-      const selected = pending.splice(0, count)
+      const selected = await take(count)
       for (const item of selected) await page.evaluate(id => window.agent.respondPermission(id, 'allow-once'), item.requestId)
       return selected
     },
   }
 }
 
-test('only background tasks can use Chrome and two tasks reuse the saved login after Viva restarts', async ({}, info) => {
+test('only background tasks can use Chrome, request to save automatically, and reuse the login after restart', async ({}, info) => {
   const web = await fixture()
   const mainToolLists: string[][] = []
   const model = await startFakeLlm({ decideFirst: (raw) => {
@@ -99,7 +103,7 @@ test('only background tasks can use Chrome and two tasks reuse the saved login a
         const part = objectOf(block)
         return part?.type === 'text' && typeof part.text === 'string' ? [part.text] : []
       })
-    }).findLast(text => /BROWSER-(?:LOGIN|SAVE|TASK-[ab])/.test(text)) ?? ''
+    }).findLast(text => /BROWSER-(?:LOGIN|TASK-[ab])/.test(text)) ?? ''
     const match = task.match(/BROWSER-TASK-([ab])/)
     if (toolResult) {
       const text = JSON.stringify(objectOf(toolResult)?.content)
@@ -109,10 +113,9 @@ test('only background tasks can use Chrome and two tasks reuse the saved login a
         if (ref) return { tool: { name: 'browser_click', input: { ref } } }
         return { text: text.includes(`VIVA-CONTEXT-${match[1]}`) ? `任务 ${match[1]} 已验证` : `页面异常 ${text}` }
       }
-      return { text: task.includes('BROWSER-SAVE') ? '登录已保存' : '请在 Chrome 登录后回到这个后台任务' }
+      return { text: text.includes('未保存') ? '登录未保存' : '登录已保存' }
     }
     if (task.includes('BROWSER-LOGIN')) return { tool: { name: 'browser_login', input: { url: `${web.origin}/login`, account } } }
-    if (task.includes('BROWSER-SAVE')) return { tool: { name: 'browser_save_login', input: {} } }
     if (match) return { tool: { name: 'browser_open', input: { url: `${web.origin}/task-${match[1]}`, account } } }
     return null
   } })
@@ -125,13 +128,20 @@ test('only background tasks can use Chrome and two tasks reuse the saved login a
     await configureFakeProvider(application, model)
     let approvals = approvalsFrom(application.page)
     await approvals.listen()
-    await submit(application.window, '后台做：BROWSER-LOGIN')
-    const [opening] = await approvals.allow()
-    const loginCard = application.page.locator(`.task-card[data-task="${opening.taskId}"]`)
-    await expect(loginCard).toHaveAttribute('data-status', 'done', { timeout: 30_000 })
-    await application.page.evaluate(id => window.agent.messageTask(id, 'BROWSER-SAVE 我已在 Chrome 登录'), opening.taskId)
-    expect((await approvals.allow())[0].taskId).toBe(opening.taskId)
     const accountFile = path.join(profile.userData, 'browser-accounts.json')
+    for (const choice of ['拒绝', '允许']) {
+      await submit(application.window, '后台做：BROWSER-LOGIN')
+      const [opening] = await approvals.allow()
+      const [saving] = await approvals.take()
+      expect(saving.taskId).toBe(opening.taskId)
+      expect(saving.title).toBe(`保存 ${web.origin} 的登录「${account}」`)
+      expect(fs.existsSync(accountFile)).toBe(false)
+      const requestCard = application.page.locator('.confirm').filter({ hasText: `保存 ${web.origin} 的登录「${account}」` })
+      await requestCard.getByRole('button', { name: choice, exact: true }).click()
+      const loginCard = application.page.locator(`.task-card[data-task="${opening.taskId}"]`)
+      await expect(loginCard).toHaveAttribute('data-status', 'done', { timeout: 30_000 })
+      if (choice === '拒绝') expect(fs.existsSync(accountFile)).toBe(false)
+    }
     await expect.poll(() => fs.existsSync(accountFile)).toBe(true)
     const saved = fs.readFileSync(accountFile, 'utf8')
     expect(saved).toContain(account)

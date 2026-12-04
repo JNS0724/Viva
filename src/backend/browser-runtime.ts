@@ -65,8 +65,8 @@ type View = Awaited<ReturnType<typeof connectMcp>> & {
   context: BrowserContext
   refs: Set<string>
 }
-type Login = { browser: Browser; context: BrowserContext; origin: string; account: string }
-type Slot = { tail: Promise<unknown>; closed: boolean; view?: View; login?: Login; pending: Map<string, AbortController> }
+type ConfirmLogin = (origin: string, account: string, signal: AbortSignal) => Promise<boolean>
+type Slot = { tail: Promise<unknown>; closed: boolean; view?: View; pending: Map<string, AbortController> }
 
 /** One desk per backend/DSH connection. The bridge admits only attached tasks. */
 export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccounts>) {
@@ -132,7 +132,7 @@ export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccou
     return snapshot(view, signal)
   }
 
-  async function run(slot: Slot, { tool, args }: BrowserRequest, signal: AbortSignal): Promise<string> {
+  async function run(slot: Slot, { tool, args }: BrowserRequest, signal: AbortSignal, confirmLogin: ConfirmLogin): Promise<string> {
     signal.throwIfAborted()
     switch (tool) {
       case 'browser_accounts': {
@@ -142,10 +142,10 @@ export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccou
       case 'browser_login': {
         const url = webUrl(args.url)
         const account = accountName(args.account)
-        await slot.login?.browser.close().catch(() => undefined)
-        slot.login = undefined
         const browser = await launch(false)
         const cancel = () => { void browser.close().catch(() => undefined) }
+        const disconnected = new AbortController()
+        browser.once('disconnected', () => disconnected.abort())
         signal.addEventListener('abort', cancel, { once: true })
         try {
           signal.throwIfAborted()
@@ -153,27 +153,21 @@ export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccou
           const page = await context.newPage()
           await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: browserTimeoutMs })
           signal.throwIfAborted()
-          slot.login = { browser, context, origin: url.origin, account }
-          return t('main.browser.login.opened')
-        } catch (error) {
-          await browser.close().catch(() => undefined)
-          throw error
+          const approvalSignal = AbortSignal.any([signal, disconnected.signal])
+          const approved = await confirmLogin(url.origin, account, approvalSignal)
+          signal.throwIfAborted()
+          if (!approved || disconnected.signal.aborted) return t('main.browser.login.unsaved')
+          if (!context.pages().some(page => URL.canParse(page.url()) && new URL(page.url()).origin === url.origin)) {
+            throw new Error(t('main.browser.login.origin', { origin: url.origin }))
+          }
+          const state = await context.storageState({ indexedDB: true })
+          approvalSignal.throwIfAborted()
+          accounts.save(url.origin, account, state)
+          return t('main.browser.login.saved', { origin: url.origin, account })
         } finally {
           signal.removeEventListener('abort', cancel)
+          await browser.close().catch(() => undefined)
         }
-      }
-      case 'browser_save_login': {
-        const login = slot.login
-        if (!login?.browser.isConnected()) throw new Error(t('main.browser.login.missing'))
-        if (!login.context.pages().some(page => URL.canParse(page.url()) && new URL(page.url()).origin === login.origin)) {
-          throw new Error(t('main.browser.login.origin', { origin: login.origin }))
-        }
-        const state = await login.context.storageState({ indexedDB: true })
-        signal.throwIfAborted()
-        accounts.save(login.origin, login.account, state)
-        slot.login = undefined
-        await login.browser.close().catch(() => undefined)
-        return t('main.browser.login.saved', { origin: login.origin, account: login.account })
       }
       case 'browser_open': return open(slot, webUrl(args.url), args.account ? accountName(args.account) : null, signal)
     }
@@ -196,12 +190,12 @@ export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccou
     slot.closed = true
     for (const controller of slot.pending.values()) controller.abort()
     await slot.tail.catch(() => undefined)
-    await Promise.allSettled([slot.view?.close(), slot.login?.browser.close()])
+    await slot.view?.close()
     if (tasks.get(sessionId) === slot) tasks.delete(sessionId)
   }
 
   return {
-    execute(request: BrowserRequest) {
+    execute(request: BrowserRequest, confirmLogin: ConfirmLogin) {
       if (disposing) return Promise.reject(new Error(t('main.browser.task.only')))
       const { sessionId, callId } = request
       let slot = tasks.get(sessionId)
@@ -213,7 +207,7 @@ export function createBrowserDesk(accounts: ReturnType<typeof createBrowserAccou
       const owner = slot
       const controller = new AbortController()
       owner.pending.set(callId, controller)
-      const action = owner.tail.then(() => run(owner, request, controller.signal))
+      const action = owner.tail.then(() => run(owner, request, controller.signal, confirmLogin))
       owner.tail = action.catch(() => undefined)
       return action.finally(() => owner.pending.delete(callId))
     },

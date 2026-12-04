@@ -1,12 +1,13 @@
-export const BROWSER_TOOL_TIMEOUT_MS = 60_000
+export function browserToolTimeoutMs(tool: string): number {
+  return tool === 'browser_login' ? 10 * 60_000 : 60_000
+}
 
 const text = (description: string, required = true) => ({ type: 'string' as const, description, ...(required ? { required: true as const } : {}) })
 const ref = text('Element reference from the latest browser snapshot, for example e3.')
 const account = text('Saved login name for this website.')
 
 export const BROWSER_TOOLS = {
-  browser_login: { description: 'Open a separate Chrome window for the user to sign in. After the user confirms in this same task that they have signed in, call browser_save_login. Never request passwords or codes in chat.', parameters: { url: text('The entry URL of the website the task will use after signing in.'), account } },
-  browser_save_login: { description: 'Save the login from this task’s Chrome window. Call after the user confirms they are signed in, and ask them to approve saving it.', parameters: {} },
+  browser_login: { description: 'Open a separate Chrome window for the user to sign in and wait for their approval to save the login in Viva. Never request passwords or codes in chat.', parameters: { url: text('The entry URL of the website the task will use after signing in.'), account } },
   browser_accounts: { description: 'List the saved browser account names and websites.', parameters: {} },
   browser_open: { description: 'Open a page in the current task’s browser. For an authenticated visit, specify a saved account name from browser_accounts. Omit account for anonymous browsing.', parameters: { url: text('HTTP or HTTPS page URL.'), account: text('Saved browser account name for this website.', false) } },
   browser_snapshot: { description: 'Read the current task’s page and its latest element references.', parameters: {} },

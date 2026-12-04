@@ -36,7 +36,7 @@ import {
   type HostStopReason,
 } from '../../src/shared/dsh-host-protocol.ts'
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
-import { BROWSER_TOOL_TIMEOUT_MS } from '../../src/shared/browser-tool.ts'
+import { browserToolTimeoutMs } from '../../src/shared/browser-tool.ts'
 import { t } from '../../src/shared/i18n/translate.ts'
 import { connectLocalIpcClient, type RpcPeer } from '../../src/shared/node/dsh-ipc-transport.ts'
 import { MAX_STEER_WIRE_CHARS, parseSteerSource } from '../../src/shared/steer.ts'
@@ -835,7 +835,10 @@ export function apply(
       }
       signal.addEventListener('abort', cancel, { once: true })
       try {
-        return await current.request<string>('browser.execute', request, { signal, timeoutMs: BROWSER_TOOL_TIMEOUT_MS })
+        return await current.request<string>('browser.execute', request, { signal, timeoutMs: browserToolTimeoutMs(request.tool) + 5_000 })
+      } catch (error) {
+        if (!signal.aborted) cancel()
+        throw error
       } finally {
         signal.removeEventListener('abort', cancel)
       }

@@ -395,6 +395,24 @@ export function createDshBridge({
     },
   })
 
+  function presentPermission(params: HostToBackendRequests['permission.request']['params'], signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.resolve({ outcome: { outcome: 'cancelled' as const } })
+    const { sessionId, toolCall, options } = params
+    const { requestId, promise } = broker.create({ sessionId, toolCall, options: [...(options ?? [])] })
+    const cancel = () => { broker.resolve(requestId, null) }
+    signal?.addEventListener('abort', cancel, { once: true })
+    const taskId = taskOf(sessionId)
+    emit({
+      type: 'permission', requestId, sessionId, toolCall, options,
+      ...(taskId ? { taskId } : scoped(operations.context(sessionId) ?? contextFor(sessionId))),
+    })
+    return promise.finally(() => {
+      signal?.removeEventListener('abort', cancel)
+      const currentTask = taskOf(sessionId)
+      if (currentTask) emit({ type: 'task_permission_closed', taskId: currentTask, requestId })
+    })
+  }
+
   let configNow: readonly ConfigOption[] | null = null
   const infoFrom = (configOptions: readonly ConfigOption[] | null | undefined) => {
     configNow = configOptions ?? configNow
@@ -487,10 +505,27 @@ export function createDshBridge({
     connected.onRequest('browser.execute', raw => {
       const request = browserRequestOf(raw)
       if (!request) throw new Error(t('main.browser.invalid'))
-      if (!browser || disposed || !taskSessions.has(request.sessionId) || operations.isReleased(request.sessionId)) {
+      const { sessionId, callId } = request
+      const turn = operations.turn(sessionId)
+      if (!browser || disposed || !taskSessions.has(sessionId) || !turn) {
         throw new Error(t('main.browser.task.only'))
       }
-      return browser.execute(request)
+      return browser.execute(request, async (origin, account, signal) => {
+        if (disposed || !taskSessions.has(sessionId) || taskSessions.isUnattended(sessionId) || operations.turn(sessionId) !== turn) return false
+        const { outcome } = await presentPermission({
+          sessionId,
+          toolCall: {
+            toolCallId: callId,
+            title: t('main.browser.approve.save', { origin, account }),
+            rawInput: { description: t('main.browser.approve.save.instructions') },
+          },
+          options: [
+            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+        }, signal)
+        return outcome.outcome === 'selected' && outcome.optionId === 'allow-once'
+      })
     })
     connected.onNotification('browser.cancel', raw => {
       const params = objectOf(raw)
@@ -513,24 +548,7 @@ export function createDshBridge({
       ) {
         return { outcome: { outcome: 'cancelled' as const } }
       }
-      const { requestId, promise } = broker.create({
-        sessionId: params.sessionId,
-        toolCall: params.toolCall,
-        options: [...(params.options ?? [])],
-      })
-      const taskId = taskOf(params.sessionId)
-      emit({
-        type: 'permission',
-        requestId,
-        sessionId: params.sessionId,
-        toolCall: params.toolCall,
-        options: params.options,
-        ...(taskId ? { taskId } : scoped(operations.context(params.sessionId) ?? contextFor(params.sessionId))),
-      })
-      return promise.finally(() => {
-        const currentTask = taskOf(params.sessionId)
-        if (currentTask) emit({ type: 'task_permission_closed', taskId: currentTask, requestId })
-      })
+      return presentPermission(params)
     })
 
     connected.onRequest('routing.decide', async raw => {
