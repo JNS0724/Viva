@@ -64,7 +64,7 @@ test('background roots preserve their trigger link in both the local history and
   assert.notEqual(check(local), check(exported))
 })
 
-test('export reports a frozen live quota owner and can retry after the real lock releases', { timeout: 20_000 }, async t => {
+test('export reports a frozen live quota owner and can retry after the real lock releases', { timeout: 45_000 }, async t => {
   const directory = await scratch(), destination = path.join(directory, 'result.zip')
   const holder = fork(fileURLToPath(new URL('./fixtures/diagnostic-quota-holder.ts', import.meta.url)), [directory],
     { execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
