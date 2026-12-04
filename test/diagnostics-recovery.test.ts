@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fork } from 'node:child_process'
-import { mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { open, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,14 +16,14 @@ import { safeDiagnosticSnapshot } from '../src/diagnostics/node/peer.ts'
 import { diagnosticAlias, loadDiagnosticIdentity } from '../src/diagnostics/node/identity.ts'
 import { writeDiagnosticBundle } from '../src/diagnostics/node/bundle.ts'
 import { eventually } from './fixtures/eventually.ts'
+import { scratch } from './fixtures/scratch.js'
 import { unzipStored } from './fixtures/diagnostic-zip.ts'
 
-const temporary = () => mkdtemp(path.join(tmpdir(), 'viva-diagnostic-recovery-'))
 const context = (index: number) => ({ version: 1 as const, traceId: 'a'.repeat(32), spanId: index.toString(16).padStart(16, '0') })
 
 test('full activity tracking preserves existing spans and reports separately omitted starts', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
-  const writer = createNodeDiagnostics({ directory, component: 'memory' }); t.after(() => writer.close())
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
+  const writer = createNodeDiagnostics({ directory, component: 'memory' }); defer(() => writer.close())
   for (let index = 1; index <= DIAGNOSTIC_LIMITS.activeSpans + 3; index++) writer.emit({ event: 'operation.start', operation: 'memory.get',
     stage: index === 1 ? 'profile' : index <= DIAGNOSTIC_LIMITS.activeSpans ? 'onboarding' : 'failed' }, context(index))
   assert.equal(writer.snapshot().stats.activeCount, DIAGNOSTIC_LIMITS.activeSpans)
@@ -44,21 +44,21 @@ test('full activity tracking preserves existing spans and reports separately omi
 })
 
 test('a killed prior writer is marked incomplete without changing an already committed business receipt', { timeout: 10_000 }, async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
   const receipt = path.join(directory, 'business-receipt.json'), body = '{"committed":true}'
   await writeFile(receipt, body)
   const child = fork(fileURLToPath(new URL('./fixtures/diagnostics-recovery-writer.ts', import.meta.url)), [directory], {
     execPath: process.execPath, execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
   const exit = new Promise<void>(resolve => child.once('exit', () => resolve()))
-  t.after(async () => { child.kill(); await exit })
+  defer(async () => { child.kill(); await exit })
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Owned diagnostic writer did not persist')), 4000)
     child.once('error', error => { clearTimeout(timer); reject(error) })
     child.once('message', () => { clearTimeout(timer); resolve() })
   })
   child.kill('SIGKILL'); await exit
-  const next = createNodeDiagnostics({ directory, component: 'memory' }); t.after(() => next.close())
+  const next = createNodeDiagnostics({ directory, component: 'memory' }); defer(() => next.close())
   await next.ready
   assert.ok(await eventually(() => next.snapshot().previous?.status !== 'pending', { timeoutMs: 3000, intervalMs: 5 }))
   const previous = next.snapshot().previous!
@@ -83,11 +83,11 @@ test('a killed prior writer is marked incomplete without changing an already com
 })
 
 test('live writers are excluded and rotated complete spans do not become false incomplete records', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
-  const live = createNodeDiagnostics({ directory, component: 'memory', fileBytes: 1200 }); t.after(() => live.close())
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
+  const live = createNodeDiagnostics({ directory, component: 'memory', fileBytes: 1200 }); defer(() => live.close())
   await live.ready
   live.emit({ event: 'operation.start', operation: 'memory.get' }, context(1))
-  const observer = createNodeDiagnostics({ directory, component: 'memory' }); t.after(() => observer.close())
+  const observer = createNodeDiagnostics({ directory, component: 'memory' }); defer(() => observer.close())
   await observer.ready
   assert.ok(await eventually(() => observer.snapshot().previous?.status !== 'pending', { timeoutMs: 2000, intervalMs: 5 }))
   assert.equal(observer.snapshot().previous?.incompleteCount, 0)
@@ -98,7 +98,7 @@ test('live writers are excluded and rotated complete spans do not become false i
   }
   assert.equal(await live.close(), true)
   assert.ok((await readdir(directory)).filter(file => file.endsWith('.jsonl')).length > 2)
-  const next = createNodeDiagnostics({ directory, component: 'memory' }); t.after(() => next.close())
+  const next = createNodeDiagnostics({ directory, component: 'memory' }); defer(() => next.close())
   await next.ready
   assert.ok(await eventually(() => next.snapshot().previous?.status !== 'pending', { timeoutMs: 3000, intervalMs: 5 }))
   assert.equal(next.snapshot().previous?.status, 'complete')
@@ -118,15 +118,16 @@ test('startup inspection has one bounded attempt and a late metadata reply canno
 })
 
 test('an aborted historical read retains its actual I/O lifetime until the read closes', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
   const file = 'memory-00000000-0000-0000-0000-000000000001.jsonl'
   await writeFile(path.join(directory, file), '{}\n')
   const original = fs.read, reads: unknown[][] = []
   const patched = t.mock.method(fs, 'read', (...args: unknown[]) => { reads.push(args) })
   const release = () => { patched.mock.restore(); for (const args of reads.splice(0)) Reflect.apply(original, fs, args) }
-  t.after(release)
+  defer(release)
   const recovery = createDiagnosticRecovery({ directory, component: 'memory', timeoutMs: 1000,
     quota: { previous: async () => ({ files: [{ file, cutoff: 3 }], partial: false }) }, completed() {} })
+  defer(() => recovery.close())
   recovery.start('run', 'a'.repeat(32))
   assert.ok(await eventually(() => reads.length > 0, { timeoutMs: 1000, intervalMs: 5 }))
   let closed = false
@@ -138,7 +139,7 @@ test('an aborted historical read retains its actual I/O lifetime until the read 
 })
 
 test('historical ranges are a bounded contiguous tail of the last fully closed writer', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory } = scratch(t, 'viva-diagnostic-recovery-')
   const identity = await loadDiagnosticIdentity(directory), prior = new DiagnosticQuota(directory)
   const files: string[] = []
   for (let index = 0; index < 5; index++) {
@@ -154,7 +155,7 @@ test('historical ranges are a bounded contiguous tail of the last fully closed w
 })
 
 test('startup parsing and control snapshots retain bounded metadata and explicit omission counts', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
   const file = 'memory-00000000-0000-0000-0000-000000000001.jsonl'
   const records = Array.from({ length: DIAGNOSTIC_LIMITS.activeSpans + 1 }, (_, index) => JSON.stringify({ schemaVersion: 1,
     event: 'operation.start', operation: 'memory.get', component: 'memory', time: '2026-11-18T00:00:00.000Z', sequence: index,
@@ -163,7 +164,7 @@ test('startup parsing and control snapshots retain bounded metadata and explicit
   await writeFile(path.join(directory, file), records)
   const recovery = createDiagnosticRecovery({ directory, component: 'memory', completed() {},
     quota: { previous: async () => ({ files: [{ file, cutoff: Buffer.byteLength(records) }], partial: false }) } })
-  t.after(() => recovery.close())
+  defer(() => recovery.close())
   recovery.start('run', 'd'.repeat(32))
   assert.ok(await eventually(recovery.settled, { timeoutMs: 3000, intervalMs: 5 }))
   const result = recovery.snapshot()
@@ -198,7 +199,7 @@ test('historical snapshot validation captures getters once and never coerces unk
 })
 
 test('a late file-close acknowledgment cannot turn an expired inspection into complete', { timeout: 5000 }, async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory } = scratch(t, 'viva-diagnostic-recovery-')
   const file = 'memory-00000000-0000-0000-0000-000000000001.jsonl'
   const text = JSON.stringify({ schemaVersion: 1, event: 'operation.end', operation: 'memory.get', component: 'memory',
     time: '2026-11-18T00:00:00.000Z', sequence: 1, traceId: 'a'.repeat(32), spanId: 'b'.repeat(32),
@@ -221,7 +222,7 @@ test('a late file-close acknowledgment cannot turn an expired inspection into co
 })
 
 test('a conflicting historical child cannot supply its missing parent terminal', async t => {
-  const directory = await temporary(); t.after(() => rm(directory, { recursive: true, force: true }))
+  const { dir: directory, defer } = scratch(t, 'viva-diagnostic-recovery-')
   const file = 'memory-00000000-0000-0000-0000-000000000001.jsonl'
   const base = { schemaVersion: 1, component: 'memory', time: '2026-11-18T00:00:00.000Z', traceId: 'a'.repeat(32),
     spanId: 'b'.repeat(32), processInstanceId: 'c'.repeat(32), diagnosticRunId: 'd'.repeat(32) }
@@ -234,7 +235,7 @@ test('a conflicting historical child cannot supply its missing parent terminal',
   await writeFile(path.join(directory, file), text)
   const recovery = createDiagnosticRecovery({ directory, component: 'memory', completed() {},
     quota: { previous: async () => ({ files: [{ file, cutoff: Buffer.byteLength(text) }], partial: false }) } })
-  t.after(() => recovery.close())
+  defer(() => recovery.close())
   recovery.start('run', 'd'.repeat(32))
   assert.ok(await eventually(recovery.settled, { timeoutMs: 1000, intervalMs: 5 }))
   assert.equal(recovery.snapshot().status, 'partial'); assert.equal(recovery.snapshot().reason, 'invalid_context')

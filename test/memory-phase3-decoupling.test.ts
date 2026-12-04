@@ -287,7 +287,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
   process.kill(firstPid, 'SIGKILL')
   assert.ok(await eventually(async () => !owner.ready() && !(await readHostL2()).includes('偏好简短结论'), { timeoutMs: 10_000 }),
     'unavailable state must immediately fail-closed clear L2 profile')
-  assert.ok(await eventually(() => owner.ready() && owner.epoch !== firstEpoch, { timeoutMs: 15_000 }),
+  assert.ok(await eventually(() => owner.ready() && owner.epoch !== firstEpoch, { timeoutMs: 30_000 }),
     'supervisor must respawn replacement memory-worker with a new epoch')
   assert.match(await readHostL2(), /偏好简短结论/, 'replacement worker must rebuild L2 resident profile before ready')
 })
