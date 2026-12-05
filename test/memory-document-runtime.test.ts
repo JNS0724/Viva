@@ -665,3 +665,54 @@ test('readFileAsync reloads when a concurrent commit replaces the physical file 
   assert.ok(detail, 'concurrent commit during physical verification must reload instead of returning null')
   assert.match(detail.markdown, /Weekly report rules v2\./u)
 })
+
+test('readFileAsync keeps loaded detail when unrelated revisions advance across all retry attempts', async t => {
+  const f = fixture(t), source = randomUUID()
+  f.memory.accept('Stable file under concurrent unrelated revision churn.', origin, source)
+  const { workspace, reference } = f.ref(source)
+  const created = f.documents.commit({ operationId: 'churn-unrelated-create', workspace, path: 'digest/wiki/churn.md',
+    expectedRevision: null, markdown: 'Stable file content.', sources: [reference], reads: [], action: 'CREATE' })
+  await f.memory.wake()
+
+  let reads = 0
+  f.wrapPhysicalRead(read => async (area, path, signal) => {
+    const snapshot = await read(area, path, signal)
+    if (path === created.path) {
+      reads += 1
+      f.store.nextRevision()
+    }
+    return snapshot
+  })
+
+  const detail = await f.memory.readFileAsync({ kind: 'digest', workspace, id: created.documentId })
+  assert.ok(detail, 'unrelated revision churn must not discard the last loaded batch and return null')
+  assert.match(detail.markdown, /Stable file content\./u)
+  assert.equal(reads, 6)
+})
+
+test('readFileAsync throws RequestTimeout instead of returning null when concurrent writes invalidate the same file on every attempt', async t => {
+  const f = fixture(t), source = randomUUID()
+  f.memory.accept('Rapidly updated file.', origin, source)
+  const { workspace, reference } = f.ref(source)
+  let current = f.documents.commit({ operationId: 'churn-same-create', workspace, path: 'digest/wiki/hot.md',
+    expectedRevision: null, markdown: 'Version 0.', sources: [reference], reads: [], action: 'CREATE' })
+  await f.memory.wake()
+
+  let version = 0
+  f.wrapPhysicalRead(read => async (area, path, signal) => {
+    const snapshot = await read(area, path, signal)
+    if (path === current.path) {
+      version += 1
+      current = f.documents.commit({ operationId: `churn-same-refine-${version}`, workspace, path: current.path,
+        expectedRevision: current.revision, markdown: `Version ${version}.`, sources: [reference], reads: [], action: 'REFINE' })
+      f.store.nextRevision()
+    }
+    return snapshot
+  })
+
+  await assert.rejects(
+    f.memory.readFileAsync({ kind: 'digest', workspace, id: current.documentId }),
+    RequestTimeout,
+    'exhausted concurrent-write retries for an existing file must throw RequestTimeout, never report deleted/null',
+  )
+})
