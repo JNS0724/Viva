@@ -10,13 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  # Serialize reusable workflows so daily acceptance uses at most 1 macOS + 1 Windows runner at a time
+  # instead of competing for 3 concurrent macOS arm64 slots (which can hit GitHub's 15m acquisition cap).
   diagnostics:
     uses: ./.github/workflows/local-diagnostics.yml
 
-  full:
-    uses: ./.github/workflows/full.yml
-
   package:
+    needs: [diagnostics]
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/package.yml
     with:
       runKey: ${{ github.run_id }}
+
+  full:
+    needs: [package]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/full.yml
