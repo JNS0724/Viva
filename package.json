@@ -47,6 +47,7 @@
     "predist:win": "npm run build",
     "dist:win": "electron-builder --win nsis --publish never",
     "smoke:language": "playwright test -c test/smoke/playwright.config.ts --project=integration --grep @language",
+    "smoke:browser": "playwright test -c test/smoke/playwright.config.ts --project=integration --grep @browser",
     "check:i18n": "node scripts/check-i18n.ts",
     "build:memory-plugin": "node scripts/build-memory-plugin.ts",
     "smoke:memory-plugin": "node scripts/smoke-memory-plugin.ts",

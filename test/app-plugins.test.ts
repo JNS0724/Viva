@@ -39,6 +39,7 @@ test('the plugins shipped with the app all pass, each with its data file under u
     ['viva-trace', { file: path.join('/data', 'trace.db') }],
     ['viva-questions', {}],
     ['viva-config', {}],
+    ['viva-browser', {}],
     ['viva-steer', {}],
     ['viva-plugins', {}],
     ['viva-mcp', {}],

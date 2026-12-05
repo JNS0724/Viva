@@ -510,14 +510,14 @@ export function createDshBridge({
       if (!browser || disposed || !taskSessions.has(sessionId) || !turn) {
         throw new Error(t('main.browser.task.only'))
       }
-      return browser.execute(request, async (origin, account, signal) => {
+      return browser.execute(request, async (origin, account, signal, instructions) => {
         if (disposed || !taskSessions.has(sessionId) || taskSessions.isUnattended(sessionId) || operations.turn(sessionId) !== turn) return false
         const { outcome } = await presentPermission({
           sessionId,
           toolCall: {
             toolCallId: callId,
             title: t('main.browser.approve.save', { origin, account }),
-            rawInput: { description: t('main.browser.approve.save.instructions') },
+            rawInput: { description: instructions ?? t('main.browser.approve.save.instructions') },
           },
           options: [
             { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },

@@ -86,7 +86,7 @@ function approvalsFrom(page: Page) {
   }
 }
 
-test('only background tasks can use Chrome, request to save automatically, and reuse the login after restart', async ({}, info) => {
+test('only background tasks can use Chrome, request to save automatically, and reuse the login after restart @browser', async ({}, info) => {
   const web = await fixture()
   const mainToolLists: string[][] = []
   const model = await startFakeLlm({ decideFirst: (raw) => {
@@ -110,7 +110,7 @@ test('only background tasks can use Chrome, request to save automatically, and r
       if (objectOf(toolResult)?.is_error) return { text: `浏览器失败 ${text}` }
       if (match) {
         const ref = text.match(/验证任务.*?\[ref=((?:f\d+)?e\d+)\]/)?.[1]
-        if (ref) return { tool: { name: 'browser_click', input: { ref } } }
+        if (ref) return { tool: { name: 'browser_click', input: { target: ref } } }
         return { text: text.includes(`VIVA-CONTEXT-${match[1]}`) ? `任务 ${match[1]} 已验证` : `页面异常 ${text}` }
       }
       return { text: text.includes('未保存') ? '登录未保存' : '登录已保存' }
