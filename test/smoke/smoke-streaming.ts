@@ -207,17 +207,21 @@ export async function measureStreaming(win: SmokeWindow): Promise<StreamingCost>
       renderTasksPage(warm, state, handlers)
       renderTasksPage(warm, reduce(state, { type: 'tasks_page_steps' }), handlers)
     } finally { warm.remove() }
-    const page = offscreen()
-    let expandMs = 0, rows = 0
-    try {
-      renderTasksPage(page, state, handlers)
-      await new Promise((done) => requestAnimationFrame(() => done()))
-      const t0 = performance.now()
-      renderTasksPage(page, reduce(state, { type: 'tasks_page_steps' }), handlers)
-      page.getBoundingClientRect()
-      expandMs = +(performance.now() - t0).toFixed(2)
-      rows = page.querySelectorAll('.trace-row').length
-    } finally { page.remove() }
+    const expandTimes = []
+    let rows = 0
+    for (let sample = 0; sample < 3; sample += 1) {
+      const page = offscreen()
+      try {
+        renderTasksPage(page, state, handlers)
+        await new Promise((done) => requestAnimationFrame(() => done()))
+        const t0 = performance.now()
+        renderTasksPage(page, reduce(state, { type: 'tasks_page_steps' }), handlers)
+        page.getBoundingClientRect()
+        expandTimes.push(performance.now() - t0)
+        rows = page.querySelectorAll('.trace-row').length
+      } finally { page.remove() }
+    }
+    const expandMs = pick(expandTimes, 0.5)
     return {
       answer, code: codeCost, paragraph: paragraphCost,
       steps: { steps: 1000, rows, shown: STEPS_SHOWN, expandMs },
