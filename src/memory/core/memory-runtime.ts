@@ -750,17 +750,22 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     const workspace = identity.workspace
     let batch = filePolicy?.readBatch(signal)
     let path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
-    for (let attempt = 0; attempt < 3 && path && batch; attempt++) {
+    const maxAttempts = 6
+    let settled = false
+    for (let attempt = 0; attempt < maxAttempts && path && batch; attempt++) {
       const revision = store.revision()
       await batch.load([{ workspace, path }])
       signal?.throwIfAborted()
       if (closed) return null
-      if (store.revision() === revision) break
-      batch = filePolicy?.readBatch(signal)
-      path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
+      if (store.revision() === revision) { settled = true; break }
+      if (attempt + 1 < maxAttempts) {
+        batch = filePolicy?.readBatch(signal)
+        path = batch && fileWorkspaces().includes(workspace) ? resolveFileId(workspace, identity.id) : null
+      }
     }
     if (path && batch?.incomplete()) throw new RequestTimeout()
     const detail = fileManagement.detail(identity, managementAllows, batch?.managementRead)
+    if (!detail && !settled && resolveFileId(workspace, identity.id)) throw new RequestTimeout()
     const verified = path ? batch?.read(workspace, path) ?? null : null
     const indexed = path && fileIndex ? fileIndex.nodeAt(workspace, path) : null
     const indexStale = !indexed || (verified != null && (
