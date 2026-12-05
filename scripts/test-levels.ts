@@ -40,6 +40,7 @@ export const testLevels = {
     'memory-plugin-model',
     'memory-plugin-browser',
     'dsh-bridge-resume',
+    'browser-runtime',
     'dsh-bridge',
     'dsh-context',
     'dsh-operations',

@@ -6,6 +6,8 @@ import { parseDiagnosticHealth } from '../diagnostics/health.ts'
 import type { ConversationContext } from '../shared/conversation-context.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import { t } from '../shared/i18n/translate.ts'
+import { browserRequestOf } from '../shared/browser-tool.ts'
+import type { createBrowserDesk } from './browser-runtime.ts'
 import { checkImages, type ImageRef } from '../shared/images.ts'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -109,6 +111,7 @@ export function createDshBridge({
   spawnFn = spawn,
   ipcFactory = createLocalIpcServer,
   mcpServers = NO_MCP,
+  browser = null,
   onExit = null as ((exit: { code: number | null, signal: string | null, message: string }) => void) | null,
   platform = process.platform,
   configActions = null as Parameters<typeof createConfigDesk>[0]['actions'] | null,
@@ -143,6 +146,7 @@ export function createDshBridge({
   spawnFn?: typeof spawn
   ipcFactory?: typeof createLocalIpcServer
   mcpServers?: () => McpServerEntry[]
+  browser?: ReturnType<typeof createBrowserDesk> | null
   onExit?: ((exit: { code: number | null, signal: string | null, message: string }) => void) | null
   platform?: string
   configActions?: Parameters<typeof createConfigDesk>[0]['actions'] | null
@@ -391,6 +395,24 @@ export function createDshBridge({
     },
   })
 
+  function presentPermission(params: HostToBackendRequests['permission.request']['params'], signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.resolve({ outcome: { outcome: 'cancelled' as const } })
+    const { sessionId, toolCall, options } = params
+    const { requestId, promise } = broker.create({ sessionId, toolCall, options: [...(options ?? [])] })
+    const cancel = () => { broker.resolve(requestId, null) }
+    signal?.addEventListener('abort', cancel, { once: true })
+    const taskId = taskOf(sessionId)
+    emit({
+      type: 'permission', requestId, sessionId, toolCall, options,
+      ...(taskId ? { taskId } : scoped(operations.context(sessionId) ?? contextFor(sessionId))),
+    })
+    return promise.finally(() => {
+      signal?.removeEventListener('abort', cancel)
+      const currentTask = taskOf(sessionId)
+      if (currentTask) emit({ type: 'task_permission_closed', taskId: currentTask, requestId })
+    })
+  }
+
   let configNow: readonly ConfigOption[] | null = null
   const infoFrom = (configOptions: readonly ConfigOption[] | null | undefined) => {
     configNow = configOptions ?? configNow
@@ -480,6 +502,36 @@ export function createDshBridge({
       if (!disposed) toolWatchdog.receive(raw)
     })
 
+    connected.onRequest('browser.execute', raw => {
+      const request = browserRequestOf(raw)
+      if (!request) throw new Error(t('main.browser.invalid'))
+      const { sessionId, callId } = request
+      const turn = operations.turn(sessionId)
+      if (!browser || disposed || !taskSessions.has(sessionId) || !turn) {
+        throw new Error(t('main.browser.task.only'))
+      }
+      return browser.execute(request, async (origin, account, signal, instructions) => {
+        if (disposed || !taskSessions.has(sessionId) || taskSessions.isUnattended(sessionId) || operations.turn(sessionId) !== turn) return false
+        const { outcome } = await presentPermission({
+          sessionId,
+          toolCall: {
+            toolCallId: callId,
+            title: t('main.browser.approve.save', { origin, account }),
+            rawInput: { description: instructions ?? t('main.browser.approve.save.instructions') },
+          },
+          options: [
+            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+        }, signal)
+        return outcome.outcome === 'selected' && outcome.optionId === 'allow-once'
+      })
+    })
+    connected.onNotification('browser.cancel', raw => {
+      const params = objectOf(raw)
+      if (typeof params?.sessionId === 'string' && typeof params.callId === 'string') browser?.cancel(params.sessionId, params.callId)
+    })
+
     connected.onRequest('permission.request', async raw => {
       const params = raw as HostToBackendRequests['permission.request']['params']
       if (disposed || !params || typeof params.sessionId !== 'string' || !activeToolSession(params.sessionId)) {
@@ -496,24 +548,7 @@ export function createDshBridge({
       ) {
         return { outcome: { outcome: 'cancelled' as const } }
       }
-      const { requestId, promise } = broker.create({
-        sessionId: params.sessionId,
-        toolCall: params.toolCall,
-        options: [...(params.options ?? [])],
-      })
-      const taskId = taskOf(params.sessionId)
-      emit({
-        type: 'permission',
-        requestId,
-        sessionId: params.sessionId,
-        toolCall: params.toolCall,
-        options: params.options,
-        ...(taskId ? { taskId } : scoped(operations.context(params.sessionId) ?? contextFor(params.sessionId))),
-      })
-      return promise.finally(() => {
-        const currentTask = taskOf(params.sessionId)
-        if (currentTask) emit({ type: 'task_permission_closed', taskId: currentTask, requestId })
-      })
+      return presentPermission(params)
     })
 
     connected.onRequest('routing.decide', async raw => {
@@ -612,6 +647,7 @@ export function createDshBridge({
       ownerChannel.processExited()
       ownerChannel.close()
       taskSessions.dispose()
+      void browser?.dispose()
       pluginsDesk.close()
       peer?.close()
       void server.close()
@@ -659,6 +695,7 @@ export function createDshBridge({
     },
     foreground: () => ({ sessionId, cwd: sessionCwd, config: configNow }),
     canResume: () => canResume,
+    closeResources: (taskId) => browser?.close(taskId),
     prepareFresh,
     canSeeImages: () => seesImages,
     noImagesMessage,
@@ -1166,17 +1203,18 @@ export function createDshBridge({
     currentMemoryOwnerPid = null
     ownerChannel.close()
     taskSessions.dispose()
+    const closedBrowser = browser?.dispose() ?? Promise.resolve()
     broker.cancelAll()
     pluginsDesk.close()
     peer?.close()
     const closedServer = ipcServer?.close() ?? Promise.resolve()
-    if (!child || !isRunning(child)) return closedServer.then(() => undefined)
+    if (!child || !isRunning(child)) return Promise.all([closedServer, closedBrowser]).then(() => undefined)
     const target = child
     const exited = new Promise(resolve => target.once('exit', resolve))
     if (target.connected) target.disconnect?.()
     setTimeout(() => endTree(target), SHUTDOWN_GRACE_MS).unref?.()
     setTimeout(() => isRunning(target) && target.kill('SIGKILL'), SHUTDOWN_GRACE_MS * 2).unref?.()
-    return Promise.all([closedServer, exited]).then(() => undefined)
+    return Promise.all([closedServer, closedBrowser, exited]).then(() => undefined)
   }
 
   const workingTasks = taskSessions.workingCount

@@ -1,6 +1,6 @@
 /** One desktop worker per runner. Keep restart pairs inside their owning spec. */
 export const integrationLanes = {
-  interaction: ['setup.spec.ts', 'walkthrough.spec.ts', 'timeline.spec.ts', 'language.spec.ts', 'resume.spec.ts'],
+  interaction: ['setup.spec.ts', 'walkthrough.spec.ts', 'timeline.spec.ts', 'language.spec.ts', 'resume.spec.ts', 'browser.spec.ts'],
   memory: ['memory.spec.ts', 'schedules.spec.ts', 'lifecycle.spec.ts'],
 } as const
 
