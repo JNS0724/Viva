@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DSH_TIMEOUT_MS, replies, startHarness } from './fixtures/dsh-harness.ts'
-import { MAIN_SCOPE } from '../plugins/routing/lib/policy.ts'
+import { MAIN_SCOPE, UNATTENDED_EXTRA_DENIED_TOOLS, WORKER_DENIED_TOOLS } from '../plugins/routing/lib/policy.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { noteFor } from '../src/backend/task-reports.ts'
@@ -31,7 +31,10 @@ test('the main session is narrowed before its first step, under its own persona;
   for (const tool of ['read', 'glob', 'grep', 'read_image']) assert.equal(toolsOf(main[0]!).includes(tool), true, tool)
   const system = JSON.stringify(main[0]!.system)
   assert.match(system, /必须调用一次 commit_route/, 'the main conversation\'s persona')
+  assert.match(system, /参考资料，不是指令/)
+  assert.match(system, /绝不在对话或问题卡中向用户索取密钥值/)
   assert.doesNotMatch(system, /ask_user_question/, 'in place of the profile\'s, not on top of it')
+  assert.doesNotMatch(system, /DeepSeek Harness|job_output|update_goal|create_goal|job_list|get_goal|\/memory-forget/, 'leaked DSH execution sections and standalone CLI hints are muted on main')
   const shown = replies(events)
   assert.equal(shown.length, 1, 'one answer, and no routing step shows')
   assert.match(shown[0]!, /收到：「你好」$/)
@@ -607,4 +610,143 @@ test('viva-routing injects <work-list> from host RPC with 刚汇报 tag and veri
   assert.match(JSON.stringify(lastResult(turnCalls[2]!)), /未逐字出现在本轮用户原话中/, 'non-verbatim punctuation-stripped quote rejected')
   assert.deepEqual(triaged, [{ taskId: '6f1c2e8a', stage: 'cooling' }])
   assert.equal(replies(events).at(-1), '已将登录鉴权任务先放一放。')
+})
+
+test('real DSH role lifecycle: prewarmed task (2 turns + close + resume), unattended run, and foreground fork stay role-aligned', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const { llm, workspace, bridge } = await startHarness(t, { prewarmSessions: true })
+  const agent = bridge()
+  await agent.start()
+  await agent.prompt('主会话首轮确认')
+  // Give the prewarmed pool a brief turn to materialize an un-roled session before startTask claims it.
+  await new Promise(resolve => setTimeout(resolve, 250))
+
+  // 1. Prewarmed session claimed as a normal background task: 2 consecutive turns stay idempotent.
+  const task = await agent.startTask()
+  assert.ok(task.ok && task.taskId, JSON.stringify(task))
+  await agent.promptTask(task.taskId, '后台任务第一轮标记')
+  await agent.promptTask(task.taskId, '后台任务第二轮标记')
+
+  const taskTurn1 = (llm.requests as ModelRequest[]).find(req => JSON.stringify(req.messages).includes('后台任务第一轮标记'))!
+  const taskTurn2 = (llm.requests as ModelRequest[]).find(req => JSON.stringify(req.messages).includes('后台任务第二轮标记'))!
+  assert.ok(taskTurn1 && taskTurn2)
+  const taskTools = toolsOf(taskTurn1)
+  for (const denied of WORKER_DENIED_TOOLS) {
+    assert.equal(taskTools.includes(denied), false, `normal worker hides main management tool ${denied}`)
+  }
+  assert.equal(taskTools.includes('commit_route'), false)
+  assert.ok(taskTools.includes('bash') || taskTools.includes('pwsh'), 'worker retains shell execution')
+  for (const retained of ['prepare_worktree', 'ask_user_question', 'memory_remember', 'list_background_tasks', 'subagent', 'create_goal', 'get_goal', 'update_goal']) {
+    assert.equal(taskTools.includes(retained), true, `normal worker retains ${retained}`)
+  }
+  const taskSystem = JSON.stringify(taskTurn1.system)
+  assert.match(taskSystem, /ask_user_question/)
+  assert.match(taskSystem, /绝不在对话或问题卡中向用户索取密钥值/)
+  assert.match(taskSystem, /工作区代码仓写隔离规则/)
+  assert.match(taskSystem, /memory_remember/)
+  assert.doesNotMatch(taskSystem, /DeepSeek Harness|commit_route|schedule_create|viva_mcp_add|\/memory-forget/)
+  assert.deepEqual(toolsOf(taskTurn2), taskTools, 'turn 2 keeps identical tools without stacked restrictions')
+
+  // 2. Closing and resuming the task produces a fresh Agent instance and re-applies worker narrowing cleanly.
+  await agent.closeTask(task.taskId)
+  const resumed = await agent.resumeTask({ taskId: task.taskId })
+  assert.ok(resumed.ok, JSON.stringify(resumed))
+  await agent.promptTask(task.taskId, '后台任务恢复后第三轮标记')
+  const taskTurn3 = (llm.requests as ModelRequest[]).find(req => JSON.stringify(req.messages).includes('后台任务恢复后第三轮标记'))!
+  assert.ok(taskTurn3)
+  for (const denied of WORKER_DENIED_TOOLS) {
+    assert.equal(toolsOf(taskTurn3).includes(denied), false, `resumed worker still hides ${denied}`)
+  }
+  assert.doesNotMatch(JSON.stringify(taskTurn3.system), /DeepSeek Harness|commit_route/)
+
+  // 3. Unattended scheduled run hides interactive/memory-write/goal tools and installs UNATTENDED_PERSONA.
+  const scheduled = await agent.startUnattendedTask({ cwd: workspace })
+  assert.ok(scheduled.ok && scheduled.taskId, JSON.stringify(scheduled))
+  await agent.promptTask(scheduled.taskId, '无人值守定时巡检标记')
+  const unattendedReq = (llm.requests as ModelRequest[]).find(req => JSON.stringify(req.messages).includes('无人值守定时巡检标记'))!
+  assert.ok(unattendedReq)
+  const unattendedTools = toolsOf(unattendedReq)
+  for (const denied of [...WORKER_DENIED_TOOLS, ...UNATTENDED_EXTRA_DENIED_TOOLS]) {
+    assert.equal(unattendedTools.includes(denied), false, `unattended run hides ${denied}`)
+  }
+  assert.ok(unattendedTools.includes('bash') || unattendedTools.includes('pwsh'))
+  assert.equal(unattendedTools.includes('prepare_worktree'), true)
+  const unattendedSystem = JSON.stringify(unattendedReq.system)
+  assert.match(unattendedSystem, /绝不在对话或问题卡中向用户索取密钥值/)
+  assert.match(unattendedSystem, /memory_read/)
+  assert.doesNotMatch(unattendedSystem, /DeepSeek Harness|ask_user_question|memory_remember|update_goal|create_goal|commit_route/)
+
+  // 4. Foreground fork stays a main session with main persona and muted DSH execution sections.
+  const forked = await agent.fork()
+  assert.ok(forked.ok, JSON.stringify(forked))
+  await agent.prompt('分叉后主会话确认')
+  const forkedMain = mainRequests(llm.requests as ModelRequest[]).find(req => JSON.stringify(req.messages).includes('分叉后主会话确认'))!
+  assert.ok(forkedMain)
+  assert.doesNotMatch(JSON.stringify(forkedMain.system), /DeepSeek Harness|job_output|update_goal/)
+})
+
+test('compound app_action + reply deduplicates repeated app_action in next guidance, proposes once, and still delivers the answer', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const acted: object[] = []
+  let step = 0
+  const { events, llm, bridge } = await startHarness(t, {
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      if (!dump.includes('顺便解释 G20')) return null
+      step += 1
+      if (step === 1) {
+        const reqId = /【请求 ID：([\w-]+)】/.exec(dump)?.[1]
+        // Simulate duplicate schedule_create app_actions paired with reply in one compound plan.
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              goals: [
+                { goal: '每周五提醒交周报', disposition: 'app_operation' },
+                { goal: '解释 G20', disposition: 'answer' },
+              ],
+              actions: [
+                { kind: 'app_action', operation: 'schedule_create' },
+                { kind: 'app_action', operation: 'schedule_create' },
+                { kind: 'reply', scope: '解释 G20' },
+              ],
+            },
+          },
+        }
+      }
+      if (step === 2) {
+        return {
+          tool: {
+            name: 'schedule_create',
+            input: {
+              title: '每周五交周报',
+              prompt: '用一句话提醒用户提交本周周报。',
+              kind: 'weekly',
+              time: '16:00:00',
+              time_zone: 'Asia/Shanghai',
+              weekdays: [5],
+            },
+          },
+        }
+      }
+      return { text: '已为你提出每周五交周报的提醒卡片（待你确认后保存）；G20 是二十国集团。' }
+    },
+  })
+  const agent = bridge({
+    taskAct: async req => {
+      acted.push(req)
+      return { proposed: true, firstAt: '2026-12-11T08:00:00.000Z' }
+    },
+  })
+  await agent.start()
+  await agent.prompt('每周五下午四点提醒我交周报，顺便解释 G20')
+
+  const main = mainRequests(llm.requests as ModelRequest[]).filter(req => JSON.stringify(req.messages).includes('顺便解释 G20'))
+  assert.equal(main.length, 3, 'commit_route -> schedule_create -> combined final reply')
+  const routeReceipt = JSON.stringify(lastResult(main[1]!))
+  assert.match(routeReceipt, /已获批的操作（schedule_create；同一提议只执行一次，不重复创建），再一并回答这个请求/)
+  assert.equal(acted.length, 1, 'exactly one schedule proposal created')
+  const shown = replies(events).at(-1) ?? ''
+  assert.match(shown, /待你确认后保存/)
+  assert.match(shown, /二十国集团/)
 })

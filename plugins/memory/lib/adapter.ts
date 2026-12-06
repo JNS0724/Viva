@@ -391,9 +391,19 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     })
   })
 
-  // L1 static rules (0ms, KV-cache stable) and L2 cached resident profile (0ms, independent of L3).
+  // L1 static rules (0ms, KV-cache stable per role) and L2 cached resident profile (0ms, independent of L3).
   ctx.inject(['systemPrompt'], scoped => {
-    scoped.systemPrompt.section({ name: 'viva-memory-rules', order: 20, interpolate: false, text: formatMemoryRulesSection() })
+    scoped.systemPrompt.section({
+      name: 'viva-memory-rules',
+      order: 20,
+      interpolate: false,
+      text: ({ scope }) => {
+        if (!config.host) return formatMemoryRulesSection({ host: false })
+        const allowWrite = scope === undefined || Boolean(ctx.tools.get('memory_remember', scope))
+        const allowRead = scope === undefined || Boolean(ctx.tools.get('memory_read', scope))
+        return formatMemoryRulesSection({ host: true, allowWrite, allowRead })
+      },
+    })
     scoped.systemPrompt.context({ name: 'viva-profile', order: 80, interpolate: false, text: () =>
       formatProfileContext({ text: currentProfileText(), today: dateLine() }),
     })

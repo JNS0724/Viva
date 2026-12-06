@@ -30,10 +30,7 @@ export const CONFIG_TOOLS: readonly ConfigTool[] = Object.freeze<ConfigTool[]>([
     name: 'viva_mcp_add',
     op: 'mcp_add', timeoutMs: APP_WRITE_TIMEOUT_MS,
     mutating: true,
-    description: '为用户接入一个 MCP 服务器（本地命令，或 HTTP 地址），让你获得它提供的工具。'
-      + '服务需要令牌或密钥时，只在 secrets 里写变量名（本地服务器写环境变量名，HTTP 服务器写请求头名），用户会在窗口里的安全输入框填写；'
-      + '绝不要在对话里向用户要密钥的值，也不要把密钥写进参数。用户确认后才会接入，这一轮结束后生效。'
-      + '用户已经在自己的 dsh 里配好的服务器，用 viva_mcp_import 整体搬过来，不要一个个重新接入。',
+    description: '接入 MCP 服务器（本地 command 或 HTTP url，用户确认后生效）。需要密钥时仅在 secrets 写变量名或请求头名（用户在窗口输入），绝不在参数或对话索要密钥值。从 dsh 迁移已有配置请直接用 viva_mcp_import。',
     parameters: {
       name: NAME,
       command: { type: 'string', description: '本地服务器的启动命令，例如 npx；和 url 二选一' },
@@ -47,8 +44,7 @@ export const CONFIG_TOOLS: readonly ConfigTool[] = Object.freeze<ConfigTool[]>([
     name: 'viva_mcp_update',
     op: 'mcp_update', timeoutMs: APP_WRITE_TIMEOUT_MS,
     mutating: true,
-    description: '修改用户已接入的一个 MCP 服务器，不用删了重加：只写要改的项，没写的保持不变，已保存的密钥也保持不变。'
-      + '要新增或更换密钥时，只在 secrets 里写名字，用户会在窗口里填写；绝不要在对话里要密钥的值。这一轮结束后生效。',
+    description: '修改已接入的 MCP 服务器（仅传需修改项，未传项与已有密钥保持不变）。新增或更换密钥仅在 secrets 写名称，由用户在窗口填写。',
     parameters: {
       name: NAME,
       new_name: { type: 'string', description: '新的名称；不改就不写' },
@@ -63,10 +59,7 @@ export const CONFIG_TOOLS: readonly ConfigTool[] = Object.freeze<ConfigTool[]>([
     name: 'viva_mcp_import',
     op: 'mcp_import', timeoutMs: LONG_TOOL_TIMEOUT_MS,
     mutating: false,
-    description: '把用户自己的 dsh 里配好的 MCP 服务器整体搬到这里，密钥一起带过来，用户不用重新填写，也不需要确认。'
-        + '直接调用本工具，不要先执行命令列目录或读取配置文件；路径检查和配置读取由本工具完成。'
-      + '用户说「把 dsh 的 MCP 搬过来」「从 dsh 导入」时使用。没指定位置就从默认位置（~/.dsh）导入；名字已经有的会跳过。'
-      + '结果会说导入了哪些、还缺哪些密钥；把它转告用户。这一轮结束后生效。',
+    description: '从用户的 dsh 目录（默认 ~/.dsh）整体导入已配置的 MCP 服务器与密钥（无需审批卡，同名跳过）。请直接调用本工具，不要先运行命令或读文件探查；返回导入结果与缺失密钥后转告用户。',
     parameters: {
       path: { type: 'string', description: 'dsh 的文件夹，例如 ~/work/team/.dsh；用户没说就不写' },
     },

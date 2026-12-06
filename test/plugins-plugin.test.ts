@@ -42,8 +42,12 @@ test('a plugin installed through the app loads in dsh, switches off while dsh ru
   const installed = await agent.plugins('install', { spec: FIXTURE })
   assert.ok(installed.ok, installed.problem)
   assert.equal(installed.value.application, 'applied', JSON.stringify(installed.value).slice(0, 600))
-  assert.ok((await toolsNow(agent, llm)).includes(TOOL), 'its tool is offered')
-  assert.ok((await toolsNow(agent, llm)).includes('schedule_create'), 'the app\'s own plugins still load')
+  const workerTools = await toolsNow(agent, llm)
+  assert.ok(workerTools.includes(TOOL), 'its tool is offered')
+  assert.ok(workerTools.includes('list_background_tasks'), 'the app\'s own plugins still load')
+  for (const hidden of ['schedule_create', 'viva_mcp_add', 'cleanup_worktrees']) {
+    assert.equal(workerTools.includes(hidden), false, `main-only management tool ${hidden} is hidden from background tasks`)
+  }
 
   const listed = await agent.plugins('list')
   const [plugin, ...others] = pluginsView(listed.value, profileDir)

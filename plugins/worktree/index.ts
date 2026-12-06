@@ -47,10 +47,10 @@ const PREPARE_TIMEOUT_MS = 300_000
 
 const WORKTREE_PROMPT_GUIDE = [
   '工作区代码仓写隔离规则：',
-  '1. 会话工作目录固定保持在顶层工作区，不要调用 working_directory 切换目录；只读查阅文件或搜索代码可直接在原仓库路径进行。',
-  '2. 需要修改任何 Git 仓库内的文件前，必须先调用 prepare_worktree（单仓传 repo: "."，多仓传相对工作区根的子目录如 repo: "repo-a"；若收到同线续接提示给出了原隔离分支，务必传入 reuseBranch 原地接管原分支，严禁另建平行分支）获取本会话专属的隔离工作树路径 worktreePath。',
-  '3. 所有代码写入（先对 worktreePath 下的目标文件调用 read，再调用 edit 或 write）、构建与测试命令（在 bash / pwsh 中指定 workdir 为 worktreePath）以及 git add / git commit 均必须在该 worktreePath 内执行；严禁通过 shell 命令直接修改原检出或其他会话的工作树，也严禁在隔离工作树内执行 git checkout / git switch 切换分支。',
-  '4. 任务结束前将已验证的改动提交到当前隔离分支（分支名将由系统在任务汇报中自动附带）；若留有未提交改动，在最终答复中简要说明原因。',
+  '1. 工作目录固定在顶层工作区，不调 working_directory 切目录；只读查阅可直接在原路径进行。',
+  '2. 修改任何 Git 仓库文件前必先调 prepare_worktree（单仓传 "."，多仓传子目录；收到同线续接分支提示时务必传 reuseBranch 原地接管）获取隔离路径 worktreePath。',
+  '3. 所有写入（先 read 再 edit/write）、构建测试（shell 指定 workdir 为 worktreePath）与 git 提交均必须在 worktreePath 内执行，严禁修改原检出或切换分支。',
+  '4. 结束前将已验证改动提交到当前隔离分支；若留有未提交改动，在答复中简要说明原因。',
 ].join('\n')
 
 const pluginNote = (text: string) => createUserMessage({
@@ -114,15 +114,15 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.tools.register(defineTool({
     name: 'cleanup_worktrees',
     timeoutMs: LONG_TOOL_TIMEOUT_MS,
-    description: '按需清理当前工作区（或指定仓库）下 .agents/worktrees/ 中已空闲且完全干净的 viva/* 工作树目录，释放磁盘空间。省略 repo 时扫描工作区前 3 层目录及当前已加载会话记录中的仓库；所有 Git 分支、运行中会话或后台任务占用的工作树、含子模块的检出，以及含未提交、未跟踪或被 Git 忽略本地文件的目录均会安全保留。',
+    description: '按需清理 .agents/worktrees/ 中空闲且干净的 viva/* 工作树目录（所有 Git 分支、活跃占用、子模块或含未提交/未跟踪/忽略本地文件的目录均自动保留）。',
     parameters: {
       repo: {
         type: 'string',
-        description: '可选：仅清理指定仓库（相对当前工作区根目录路径，不限目录深度；已关闭会话的超过 3 层深层仓库可通过此参数指定）；省略时自动扫描工作区前 3 层目录及当前已加载会话关联仓库。',
+        description: '可选：相对工作区根的目标仓库路径（不限深度）；省略时自动扫描前 3 层目录及当前会话关联仓库。',
       },
       dryRun: {
         type: 'boolean',
-        description: '为 true 时仅预览哪些工作树可清理、哪些因活跃/非空/锁定/异常而保留，不实际删除目录；默认 false。',
+        description: '为 true 时仅预览可清理与跳过原因，不实际删除；默认 false。',
       },
     },
     output: {

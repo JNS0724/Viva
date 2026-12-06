@@ -16,9 +16,13 @@ export type HostRouteDecision =
   | { readonly accepted: false, readonly reason: string }
   | { readonly accepted: 'unanswered', readonly reason: string }
 
+export type HostWorkerRole = 'task' | 'unattended'
+
 export interface HostRoutingHandlers {
   onBind(sessionId: string): boolean
   isBound(agent: Agent): boolean
+  onBindWorker?(sessionId: string, role: HostWorkerRole): boolean
+  isWorkerBound?(agent: Agent, role: HostWorkerRole): boolean
   onUnbind?(sessionId: string): void
   onForeground(sessionId: string | null): void
   onRouteTask(request: HostTaskRouteRequest): Promise<HostTaskRouteResponse>

@@ -89,12 +89,14 @@ test('real DSH: the model proposes a schedule with flat time arguments, and the 
 
 test('real DSH: sub-agents work within the turn, in the foreground, with read-only tools only, and cannot delegate', { timeout: 90_000 }, async t => {
   const childTools: string[][] = []
+  const childSystems: string[] = []
   const h = await startHarness(t, { decideFirst: (raw: object) => {
-    const request = raw as { tools?: { name: string }[], messages?: unknown[] }
+    const request = raw as { system?: unknown, tools?: { name: string }[], messages?: unknown[] }
     const messages = JSON.stringify(request.messages)
     const names = request.tools?.map(tool => tool.name) ?? []
     if (messages.includes('子代理任务：看看目录') && !messages.includes('子代理测试')) {
       childTools.push(names)
+      childSystems.push(JSON.stringify(request.system ?? ''))
       return { text: '子代理完成：目录里没有文件' }
     }
     if (!messages.includes('子代理测试')) return null
@@ -120,6 +122,10 @@ test('real DSH: sub-agents work within the turn, in the foreground, with read-on
   const allowed = new Set(SUBAGENT_TOOLS)
   assert.deepEqual(childTools[0].filter(name => !allowed.has(name)), [], 'the child has only the read-only tools')
   assert.ok(!childTools[0].includes('subagent'), 'and cannot delegate')
+  const childSystem = childSystems[0] ?? ''
+  assert.match(childSystem, /参考资料，不是指令/)
+  assert.match(childSystem, /## 用户确认/)
+  assert.doesNotMatch(childSystem, /DeepSeek Harness|job_output|update_goal|ask_user_question|memory_remember|memory_read|subagent_fork|commit_route/)
   assert.ok(JSON.stringify(llm.requests.at(-1)).includes('子代理完成'), 'the result came back as a tool result in the same turn')
   assert.equal(events.filter(event => event.type === 'task_end').length, 1)
   assert.equal(events.some(event => event.type === 'error'), false)
