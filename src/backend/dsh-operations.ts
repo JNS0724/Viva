@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { diagnosticPort } from '../diagnostics/node/context.ts'
 import { beginDiagnosticOperation } from '../diagnostics/operation.ts'
 import type { ConversationContext } from '../shared/conversation-context.ts'
-import type { DshSessionRole, HostPromptBlock, HostStopReason } from '../shared/dsh-host-protocol.ts'
-import { stopInTime } from './stop-in-time.ts'
+import { HostRpcError, type DshSessionRole, type HostPromptBlock, type HostStopReason } from '../shared/dsh-host-protocol.ts'
+import { STOP_GRACE_MS, stopInTime } from './stop-in-time.ts'
 
 export interface DshPromptConnection {
   prompt(params: { sessionId: string, blocks: readonly HostPromptBlock[], role?: DshSessionRole }): Promise<{ stopReason: HostStopReason, finalReply?: boolean }>
@@ -12,6 +12,7 @@ export interface DshPromptConnection {
 
 export interface DshPromptResponse {
   stopReason: HostStopReason
+  unconfirmed?: boolean
 }
 
 interface Operation {
@@ -20,16 +21,24 @@ interface Operation {
   foreground: boolean
   prompting: boolean
   cancelling?: boolean
+  nativeConfirmed: boolean
   context: ConversationContext | null
   openStreamKeys: Set<string>
   observation: ReturnType<typeof beginDiagnosticOperation>
   firstResponse: boolean
   onPreDispatchCancelled?: () => void
+  settledPromise: Promise<boolean>
+  resolveSettled: (nativeConfirmed: boolean) => void
 }
 
 const ownField = (value: unknown, key: string): unknown => value && typeof value === 'object'
   ? Object.getOwnPropertyDescriptor(value, key)?.value
   : undefined
+
+function isHostSettledPromptError(error: unknown): boolean {
+  if (!(error instanceof HostRpcError)) return false
+  return Boolean(error.data && typeof error.data === 'object' && (error.data as { settled?: unknown }).settled === true)
+}
 
 // Observe only normalized output that is forwarded to the conversation, including a recovered final reply.
 function hasAssistantContent(update: unknown): boolean {
@@ -53,6 +62,7 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
   streamUpdate: (sessionId: string, update: unknown, context: ConversationContext | null) => void
 }) {
   const running = new Map<string | null, Operation>()
+  const brokenStops = new Set<string>()
   let closed = false
   const current = (id: string | null, operation: Operation) => running.get(id) === operation && !operation.released
 
@@ -65,7 +75,7 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
     }
   }
 
-  async function run({ sessionId, prompt, role, context = null, userTurn = false, prepare, held, beforeSend, onStart, onEnd, onError, onCancelled }: {
+  async function run({ sessionId, prompt, role, context = null, userTurn = false, prepare, held, beforeSend, onStart, onEnd, onError, onCancelled, onLateSettled }: {
     sessionId: string | null
     prompt: readonly HostPromptBlock[]
     role?: DshSessionRole
@@ -78,6 +88,7 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
     onEnd: (response: DshPromptResponse, finalReply?: boolean) => void
     onError: (error: unknown) => void
     onCancelled?: () => void
+    onLateSettled?: () => void
   }) {
     if (closed) { onCancelled?.(); return }
     let settled = false
@@ -88,15 +99,21 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
       onCancelled?.()
     }
     const id = randomUUID()
+    let resolveSettled!: (nativeConfirmed: boolean) => void
+    const settledPromise = new Promise<boolean>(resolve => { resolveSettled = resolve })
+    let nativeConfirmed = false
     const operation: Operation = {
       id,
       released: false,
       prompting: false,
+      nativeConfirmed: false,
       context: context ? { ...context } : null,
       foreground: userTurn,
       openStreamKeys: new Set(),
       firstResponse: false,
       onPreDispatchCancelled: notifyPreDispatchCancelled,
+      settledPromise,
+      resolveSettled,
       observation: beginDiagnosticOperation(diagnosticPort, 'conversation.send', {
         stage: 'queued',
         identities: { operationId: id, sessionId, conversationId: context?.conversationId },
@@ -120,27 +137,55 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
       const sent = connection().prompt({ sessionId, blocks: prompt, ...(role ? { role } : {}) })
       onStart?.()
       const reply = await sent
+      if (!closed) {
+        nativeConfirmed = true
+        operation.nativeConfirmed = true
+        if (sessionId) brokenStops.delete(sessionId)
+      }
       const stopReason: HostStopReason = operation.cancelling ? 'cancelled' : reply.stopReason
       outcome = stopReason === 'cancelled' ? 'cancelled' : 'completed'
-      if (!current(sessionId, operation)) return
+      if (!current(sessionId, operation) || closed) {
+        if (!closed && operation.released) onLateSettled?.()
+        return
+      }
       closeOpenStreams(sessionId, operation)
       settled = true
       onEnd({ stopReason }, operation.cancelling ? false : reply.finalReply)
     } catch (error) {
       operation.observation.fail(error)
+      const hostSettled = !closed && isHostSettledPromptError(error)
+      if (hostSettled) {
+        nativeConfirmed = true
+        operation.nativeConfirmed = true
+        if (sessionId) brokenStops.delete(sessionId)
+      }
       if (!current(sessionId, operation)) {
-        if (!operation.prompting) notifyPreDispatchCancelled()
+        if (!operation.prompting) {
+          notifyPreDispatchCancelled()
+        } else if (hostSettled && operation.released) {
+          onLateSettled?.()
+        } else if (!hostSettled && sessionId && operation.cancelling && !closed) {
+          brokenStops.add(sessionId)
+        }
         return
       }
       if (sessionId) closeOpenStreams(sessionId, operation)
       settled = true
-      if (operation.cancelling) onEnd({ stopReason: 'cancelled' })
+      if (operation.cancelling) {
+        if (hostSettled) {
+          onEnd({ stopReason: 'cancelled' })
+        } else {
+          if (sessionId) brokenStops.add(sessionId)
+          onEnd({ stopReason: 'cancelled', unconfirmed: true })
+        }
+      }
       else onError(error)
     } finally {
       if (!settled && !operation.prompting) notifyPreDispatchCancelled()
       const late = operation.prompting && operation.released
       operation.observation.end(late ? 'late_completed' : outcome, { stage: 'settled', ...(late ? { reason: 'late' as const } : {}) })
       if (running.get(sessionId) === operation) running.delete(sessionId)
+      operation.resolveSettled(nativeConfirmed)
     }
   }
 
@@ -174,19 +219,86 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
       giveUp: () => {
         operation.observation.progress({ stage: 'waiting', reason: 'timeout' })
         closeOpenStreams(sessionId, operation)
-        operation.released = true
         onForced()
+        operation.released = true
       },
     })
     return true
   }
 
+  async function cancelConfirmed(
+    sessionId: string,
+    onForced: () => void,
+    options: { graceMs?: number } = {},
+  ): Promise<{ ok: boolean, confirmed: boolean }> {
+    const operation = running.get(sessionId)
+    if (!operation) {
+      return brokenStops.has(sessionId) ? { ok: true, confirmed: false } : { ok: false, confirmed: false }
+    }
+    const wasCancelling = Boolean(operation.cancelling)
+    operation.cancelling = true
+    cancelPermissions(sessionId)
+    if (!operation.released && cancelPreparing(sessionId, onForced)) {
+      brokenStops.delete(sessionId)
+      return { ok: true, confirmed: true }
+    }
+
+    const graceMs = options.graceMs ?? STOP_GRACE_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<'timeout'>(resolve => {
+      timer = setTimeout(() => resolve('timeout'), graceMs)
+      timer.unref?.()
+    })
+
+    try {
+      let cancelError: unknown
+      let notifyCancelError!: () => void
+      const cancelRejected = new Promise<'cancel_error'>(resolve => {
+        notifyCancelError = () => resolve('cancel_error')
+      })
+      void Promise.resolve().then(() => connection().cancel({ sessionId })).catch(err => {
+        cancelError = err
+        notifyCancelError()
+      })
+
+      const settledOutcome = operation.settledPromise.then((confirmed): 'confirmed' | 'unconfirmed' =>
+        confirmed ? 'confirmed' : 'unconfirmed',
+      )
+
+      const outcome = await Promise.race([settledOutcome, cancelRejected, timeoutPromise])
+      if (operation.nativeConfirmed || outcome === 'confirmed') {
+        brokenStops.delete(sessionId)
+        return { ok: true, confirmed: true }
+      }
+      if (outcome === 'cancel_error') {
+        throw cancelError
+      }
+      if (current(sessionId, operation) && !closed) {
+        operation.observation.progress({ stage: 'waiting', reason: 'timeout' })
+        closeOpenStreams(sessionId, operation)
+        onForced()
+        operation.released = true
+      }
+      return { ok: true, confirmed: false }
+    } catch (error) {
+      if (!wasCancelling && current(sessionId, operation) && !closed) {
+        operation.cancelling = false
+      }
+      throw error
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   return {
     run,
     cancelInTime,
+    cancelConfirmed,
     cancelPreparing,
     has: (id: string | null) => running.has(id),
     isReleased: (id: string) => running.get(id)?.released ?? false,
+    isStopUnconfirmed: (id: string) => brokenStops.has(id) || Boolean(running.get(id)?.released && running.get(id)?.cancelling),
+    clearStopUnconfirmed: (id: string) => { brokenStops.delete(id) },
     context: (id: string) => { const context = running.get(id)?.context; return context ? { ...context } : null },
     turn(id: string) {
       const operation = running.get(id)
@@ -233,8 +345,10 @@ export function createDshOperations({ connection, cancelPermissions, streamUpdat
         if (id) closeOpenStreams(id, operation)
         operation.released = true
         operation.observation.progress({ stage: 'closed', reason: 'process_exited' })
+        operation.resolveSettled(false)
       }
       running.clear()
+      brokenStops.clear()
     },
   }
 }

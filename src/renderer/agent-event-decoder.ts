@@ -154,11 +154,24 @@ function summary(value: unknown): TaskSummary | null {
     ...(string(item.model) && item.model ? { model: item.model } : {}),
     ...(host ? { host: { conversationId: host.conversationId as string, at: host.at as number, order: host.order as number } } : {}) }
 }
+const worktreeRef = (value: unknown) => {
+  const item = objectOf(value)
+  if (!item || !string(item.worktreePath) || !string(item.branch) || !optional(item.repo, string)) return null
+  return {
+    worktreePath: item.worktreePath,
+    branch: item.branch,
+    ...(item.repo === undefined ? {} : { repo: item.repo }),
+  }
+}
+const explicitStage = (value: unknown): value is 'cooling' | 'archived' => value === 'cooling' || value === 'archived'
 function snapshot(value: unknown): WindowSnapshot | null {
   const item = objectOf(value)
   if (!item || !string(item.taskId) || !string(item.runId) || !string(item.title) || !number(item.startedAt) || !number(item.updatedAt) || !(item.endedAt === null || number(item.endedAt)) || !natural(item.revision) || !natural(item.taskSeq) || !nullableText(item.currentAction) || !string(item.resultPreview) || !optional(item.model, string)) return null
   if (item.status !== 'running' && item.status !== 'waiting' && item.status !== 'done' && item.status !== 'stopped' && item.status !== 'error' && item.status !== 'interrupted') return null
   if (item.waitingFor !== null && item.waitingFor !== 'permission' && item.waitingFor !== 'answer') return null
+  if (!optional(item.goal, string) || !optional(item.lastTouchAt, number) || !optional(item.explicitStage, explicitStage) || !optional(item.stageAt, number) || !optional(item.hasFileWrites, (v): v is boolean => typeof v === 'boolean')) return null
+  const worktrees = item.worktrees === undefined ? undefined : list(item.worktrees, worktreeRef)
+  if (worktrees === null) return null
   let opening: TaskOpening | undefined
   if (item.opening !== undefined) {
     const row = objectOf(item.opening), task = row?.task === undefined ? undefined : summary(row.task)
@@ -166,9 +179,18 @@ function snapshot(value: unknown): WindowSnapshot | null {
     if (!row || !string(row.words) || !optional(row.hostSession, nullableText) || task === null || images === null) return null
     opening = { words: row.words, ...(images?.length ? { images } : {}), hostSession: row.hostSession, task }
   }
-  return { taskId: item.taskId, runId: item.runId, title: item.title, startedAt: item.startedAt, updatedAt: item.updatedAt, endedAt: item.endedAt,
+  return {
+    taskId: item.taskId, runId: item.runId, title: item.title, startedAt: item.startedAt, updatedAt: item.updatedAt, endedAt: item.endedAt,
     revision: item.revision, taskSeq: item.taskSeq, currentAction: item.currentAction, resultPreview: item.resultPreview, status: item.status, waitingFor: item.waitingFor,
-    ...(string(item.model) && item.model ? { model: item.model } : {}), opening }
+    ...(string(item.model) && item.model ? { model: item.model } : {}),
+    opening,
+    ...(item.goal === undefined ? {} : { goal: item.goal }),
+    ...(item.lastTouchAt === undefined ? {} : { lastTouchAt: item.lastTouchAt }),
+    ...(item.explicitStage === undefined ? {} : { explicitStage: item.explicitStage }),
+    ...(item.stageAt === undefined ? {} : { stageAt: item.stageAt }),
+    ...(item.hasFileWrites === undefined ? {} : { hasFileWrites: item.hasFileWrites }),
+    ...(worktrees === undefined ? {} : { worktrees }),
+  }
 }
 const memoryInjection = (value: unknown): MemoryInjection | null => {
   const item = objectOf(value)

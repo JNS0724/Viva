@@ -1,6 +1,7 @@
 import type { MemoryDreamStatus } from '../memory/contracts/dream-status.ts'
 import type { MemoryFileListResult, MemoryFileDetail, MemoryFileMutationResult, MemoryFileWriteResult, MemoryFileForgetResult, MemoryManagedFileIdentity } from '../memory/contracts/file-management.ts'
 import type { ImageRef } from './images.ts'
+import type { ExplicitTaskStage, TaskWorktreeRef } from './work-list.ts'
 
 export type MemoryFileSourceView = MemoryFileDetail['sources'][number] & { link: string | null }
 export type MemoryFileDetailView = Omit<MemoryFileDetail, 'sources'> & {
@@ -49,7 +50,15 @@ export interface TaskMark { runId: string, seq: number, revision?: number }
 export interface ActiveTool { toolCallId: string, title: string }
 
 /** A task as `task:finished` gives it back: ended; at work in this launch (a reloaded window); or one Viva quit on. */
-export type KeptTask = ({ mark?: TaskMark }) & (
+export type KeptTask = ({
+  mark?: TaskMark
+  goal?: string
+  lastTouchAt?: number
+  explicitStage?: ExplicitTaskStage
+  stageAt?: number
+  hasFileWrites?: boolean
+  worktrees?: readonly TaskWorktreeRef[]
+}) & (
   | { task: TaskSummary, status: string, endedAt: number, messages: readonly KeptMessage[] }
   | { task: TaskSummary, status: 'running' | 'waiting', endedAt: null, startedAt: number | null, messages: readonly KeptMessage[],
     waits: { permissions: readonly unknown[], questions: readonly unknown[] }, tools: readonly ActiveTool[] }
@@ -130,5 +139,7 @@ export interface TaskSnapshot {
   taskId: string, runId: string, title: string, status: TaskStatus, currentAction: string | null,
   waitingFor: 'permission' | 'answer' | null, startedAt: number, updatedAt: number,
   endedAt: number | null, resultPreview: string, revision: number, model?: string,
+  goal?: string, lastTouchAt?: number, explicitStage?: ExplicitTaskStage, stageAt?: number,
+  hasFileWrites?: boolean, worktrees?: readonly TaskWorktreeRef[],
 }
 export type WindowSnapshot = TaskSnapshot & { taskSeq: number, opening?: TaskOpening }

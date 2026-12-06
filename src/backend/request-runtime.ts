@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { emitDiagnostic, emitDiagnosticFailure, withOperation } from '../diagnostics/node/context.ts'
+import { t } from '../shared/i18n/translate.ts'
 import type { ImageRef } from '../shared/images.ts'
-import { isTaskAction, parsePlan, type Receipt, type TaskAction } from '../shared/request-routing/protocol.ts'
+import { isTaskAction, parsePlan, type Receipt, type TaskAction, type TriageStage } from '../shared/request-routing/protocol.ts'
 import type { Decided } from '../shared/request-routing/channel.ts'
 import type { Apply } from './journal.ts'
 import type { RequestKind, RequestStore, StoredRequest } from './request-store.ts'
@@ -17,13 +18,27 @@ import type { RequestKind, RequestStore, StoredRequest } from './request-store.t
 export type RequestFailure = 'unrouted' | 'turn_error' | 'cancelled' | 'undelivered' | 'interrupted'
 
 export interface RequestPlace {
-  sessionId: string, conversationId: string | null, cwd: string | null, images?: readonly ImageRef[]
+  sessionId: string, conversationId: string | null, cwd: string | null, images?: readonly ImageRef[], isHalted?: () => boolean
 }
 
 export interface RequestTasks {
-  start: (task: { title: string, brief: string }, place: RequestPlace) => Promise<{ taskId: string }>
+  start: (task: { title: string, brief: string, goal?: string }, place: RequestPlace) => Promise<{ taskId: string }>
   message: (taskId: string, text: string, place: RequestPlace) => Promise<unknown>
   stop: (taskId: string, place: RequestPlace) => Promise<unknown>
+  triage?: (taskId: string, stage: TriageStage, place: RequestPlace, options?: { allowLiveStopping?: boolean }) => Promise<unknown>
+}
+
+const resolvedTaskId = (result: unknown, fallback: string): string =>
+  result && typeof result === 'object' && typeof (result as { taskId?: unknown }).taskId === 'string' && (result as { taskId: string }).taskId
+    ? (result as { taskId: string }).taskId
+    : fallback
+
+const sameOrPrefixTaskId = (a: string, b: string): boolean => {
+  const left = a.trim().toLowerCase()
+  const right = b.trim().toLowerCase()
+  if (!left || !right) return false
+  if (left === right) return true
+  return (left.length >= 8 && right.startsWith(left)) || (right.length >= 8 && left.startsWith(right))
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -73,16 +88,52 @@ export function createRequestRuntime({
     return null
   }
 
-  async function perform(request: StoredRequest, action: TaskAction, title: string): Promise<Receipt> {
+  async function perform(
+    request: StoredRequest,
+    action: TaskAction,
+    meta: { title: string, goal?: string, allowLiveStopping?: boolean },
+  ): Promise<{ receipt: Receipt, stopConfirmed?: boolean }> {
     const { sessionId, conversationId, cwd, images } = request
-    const place: RequestPlace = { sessionId, conversationId, cwd, ...(images.length ? { images } : {}) }
+    const place: RequestPlace = {
+      sessionId,
+      conversationId,
+      cwd,
+      isHalted: () => halted.has(request.id) || Boolean(activeTurn?.(sessionId)?.stopping),
+      ...(images.length ? { images } : {}),
+    }
     try {
-      if (action.kind === 'start') return { kind: 'start', ok: true, taskId: (await tasks.start({ title, brief: action.brief }, place)).taskId }
-      if (action.kind === 'message') await tasks.message(action.taskId, action.text, place)
-      else await tasks.stop(action.taskId, place)
-      return { kind: action.kind, ok: true, taskId: action.taskId }
+      if (action.kind === 'start') {
+        const started = await tasks.start({ title: meta.title, brief: action.brief, ...(meta.goal ? { goal: meta.goal } : {}) }, place)
+        return { receipt: { kind: 'start', ok: true, taskId: started.taskId } }
+      }
+      if (action.kind === 'message') {
+        const out = await tasks.message(action.taskId, action.text, place)
+        return { receipt: { kind: 'message', ok: true, taskId: resolvedTaskId(out, action.taskId) } }
+      }
+      if (action.kind === 'stop') {
+        const out = await tasks.stop(action.taskId, place)
+        const taskId = resolvedTaskId(out, action.taskId)
+        const rec = out && typeof out === 'object' ? out as { stopped?: unknown, confirmed?: unknown } : null
+        const unconfirmedLiveStop = Boolean(
+          rec && (
+            ('confirmed' in rec && rec.confirmed !== true && rec.stopped !== false)
+            || (!('confirmed' in rec) && rec.stopped === true)
+          ),
+        )
+        if (unconfirmedLiveStop) {
+          return {
+            receipt: { kind: 'stop', ok: false, error: t('main.acp-bridge.stopped.a.command.started.earlier.did.not') },
+            stopConfirmed: false,
+          }
+        }
+        const stopConfirmed = Boolean(rec && rec.confirmed === true)
+        return { receipt: { kind: 'stop', ok: true, taskId }, stopConfirmed }
+      }
+      if (!tasks.triage) throw new Error('no task triage in this runtime')
+      const out = await tasks.triage(action.taskId, action.stage, place, { allowLiveStopping: meta.allowLiveStopping })
+      return { receipt: { kind: 'triage', ok: true, taskId: resolvedTaskId(out, action.taskId) } }
     } catch (error) {
-      return { kind: action.kind, ok: false, error: errorText(error) }
+      return { receipt: { kind: action.kind, ok: false, error: errorText(error) } }
     }
   }
 
@@ -100,15 +151,57 @@ export function createRequestRuntime({
     const delegated = plan.goals.filter(goal => goal.disposition === 'delegate').map(goal => goal.goal)
     let starts = 0
     try {
-      const receipts: Receipt[] = []
+      const receipts = new Array<Receipt>(plan.actions.length)
+      const startMetaByIdx = new Map<number, { title: string, goal?: string }>()
       for (const [idx, action] of plan.actions.entries()) {
-        if (!isTaskAction(action)) { receipts.push({ kind: action.kind, ok: true }); continue }
-        const goal = action.kind === 'start' ? delegated[starts++] : undefined
-        const title = action.kind === 'start' ? (action.title ?? goal ?? '') : ''
-        const receipt: Receipt = halted.has(requestId) ? { kind: action.kind, ok: false, error: NOT_SENT } : await withOperation('task.route',
-          () => perform(request, action, title), { stage: 'dispatch', identities: { requestId, sessionId, methodId: action.kind }, metrics: { count: idx } })
-        if (receipt.ok) onDelegated?.({ requestId, sessionId, turnId: request.turnId, receipt })
-        receipts.push(receipt)
+        if (action.kind === 'start') {
+          const goal = delegated[starts++]
+          startMetaByIdx.set(idx, { title: action.title ?? goal ?? '', goal })
+        }
+      }
+      // Execute `stop` actions before `triage` actions so a live task's `triage` is admitted ONLY after
+      // its paired `stop` actually succeeded in this decision, regardless of array order.
+      const ordered = plan.actions
+        .map((action, idx) => ({ action, idx, rank: action.kind === 'triage' ? 1 : 0 }))
+        .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+
+      const confirmedStoppedIds = new Set<string>()
+      const failedStopIds = new Set<string>()
+      for (const { action, idx } of ordered) {
+        if (!isTaskAction(action)) {
+          receipts[idx] = { kind: action.kind, ok: true }
+          continue
+        }
+        const startMeta = startMetaByIdx.get(idx) ?? { title: '' }
+        const blockedByFailedStop = action.kind === 'triage'
+          && [...failedStopIds].some(failedId => sameOrPrefixTaskId(failedId, action.taskId))
+        const allowLiveStopping = action.kind === 'triage'
+          && !blockedByFailedStop
+          && [...confirmedStoppedIds].some(stoppedId => sameOrPrefixTaskId(stoppedId, action.taskId))
+        let receipt: Receipt
+        if (halted.has(requestId)) {
+          receipt = { kind: action.kind, ok: false, error: NOT_SENT }
+        } else if (blockedByFailedStop) {
+          receipt = { kind: 'triage', ok: false, error: t('main.requests.triage.live.must.stop') }
+        } else {
+          const performed = await withOperation(
+            'task.route',
+            () => perform(request, action, { ...startMeta, allowLiveStopping }),
+            { stage: 'dispatch', identities: { requestId, sessionId, methodId: action.kind }, metrics: { count: idx } },
+          )
+          receipt = performed.receipt
+          if (action.kind === 'stop') {
+            if (!receipt.ok) {
+              failedStopIds.add(action.taskId)
+            } else if (performed.stopConfirmed && receipt.taskId) {
+              confirmedStoppedIds.add(receipt.taskId)
+            }
+          }
+        }
+        if (receipt.ok) {
+          onDelegated?.({ requestId, sessionId, turnId: request.turnId, receipt })
+        }
+        receipts[idx] = receipt
         try {
           apply('request.acted', { requestId, idx, kind: action.kind, ok: receipt.ok }, () => store.settle(requestId, idx, receipt, now()))
           emitDiagnostic({ event: 'state.changed', operation: 'task.route', stage: 'checkpoint', identities: { requestId, sessionId, methodId: action.kind }, metrics: { count: idx, ok: receipt.ok } })

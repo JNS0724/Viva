@@ -10,7 +10,7 @@ import type { DshTaskEvent, Signal } from './event-core.ts'
 
 /** What a background task reports that is a signal of its waiting on the user, beginning or ending. */
 const TASK_WAITS: ReadonlySet<string> = new Set(['permission', 'task_permission_closed', 'task_question', 'task_question_closed'])
-const TASK_EVENTS: ReadonlySet<string> = new Set(['task_update', 'task_model', 'task_end', ...TASK_WAITS])
+const TASK_EVENTS: ReadonlySet<string> = new Set(['task_update', 'task_model', 'task_end', 'task_stop_settled', ...TASK_WAITS])
 
 /** An event of a background task's (it names one), or null: the conversation's own permission has no taskId. */
 export function taskEventOf(event: { type: string, [field: string]: unknown }): DshTaskEvent | null {

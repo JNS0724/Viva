@@ -1,13 +1,35 @@
 import { t } from '../shared/i18n/translate.ts'
 import path from 'node:path'
 import type { ActiveTool } from '../shared/ipc-results.ts'
+import { effectiveTaskStage, resolveTaskIdPrefix, taskTouchAt, type ExplicitTaskStage, type TaskWorktreeRef, type WorkListEntry } from '../shared/work-list.ts'
 import { DEFAULT_STATE_STEPS, MAX_STATE_STEPS, projectTaskSessionState, type TaskSessionState, type TaskStepQueryOptions, type TaskStepSource } from './task-session-state.ts'
 
 import type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskStatus, TaskSnapshot } from '../shared/ipc-results.ts'
 export type { TaskSessionState } from './task-session-state.ts'
 interface Task extends TaskSnapshot { cwd: string, request: string, resultKey?: string, previewTruncated: boolean, resultFromTerminal: boolean }
-export interface TaskMetadata { id: string, runId?: string, title: string, model?: string, cwd?: string, words?: string, startedAt?: number, endedAt?: number, status?: string, resultPreview?: string, resultKey?: string, resultTruncated?: boolean, resultFromTerminal?: boolean, terminalMessage?: string }
+export interface TaskMetadata {
+  id: string
+  runId?: string
+  title: string
+  model?: string
+  goal?: string
+  cwd?: string
+  words?: string
+  startedAt?: number
+  endedAt?: number
+  lastTouchAt?: number
+  explicitStage?: ExplicitTaskStage
+  stageAt?: number
+  hasFileWrites?: boolean
+  worktrees?: readonly TaskWorktreeRef[]
+  status?: string
+  resultPreview?: string
+  resultKey?: string
+  resultTruncated?: boolean
+  resultFromTerminal?: boolean
+  terminalMessage?: string
+}
 export type TaskScope = { kind: 'main', cwd?: string } | { taskId: string }
 export type TaskQuery = {
   op: 'list' | 'get' | 'state'
@@ -15,6 +37,7 @@ export type TaskQuery = {
   sessionId?: string
   status?: TaskStatus
   cwd?: string
+  query?: string
   limit?: number
   offset?: number
   beforeSeq?: number
@@ -70,7 +93,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   function publish(task: Task) {
     task.updatedAt = now(); task.revision++
     // Text chunks already have their own UI event. Do not double renderer work on every token.
-    const signature = JSON.stringify([task.status, task.currentAction, task.waitingFor, task.startedAt, task.endedAt, task.model ?? null])
+    const signature = JSON.stringify([task.status, task.currentAction, task.waitingFor, task.startedAt, task.endedAt, task.model ?? null, task.explicitStage, task.stageAt, task.hasFileWrites, task.worktrees])
     if (published.get(task.taskId) === signature) return
     published.set(task.taskId, signature)
     changed(snapshot(task))
@@ -81,10 +104,19 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     const status: TaskStatus = restored ? (Number.isFinite(meta.endedAt) && ['done', 'stopped', 'error'].includes(meta.status ?? '') ? meta.status as TaskStatus : 'interrupted') : 'running'
     const rawPreview = meta.resultPreview ?? ''
     const initialModel = typeof meta.model === 'string' ? meta.model.trim().slice(0, 200) : ''
-    const task: Task = { taskId: meta.id, runId: meta.runId ?? '', title: meta.title.slice(0, 200), cwd: meta.cwd ?? '', request: (meta.words ?? '').slice(0, 20_000),
+    const task: Task = {
+      taskId: meta.id, runId: meta.runId ?? '', title: meta.title.slice(0, 200), cwd: meta.cwd ?? '', request: (meta.words ?? '').slice(0, 20_000),
       status, currentAction: null, waitingFor: null, startedAt: meta.startedAt ?? now(), updatedAt: now(), endedAt: status === 'interrupted' ? null : meta.endedAt ?? null,
       resultPreview: rawPreview.slice(-4000), resultKey: meta.resultKey, previewTruncated: Boolean(meta.resultTruncated) || rawPreview.length > 4000,
-      resultFromTerminal: Boolean(meta.resultFromTerminal), revision: 0, ...(initialModel ? { model: initialModel } : {}) }
+      resultFromTerminal: Boolean(meta.resultFromTerminal), revision: 0,
+      ...(initialModel ? { model: initialModel } : {}),
+      ...(meta.goal ? { goal: meta.goal.slice(0, 500) } : {}),
+      ...(typeof meta.lastTouchAt === 'number' ? { lastTouchAt: meta.lastTouchAt } : {}),
+      ...(meta.explicitStage ? { explicitStage: meta.explicitStage } : {}),
+      ...(typeof meta.stageAt === 'number' ? { stageAt: meta.stageAt } : {}),
+      ...(meta.hasFileWrites === true ? { hasFileWrites: true } : {}),
+      ...(meta.worktrees?.length ? { worktrees: [...meta.worktrees] } : {}),
+    }
     if (typeof meta.terminalMessage === 'string' && meta.terminalMessage.length > 0 && meta.terminalMessage.length <= MAX_TERMINAL_MESSAGE_CHARS) {
       terminalMessages.set(meta.id, meta.terminalMessage)
     } else {
@@ -93,10 +125,71 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     tasks.set(meta.id, task)
     publish(task)
   }
+  function updateLifecycle(id: string, patch: {
+    status?: TaskStatus
+    endedAt?: number | null
+    goal?: string
+    lastTouchAt?: number
+    explicitStage?: ExplicitTaskStage | null
+    stageAt?: number | null
+    hasFileWrites?: boolean
+    worktrees?: readonly TaskWorktreeRef[]
+    resultPreview?: string
+    previewTruncated?: boolean
+    terminalMessage?: string | null
+  }, emit = true) {
+    const task = tasks.get(id)
+    if (!task) return
+    if (patch.status !== undefined) {
+      task.status = patch.status
+      if (terminal.has(patch.status)) {
+        waits.delete(id)
+        tools.delete(id)
+        streams.delete(id)
+        task.waitingFor = null
+        task.currentAction = null
+      }
+    }
+    if (patch.endedAt !== undefined) task.endedAt = patch.endedAt
+    if (patch.goal !== undefined) {
+      if (patch.goal) task.goal = patch.goal.slice(0, 500)
+      else delete task.goal
+    }
+    if (patch.lastTouchAt !== undefined) task.lastTouchAt = patch.lastTouchAt
+    if (patch.explicitStage !== undefined) {
+      if (patch.explicitStage) task.explicitStage = patch.explicitStage
+      else delete task.explicitStage
+    }
+    if (patch.stageAt !== undefined) {
+      if (typeof patch.stageAt === 'number') task.stageAt = patch.stageAt
+      else delete task.stageAt
+    }
+    if (patch.hasFileWrites !== undefined) {
+      if (patch.hasFileWrites) task.hasFileWrites = true
+      else delete task.hasFileWrites
+    }
+    if (patch.worktrees !== undefined) {
+      if (patch.worktrees.length > 0) task.worktrees = [...patch.worktrees]
+      else delete task.worktrees
+    }
+    if (patch.resultPreview !== undefined) {
+      task.resultPreview = patch.resultPreview.slice(-4000)
+    }
+    if (patch.previewTruncated !== undefined) {
+      task.previewTruncated = patch.previewTruncated
+    }
+    if (patch.terminalMessage !== undefined) {
+      if (patch.terminalMessage) terminalMessages.set(id, patch.terminalMessage)
+      else terminalMessages.delete(id)
+    }
+    if (emit) publish(task)
+  }
   function restart(id: string, runId = '', startedAt = now()) {
     const task = tasks.get(id); if (!task) return
     waits.delete(id); tools.delete(id); streams.delete(id); terminalMessages.delete(id)
-    Object.assign(task, { runId, status: 'running', waitingFor: null, currentAction: null, endedAt: null, resultPreview: '', resultKey: undefined, previewTruncated: false, resultFromTerminal: false, startedAt })
+    delete task.explicitStage
+    delete task.stageAt
+    Object.assign(task, { runId, status: 'running', waitingFor: null, currentAction: null, endedAt: null, lastTouchAt: startedAt, resultPreview: '', resultKey: undefined, previewTruncated: false, resultFromTerminal: false, startedAt })
     publish(task)
   }
   /** How a task is now in every map, to be put back if the change it was part of is undone. */
@@ -185,7 +278,8 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     task.status = task.waitingFor ? 'waiting' : 'running'
     if (type === 'task_end') {
       task.status = endedStatus(event.stopReason)
-      task.endedAt = now(); task.waitingFor = null; task.currentAction = null
+      const endedAt = now()
+      task.endedAt = endedAt; task.lastTouchAt = endedAt; task.waitingFor = null; task.currentAction = null
       if (event.message) {
         const fullMessage = text(event.message)
         task.resultKey = undefined
@@ -226,6 +320,22 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     nextOffset: number | null
     tasks: Array<Omit<TaskSnapshot, 'resultPreview'> & { cwd?: string, resultPreview: undefined }>
   }
+  function resolveScopedTask(idOrPrefix: string, scope: TaskScope): Task | undefined {
+    const direct = tasks.get(idOrPrefix)
+    if (direct) return direct
+    if (!('kind' in scope)) return undefined
+    const resolved = resolveTaskIdPrefix(idOrPrefix, tasks.keys())
+    return resolved.ok ? tasks.get(resolved.taskId) : undefined
+  }
+  function matchesQuery(task: Task, needle: string): boolean {
+    const lower = needle.toLowerCase()
+    if (task.title.toLowerCase().includes(lower)) return true
+    if (task.goal && task.goal.toLowerCase().includes(lower)) return true
+    if (task.worktrees?.some(wt => wt.branch.toLowerCase().includes(lower))) return true
+    if (task.request.toLowerCase().includes(lower)) return true
+    if (task.resultPreview.toLowerCase().includes(lower)) return true
+    return false
+  }
   function query(request: TaskGetQuery, scope: TaskScope): TaskGetResult
   function query(request: TaskListQuery, scope: TaskScope): TaskListResult
   function query(request: TaskStateQuery, scope: TaskScope): TaskSessionState
@@ -233,7 +343,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   function query(request: TaskQuery, scope: TaskScope): TaskGetResult | TaskListResult | TaskSessionState {
     const visible = (task: Task) => 'taskId' in scope ? task.taskId === scope.taskId : true
     if (request.op === 'state') {
-      const task = tasks.get(request.sessionId ?? '')
+      const task = resolveScopedTask(request.sessionId ?? '', scope)
       if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
       const draft = task.status !== 'done'
         ? (task.resultPreview || (task.resultFromTerminal ? terminalMessages.get(task.taskId) ?? '' : ''))
@@ -251,7 +361,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
       })
     }
     if (request.op === 'get') {
-      const task = tasks.get(request.taskId ?? '')
+      const task = resolveScopedTask(request.taskId ?? '', scope)
       if (!task || !visible(task)) throw new Error(t("main.task-registry.task.does.not.exist.or.is.outside"))
       let outputFields: {
         resultPreview: string | undefined
@@ -289,13 +399,43 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
         ...(request.includeRequest ? { request: task.request } : {}) } }
     }
     const dir = request.cwd ? directory(request.cwd) : null
+    const needle = request.query?.trim() ?? ''
+    const observedAt = now()
     const list = [...tasks.values()].filter(task => visible(task)
       && (!request.status || task.status === request.status)
-      && (!dir || (Boolean(task.cwd) && directory(task.cwd) === dir)))
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.taskId.localeCompare(b.taskId))
+      && (!dir || (Boolean(task.cwd) && directory(task.cwd) === dir))
+      && (!needle || matchesQuery(task, needle)))
+      .sort((a, b) => {
+        if (needle) {
+          const aArchived = effectiveTaskStage(a, observedAt) === 'archived' ? 1 : 0
+          const bArchived = effectiveTaskStage(b, observedAt) === 'archived' ? 1 : 0
+          if (aArchived !== bArchived) return aArchived - bArchived
+          return taskTouchAt(b) - taskTouchAt(a) || b.updatedAt - a.updatedAt || a.taskId.localeCompare(b.taskId)
+        }
+        return b.updatedAt - a.updatedAt || a.taskId.localeCompare(b.taskId)
+      })
     const offset = request.offset ?? 0, limit = request.limit ?? 10
-    return { observedAt: now(), total: list.length, nextOffset: offset + limit < list.length ? offset + limit : null,
+    return { observedAt, total: list.length, nextOffset: offset + limit < list.length ? offset + limit : null,
       tasks: list.slice(offset, offset + limit).map(task => ({ ...snapshot(task), ...(task.cwd ? { cwd: task.cwd } : {}), resultPreview: undefined })) }
+  }
+  function workListEntries(currentCwd: string | null): WorkListEntry[] {
+    const dir = currentCwd && currentCwd.trim() ? directory(currentCwd) : null
+    return [...tasks.values()].map(task => ({
+      taskId: task.taskId,
+      title: task.title,
+      ...(task.goal ? { goal: task.goal } : {}),
+      status: task.status,
+      waitingFor: task.waitingFor,
+      startedAt: task.startedAt,
+      endedAt: task.endedAt,
+      updatedAt: task.updatedAt,
+      ...(typeof task.lastTouchAt === 'number' ? { lastTouchAt: task.lastTouchAt } : {}),
+      ...(task.explicitStage ? { explicitStage: task.explicitStage } : {}),
+      ...(typeof task.stageAt === 'number' ? { stageAt: task.stageAt } : {}),
+      ...(task.hasFileWrites === true ? { hasFileWrites: true } : {}),
+      ...(task.worktrees?.length ? { worktrees: task.worktrees } : {}),
+      sameCwd: dir === null ? !task.cwd : (Boolean(task.cwd) && directory(task.cwd) === dir),
+    }))
   }
   /** The run a task is at, while it works or waits on the user; null for one unknown or no longer at work. */
   const runOf = (id: string): string | null => {
@@ -326,7 +466,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   const running = () => [...tasks.values()].filter((task) => task.status === 'running').length
   /** Tasks at work or waiting on the user, this launch. */
   const live = () => [...tasks.values()].filter((task) => task.status === 'running' || task.status === 'waiting').length
-  return { put, restart, remove, resultKeyOf, resultTruncatedOf, resultFromTerminalOf, receive, interrupt, query, taskOfWait, waitCountOf, running, live, runOf, revisionOf, snapshotOf, activeTools, checkpoint }
+  return { put, updateLifecycle, restart, remove, resultKeyOf, resultTruncatedOf, resultFromTerminalOf, receive, interrupt, query, workListEntries, taskOfWait, waitCountOf, running, live, runOf, revisionOf, snapshotOf, activeTools, checkpoint }
 }
 export type TaskRegistry = ReturnType<typeof createTaskRegistry>
 
@@ -365,12 +505,15 @@ export function parseTaskQuery(value: unknown): TaskQuery {
   }
   if (raw.status !== undefined && !statuses.has(text(raw.status))) throw new Error(t("main.task-registry.invalid.status"))
   if (raw.cwd !== undefined && (typeof raw.cwd !== 'string' || !raw.cwd.trim() || raw.cwd.length > 4096)) throw new Error(t("main.task-registry.invalid", { key: 'cwd' }))
+  if (raw.query !== undefined && (typeof raw.query !== 'string' || raw.query.length > 500)) throw new Error(t("main.task-registry.invalid", { key: 'query' }))
   for (const key of ['limit', 'offset'] as const) if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || Number(raw[key]) < (key === 'limit' ? 1 : 0))) throw new Error(t("main.task-registry.invalid", { key: key }))
   for (const key of ['includeRequest', 'includeOutput'] as const) if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error(t("main.task-registry.invalid", { key: key }))
+  const trimmedQuery = typeof raw.query === 'string' ? raw.query.trim() : ''
   return {
     op: 'list',
     status: raw.status as TaskStatus | undefined,
     ...(raw.cwd !== undefined ? { cwd: raw.cwd.trim() } : {}),
+    ...(trimmedQuery ? { query: trimmedQuery } : {}),
     limit: Math.min(Number(raw.limit ?? 10), 30),
     offset: Number(raw.offset ?? 0),
   }

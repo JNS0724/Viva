@@ -564,6 +564,9 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         decide: decision => requests.decide(decision),
         fail: failure => requests.fail(failure),
         endTurn: turn => requests.endTurn(turn),
+        workList: ({ sessionId }) => taskRuntime
+          ? taskRuntime.agent.workList(workspaceOfSession(sessionId) ?? null)
+          : { now: Date.now(), items: [] },
       },
       conversationContext: sessionId => {
         const context = sessions.context()
@@ -1483,14 +1486,15 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** The agent's side of background tasks. */
   const taskAgent = {
     closeTask: (taskId: string) => dsh.current?.closeTask(taskId),
-    cancelTask: (taskId: string) => dsh.current?.cancelTask(taskId),
+    cancelTask: (taskId: string, options?: Parameters<Bridge['cancelTask']>[1]) =>
+      dsh.current ? dsh.current.cancelTask(taskId, options) : { ok: false, confirmed: false },
     steerTask: (taskId: string, text: string, meta?: TaskDispatchMeta) => requireBridge().steerTask(taskId, text, meta),
     resumeTask: (request: Parameters<Bridge['resumeTask']>[0]) => (dsh.current ? dsh.current.resumeTask(request) : { ok: false, reason: 'unavailable' }),
-    async startTask() {
+    async startTask(options?: Parameters<Bridge['startTask']>[0]) {
       const agent = dsh.current
       const source = agent?.currentSession()
       if (!agent || !source || sessions.isChanging()) return { ok: false, reason: 'unavailable' }
-      return agent.startTask()
+      return agent.startTask(options)
     },
     promptTask: (taskId: string, text: string, meta?: TaskDispatchMeta, images?: readonly TaskPromptImage[]) =>
       dsh.current?.promptTask(taskId, text, meta, images),
@@ -1612,6 +1616,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       if (!here()) throw new Error(t('main.requests.start.elsewhere'))
     }
     const admitTask = (place: RequestPlace) => () => {
+      if (place.isHalted?.() || coordinator.turn().stopping) return false
       const selected = sessions.current()
       return selected.sessionId === place.sessionId && selected.id === place.conversationId
     }
@@ -1631,9 +1636,9 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       },
       onDelegated: ({ turnId }) => coordinator.noteDelegation(turnId ?? (coordinator.turn().active ? coordinator.turn().id : null)),
       tasks: {
-        start: async ({ title, brief }, place) => {
+        start: async ({ title, brief, goal }, place) => {
           requestEvidence(place)
-          return tasks.start(brief, title, admitTask(place), taskImages(place.images))
+          return tasks.start(brief, title, admitTask(place), taskImages(place.images), goal)
         },
         message: async (taskId, text, place) => {
           requestEvidence(place)
@@ -1644,6 +1649,11 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
           requestEvidence(place)
           visible(taskId, place.cwd)
           return tasks.stop(taskId)
+        },
+        triage: async (taskId, stage, place, options) => {
+          requestEvidence(place)
+          visible(taskId, place.cwd)
+          return tasks.triage(taskId, stage, options)
         },
       },
     })

@@ -242,6 +242,7 @@ export const testLevels = {
     'window-options',
     'work-dir-ipc',
     'work-dir',
+    'work-list',
     'workdir-state',
     'workspace-files',
     'worktree-guard',

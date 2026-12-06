@@ -38,7 +38,9 @@ import { withRequestSource } from '../shared/request-routing/header.ts'
 import { withTaskRequestSource } from '../shared/request-routing/task-header.ts'
 import { withProvenanceHeader, wrapRawWithProvenance, type SteerMessageSource } from '../shared/request-routing/provenance.ts'
 
-export type RoutingHandlers = Pick<import('./request-runtime.ts').RequestRuntime, 'receive' | 'decide' | 'fail' | 'endTurn'>
+export type RoutingHandlers = Pick<import('./request-runtime.ts').RequestRuntime, 'receive' | 'decide' | 'fail' | 'endTurn'> & {
+  workList?: (params: { sessionId: string }) => HostToBackendRequests['routing.workList']['result'] | Promise<HostToBackendRequests['routing.workList']['result']>
+}
 import { createTasksDesk, type TaskAct, type TaskRead } from './tasks-channel.ts'
 import { createHistoryDesk, type HistoryRead, type HistorySearch } from './history-channel.ts'
 import { createPluginsDesk, type PluginsOp, type PluginsResult } from './plugins-channel.ts'
@@ -575,6 +577,16 @@ export function createDshBridge({
         return { accepted: false as const, reason: t('main.routing-channel.not.taken') }
       }
     })
+
+    connected.onRequest('routing.workList', async raw => {
+      const params = raw as HostToBackendRequests['routing.workList']['params']
+      if (!routing.workList) return { now: Date.now(), items: [] }
+      try {
+        return await routing.workList({ sessionId: String(params?.sessionId ?? '') })
+      } catch {
+        return { now: Date.now(), items: [] }
+      }
+    })
   }
 
   async function spawnAndConnect(): Promise<RpcPeer> {
@@ -687,7 +699,12 @@ export function createDshBridge({
     connection: () => hostConnection,
     acquire: {
       resume: (sid, targetCwd) => callHost('session.resume', { sessionId: sid, cwd: targetCwd, role: 'task' }),
-      fresh: async targetCwd => {
+      fresh: async (targetCwd, adoptWorktrees) => {
+        if (adoptWorktrees) {
+          const created = await callHost('session.create', { cwd: targetCwd, adoptWorktrees })
+          onSessionCreated?.(created.sessionId, targetCwd)
+          return created
+        }
         const { response } = await fresh.take(freshKey(targetCwd), targetCwd)
         onSessionCreated?.(response.sessionId, targetCwd)
         return response

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hubPage } from '../src/renderer/hub-state.ts'
+import { COOL_AFTER_MS } from '../src/shared/work-list.ts'
 import { initialState, reduce } from './fixtures/task-window.ts'
 import { liveTasks, pageGroups, pageTask, taskMessages } from '../src/renderer/tasks-state.ts'
 
@@ -34,16 +35,30 @@ test('a task started on its own leaves only its card in the conversation and kee
   assert.deepEqual(taskMessages(task).map((m) => m.text), ['把这周的提交整理成发布说明'])
 })
 
-test('the page groups the tasks: waiting on the user, then at work, then ended, latest first', () => {
+test('the page groups the tasks: waiting on the user, then at work, then active/cooling/archived ended tasks, latest first', () => {
+  const now = 100_000_000_000
   const state = run([
-    { type: 'tasks_restored', list: [restored('old', '整理 Q3 的发票', 5), restored('new', '把周报发给张三', 9)] },
-    started('s7', '把这周的提交整理成发布说明', 10),
-    started('s8', '查一下明天上海的天气', 11),
-    { type: 'permission_request', requestId: 'p1', taskId: 's8', toolCall: { toolCallId: 't1', title: '访问 weather.example.com' }, options: [], at: 12 } as unknown as TestAction,
+    {
+      type: 'tasks_restored',
+      list: [
+        { ...restored('archived-1', '归档的旧方案', now - 30 * 86_400_000), hasFileWrites: true },
+        restored('cool-qa', '查一下周报格式', now - 60_000),
+        { ...restored('cool-art', '整理 Q3 的发票', now - (COOL_AFTER_MS + 60_000)), hasFileWrites: true },
+        { ...restored('active-art', '把周报发给张三', now - 30_000), hasFileWrites: true },
+      ],
+    },
+    started('s7', '把这周的提交整理成发布说明', now - 10_000),
+    started('s8', '查一下明天上海的天气', now - 5_000),
+    { type: 'permission_request', requestId: 'p1', taskId: 's8', toolCall: { toolCallId: 't1', title: '访问 weather.example.com' }, options: [], at: now - 1_000 } as unknown as TestAction,
   ])
 
-  assert.deepEqual(pageGroups(state).map(({ key, tasks }) => [key, tasks.map((t) => t.id)]),
-    [['waiting', ['s8']], ['running', ['s7']], ['ended', ['new', 'old']]])
+  assert.deepEqual(pageGroups(state, now).map(({ key, tasks }) => [key, tasks.map((t) => t.id)]), [
+    ['waiting', ['s8']],
+    ['running', ['s7']],
+    ['active', ['active-art']],
+    ['cooling', ['cool-qa', 'cool-art']],
+    ['archived', ['archived-1']],
+  ])
 })
 
 test('interrupted tasks appear in their own group right after waiting and never inside ended or liveTasks', () => {
@@ -52,14 +67,14 @@ test('interrupted tasks appear in their own group right after waiting and never 
     messages: [{ role: 'user', text: title, receipt: null }],
   })
   const state = run([
-    { type: 'tasks_restored', list: [restored('done-1', '已完成的任务', 8), interrupted('int-1', '断开的任务', 6)] },
+    { type: 'tasks_restored', list: [{ ...restored('done-1', '已完成的任务', 8), hasFileWrites: true }, interrupted('int-1', '断开的任务', 6)] },
     started('run-1', '运行中的任务', 10),
     started('wait-1', '等待中的任务', 11),
     { type: 'permission_request', requestId: 'p1', taskId: 'wait-1', toolCall: { toolCallId: 't1', title: '确认' }, options: [], at: 12 } as unknown as TestAction,
   ])
 
-  assert.deepEqual(pageGroups(state).map(({ key, tasks }) => [key, tasks.map((t) => t.id)]),
-    [['waiting', ['wait-1']], ['interrupted', ['int-1']], ['running', ['run-1']], ['ended', ['done-1']]])
+  assert.deepEqual(pageGroups(state, 20).map(({ key, tasks }) => [key, tasks.map((t) => t.id)]),
+    [['waiting', ['wait-1']], ['interrupted', ['int-1']], ['running', ['run-1']], ['active', ['done-1']]])
   assert.deepEqual(liveTasks(state).map((t) => t.id), ['run-1', 'wait-1'])
 })
 

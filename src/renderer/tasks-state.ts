@@ -1,4 +1,5 @@
 import { reportId } from '../shared/task-report.ts'
+import { effectiveTaskStage, taskTouchAt, type ExplicitTaskStage, type TaskWorktreeRef } from '../shared/work-list.ts'
 import { decodeWaits } from './agent-event-decoder.ts'
 import type { ConversationAction, ConversationPayloads, PermissionRequest } from './conversation-types.ts'
 import type { TaskStream } from './action-types.ts'
@@ -65,6 +66,12 @@ type RestoredTask = {
   tools?: readonly ActiveTool[] | null,
   /** The run it is at and the last piece of its stream in what it said (ipc-results.ts TaskMark). */
   mark?: unknown,
+  goal?: string,
+  lastTouchAt?: number,
+  explicitStage?: ExplicitTaskStage,
+  stageAt?: number,
+  hasFileWrites?: boolean,
+  worktrees?: readonly TaskWorktreeRef[],
 }
 
 const LIVE = new Set(['running', 'waiting'])
@@ -142,15 +149,40 @@ export function toldByRecords(state: State): State {
 
 export const interruptedTasks = (state: State): BackgroundTask[] => state.tasks.list.filter((task) => task.status === 'interrupted').toSorted((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
 
-export const endedTasks = (state: State): BackgroundTask[] => state.tasks.list.filter((task) => !LIVE.has(task.status) && task.status !== 'interrupted').toSorted((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+export const endedTasks = (state: State): BackgroundTask[] => state.tasks.list
+  .filter((task) => !LIVE.has(task.status) && task.status !== 'interrupted')
+  .toSorted((a, b) =>
+    taskTouchAt({ lastTouchAt: b.lastTouchAt, endedAt: b.endedAt, updatedAt: b.updatedAt, startedAt: b.startedAt ?? 0 })
+    - taskTouchAt({ lastTouchAt: a.lastTouchAt, endedAt: a.endedAt, updatedAt: a.updatedAt, startedAt: a.startedAt ?? 0 }))
 
-/** The 后台 page's list: those waiting on the user, interrupted tasks, those at work, then those that ended, latest first. */
-export function pageGroups(state: State): Array<{ key: string, tasks: BackgroundTask[] }> {
+/** The 后台 page's list: waiting, interrupted, running, then ended tasks grouped by `active | cooling | archived`, latest first. */
+export function pageGroups(state: State, now = Date.now()): Array<{ key: string, tasks: BackgroundTask[] }> {
+  const activeEnded: BackgroundTask[] = []
+  const coolingEnded: BackgroundTask[] = []
+  const archivedEnded: BackgroundTask[] = []
+  for (const task of endedTasks(state)) {
+    const stage = effectiveTaskStage({
+      status: task.status,
+      startedAt: task.startedAt ?? task.endedAt ?? 0,
+      endedAt: task.endedAt,
+      updatedAt: task.updatedAt,
+      lastTouchAt: task.lastTouchAt,
+      explicitStage: task.explicitStage,
+      stageAt: task.stageAt,
+      hasFileWrites: task.hasFileWrites,
+      worktrees: task.worktrees,
+    }, now)
+    if (stage === 'active') activeEnded.push(task)
+    else if (stage === 'cooling') coolingEnded.push(task)
+    else archivedEnded.push(task)
+  }
   const groups = [
     { key: 'waiting', tasks: state.tasks.list.filter((task) => task.status === 'waiting') },
     { key: 'interrupted', tasks: interruptedTasks(state) },
     { key: 'running', tasks: state.tasks.list.filter((task) => task.status === 'running') },
-    { key: 'ended', tasks: endedTasks(state) },
+    { key: 'active', tasks: activeEnded },
+    { key: 'cooling', tasks: coolingEnded },
+    { key: 'archived', tasks: archivedEnded },
   ]
   return groups.filter((group) => group.tasks.length)
 }
@@ -261,10 +293,25 @@ export function taskActions() {
   function made(state: State, snapshot: Untyped, opening: TaskOpening): State {
     const { task, words, images, hostSession = null } = opening
     if (!task) return state
-    const entry = settled({ ...task, ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
-      runId: snapshot.runId, seq: snapshot.taskSeq ?? 0, revision: snapshot.revision, startedAt: snapshot.startedAt,
-      endedAt: snapshot.endedAt, status: snapshot.status, waitingFor: snapshot.waitingFor,
-      view: savedView([{ role: 'user', text: words, ...(images?.length ? { images } : {}) }], snapshot.startedAt) })
+    const entry = settled({
+      ...task,
+      ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
+      runId: snapshot.runId,
+      seq: snapshot.taskSeq ?? 0,
+      revision: snapshot.revision,
+      startedAt: snapshot.startedAt,
+      updatedAt: snapshot.updatedAt,
+      endedAt: snapshot.endedAt,
+      status: snapshot.status,
+      waitingFor: snapshot.waitingFor,
+      ...(snapshot.goal ? { goal: snapshot.goal } : {}),
+      ...(typeof snapshot.lastTouchAt === 'number' ? { lastTouchAt: snapshot.lastTouchAt } : {}),
+      ...(snapshot.explicitStage ? { explicitStage: snapshot.explicitStage } : {}),
+      ...(typeof snapshot.stageAt === 'number' ? { stageAt: snapshot.stageAt } : {}),
+      ...(snapshot.hasFileWrites === true ? { hasFileWrites: true } : {}),
+      ...(snapshot.worktrees?.length ? { worktrees: snapshot.worktrees } : {}),
+      view: savedView([{ role: 'user', text: words, ...(images?.length ? { images } : {}) }], snapshot.startedAt),
+    })
     const here = !state.newTopicPending && hostSession !== null && hostSession === (state.info.sessionId ?? null)
     const host = here ? hostTask(state, entry.id) : { messages: state.messages, taskCards: state.taskCards }
     return { ...withTasks(state, { list: [...state.tasks.list, entry] }), ...host }
@@ -295,10 +342,22 @@ export function taskActions() {
         ? ACTIONS.task_asked!(state, { taskId: task.id, text: opening.words, ...(opening.images?.length ? { images: opening.images } : {}), at: snapshot.startedAt }) : state
       // How it stands is the snapshot's, as it says it; what it is doing now its card works out from its view.
       return withTasks(begun, { list: begun.tasks.list.map((entry) => entry.id !== task.id ? entry : settled({
-        ...entry, ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
-        status: snapshot.status, updatedAt: snapshot.updatedAt, startedAt: snapshot.startedAt,
-        endedAt: snapshot.endedAt, waitingFor: snapshot.waitingFor, revision: snapshot.revision,
-        runId: snapshot.runId, seq: Math.max(begun === state ? entry.seq ?? 0 : 0, snapshot.taskSeq ?? 0),
+        ...entry,
+        ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
+        status: snapshot.status,
+        updatedAt: snapshot.updatedAt,
+        startedAt: snapshot.startedAt,
+        endedAt: snapshot.endedAt,
+        waitingFor: snapshot.waitingFor,
+        revision: snapshot.revision,
+        runId: snapshot.runId,
+        seq: Math.max(begun === state ? entry.seq ?? 0 : 0, snapshot.taskSeq ?? 0),
+        ...(snapshot.goal !== undefined ? { goal: snapshot.goal } : {}),
+        ...(typeof snapshot.lastTouchAt === 'number' ? { lastTouchAt: snapshot.lastTouchAt } : {}),
+        explicitStage: snapshot.explicitStage,
+        stageAt: snapshot.stageAt,
+        ...(snapshot.hasFileWrites !== undefined ? { hasFileWrites: snapshot.hasFileWrites } : {}),
+        ...(snapshot.worktrees !== undefined ? { worktrees: snapshot.worktrees } : {}),
       })) })
     },
 
@@ -314,14 +373,22 @@ export function taskActions() {
     tasks_restored: (state, { list }) => {
       // One still at work (a reloaded window) goes on from what it said so far, with what it waits on the user for;
       // the others are at rest.
-      const restored = list.map(({ task, status, endedAt, startedAt = null, messages, waits = null, tools = null, mark }: RestoredTask) => {
+      const restored = list.map(({ task, status, endedAt, startedAt = null, messages, waits = null, tools = null, mark, goal, lastTouchAt, explicitStage, stageAt, hasFileWrites, worktrees }: RestoredTask) => {
+        const lifecycle = {
+          ...(goal ? { goal } : {}),
+          ...(typeof lastTouchAt === 'number' ? { lastTouchAt } : {}),
+          ...(explicitStage ? { explicitStage } : {}),
+          ...(typeof stageAt === 'number' ? { stageAt } : {}),
+          ...(hasFileWrites === true ? { hasFileWrites: true } : {}),
+          ...(worktrees?.length ? { worktrees } : {}),
+        }
         // How it stands is what the backend says (its snapshot): at rest, or at work with what it waits on.
-        if (!LIVE.has(status)) return settled({ ...task, ...markOf(mark), startedAt: endedAt ?? undefined, endedAt, status, view: savedView(messages) })
+        if (!LIVE.has(status)) return settled({ ...task, ...markOf(mark), ...lifecycle, startedAt: endedAt ?? undefined, endedAt, status, view: savedView(messages) })
         const at = startedAt ?? 0
         const requests = decodeWaits(waits ?? {}) ?? { permissions: [], questions: [], secrets: [] }
         const asked = requests.permissions.reduce<ConversationView>((view, wait) => reduceConversation(view, { ...wait, type: 'permission_request', at: wait.requestedAt ?? at }), withTools(savedView(messages, at), tools ?? [], at))
         const view = requests.questions.reduce<ConversationView>((current, wait) => reduceConversation(current, { ...wait, type: 'question_request', at: wait.requestedAt ?? at }), asked)
-        return settled({ ...task, ...markOf(mark), startedAt: at, endedAt: null, status, now: null, view })
+        return settled({ ...task, ...markOf(mark), ...lifecycle, startedAt: at, endedAt: null, status, now: null, view })
       })
       // The read is the baseline of each task it is given (task-actions.ts loadKept gives those the window cannot go on
       // from itself). What the live channel said of any task while it was read waited, and follows over it, each piece
