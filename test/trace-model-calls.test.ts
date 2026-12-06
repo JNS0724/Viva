@@ -46,7 +46,7 @@ test('model requests retain every role and full text while settlement replaces o
   assert.equal(db.callSummaryOf(SESSION, 1, 99), null)
 })
 
-test('summary queries do not read or parse request_json payloads', (t) => {
+test('summary queries do not read or decompress cold request payloads', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-summary-'))
   const file = path.join(dir, 'trace.db')
   const db = openTraceDb({ file })
@@ -55,7 +55,7 @@ test('summary queries do not read or parse request_json payloads', (t) => {
 
   const raw = new DatabaseSync(file)
   try {
-    raw.prepare('UPDATE calls SET request_json = ? WHERE session_id = ?').run('{not-valid-json', SESSION)
+    raw.prepare('UPDATE session_blobs SET data = ? WHERE session_id = ?').run(Buffer.from('not-valid-zstd'), SESSION)
   } finally {
     raw.close()
   }
@@ -63,6 +63,7 @@ test('summary queries do not read or parse request_json payloads', (t) => {
   assert.equal(db.callSummaryOf(SESSION, 1, 1)?.model, 'deepseek-v4')
   assert.equal(db.callsOf(SESSION)[0]?.status, 'running')
   assert.equal(db.callOf(SESSION, 1, 1)?.request, null)
+  assert.equal(db.callOfBounded(SESSION, 1, 1)?.request, null)
 })
 
 test('recordCall strips oversized inline base64 payloads while callOfBounded keeps full schemas/prompts up to emergency OOM limits', (t) => {

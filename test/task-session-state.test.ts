@@ -533,7 +533,8 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
   const escJson = JSON.stringify(escReg.query({ op: 'state', sessionId: 'bg-esc', limit: 1 }, { kind: 'main' }))
   assert.ok(escJson.length <= 38_000, `expected escaped JSON <= 38000 chars, got ${escJson.length}`)
 
-  // Legacy pre-upgrade trace.db never rewrites `steps` rows on startup or read, and `toolStepsOf` stays 100% read-only under concurrent write locks.
+  // Legacy v2 trace.db is rejected by default opener and cleanly reset to v3 (with incremental auto_vacuum)
+  // when opened by the backend cold-start entry (`resetLegacy: true`); v3 `toolStepsOf` stays 100% read-only under write locks.
   const legacyFile = path.join(dir, 'legacy-trace.db')
   const rawLegacy = new DatabaseSync(legacyFile)
   rawLegacy.exec(`CREATE TABLE steps (
@@ -541,50 +542,36 @@ test('get_session_state handles DSH cancellation codes, native edit stripping, a
     call_id TEXT, name TEXT, args TEXT, text TEXT, status TEXT, result TEXT, PRIMARY KEY (session_id, seq)
   );
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  INSERT INTO meta VALUES ('contract_version', '2');
-  CREATE TRIGGER forbid_steps_rewrite BEFORE UPDATE ON steps BEGIN SELECT RAISE(ABORT, 'must never rewrite legacy steps rows'); END;`)
-  rawLegacy.exec('BEGIN')
-  const ins = rawLegacy.prepare('INSERT INTO steps VALUES (?,?,?,?,?,?,?,?,?,?)')
-  ins.run('bg-legacy', 1, 110, 'tool', 'c1', 'write', JSON.stringify({ file_path: 'src/legacy.ts', content: 'abc' }), null, 'completed', 'null')
-  ins.run('bg-legacy', 2, 111, 'tool', 'c-ap', 'apply_patch', '{}', null, 'completed', JSON.stringify({ content: [{ type: 'text', text: 'Success. Updated the following files:\nA /repo/src/big-add.ts\nM /repo/src/new-m.ts' }] }))
-  for (let i = 0; i < 505; i += 1) {
-    ins.run('bg-legacy', 3 + i, 112 + i, 'tool', `v-${i}`, 'str_replace_editor', JSON.stringify({ command: 'view', path: `src/ro-${i}.ts` }), null, 'completed', 'null')
-  }
-  ins.run('bg-legacy', 600, 700, 'tool', 'c-abort', 'bash', JSON.stringify({ command: 'npm test' }), null, 'failed', JSON.stringify({ error: { name: 'AbortError', code: 'ABORTED' } }))
-  for (let i = 0; i < 70; i += 1) {
-    ins.run('bg-legacy', 601 + i, 701 + i, 'tool', `q-${i}`, 'read', JSON.stringify({ file_path: 'README.md' }), null, 'failed', JSON.stringify({ error: { name: 'AbortError', code: 'ABORTED_BEFORE_DISPATCH' } }))
-  }
-  ins.run('chat-old', 1, 50, 'tool', 'chat-1', 'apply_patch', '{}', null, 'completed', JSON.stringify({ content: 'Success.', meta: { diffs: [{ path: 'a', oldText: 'B'.repeat(200_000), newText: '' }] } }))
-  rawLegacy.exec('COMMIT')
+  INSERT INTO meta VALUES ('contract_version', '2');`)
+  rawLegacy.prepare('INSERT INTO steps VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run('bg-old', 1, 110, 'tool', 'c1', 'write', JSON.stringify({ file_path: 'src/old.ts', content: 'abc' }), null, 'completed', 'null')
   rawLegacy.close()
 
-  const upgradedDb = openTraceDb({ file: legacyFile })
+  assert.throws(() => openTraceDb({ file: legacyFile }), /旧版本/)
+  const upgradedDb = openTraceDb({ file: legacyFile, resetLegacy: true })
   defer(() => upgradedDb.close())
-  upgradedDb.recordSteps('bg-legacy', [{
-    seq: 671, at: 750, kind: 'tool', callId: 'c-new', name: 'edit',
-    args: { file_path: 'src/resumed.ts', old_string: 'x', new_string: 'y' },
-    status: 'completed',
-  }])
+  assert.deepEqual(upgradedDb.stepsOf('bg-old'), [], 'legacy v2 rows are cleanly dropped on v3 reset')
+  upgradedDb.recordSteps('bg-v3', [
+    { seq: 1, at: 110, kind: 'thought', text: '先思考再执行' },
+    { seq: 2, at: 111, kind: 'tool', callId: 'c1', name: 'write', args: { file_path: 'src/first.ts', content: 'abc' }, status: 'completed' },
+    {
+      seq: 3, at: 112, kind: 'tool', callId: 'c-ap', name: 'apply_patch', args: {}, status: 'completed',
+      result: { content: [{ type: 'text', text: 'Success. Updated the following files:\nA /repo/src/big-add.ts\nM /repo/src/new-m.ts' }] },
+    },
+    {
+      seq: 4, at: 700, kind: 'tool', callId: 'c-abort', name: 'bash', args: { command: 'npm test' }, status: 'failed',
+      result: { error: { name: 'AbortError', code: 'ABORTED' } },
+    },
+    { seq: 5, at: 750, kind: 'tool', callId: 'c-new', name: 'edit', args: { file_path: 'src/resumed.ts', old_string: 'x', new_string: 'y' }, status: 'completed' },
+  ])
   const writerLock = new DatabaseSync(legacyFile)
   writerLock.exec('PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;')
   defer(() => { try { writerLock.exec('ROLLBACK') } catch {} writerLock.close() })
 
-  const legacyReg = createTaskRegistry({ now: () => 900, readSteps: (id, opts) => upgradedDb.toolStepsOf(id, opts) })
-  legacyReg.put({ id: 'bg-legacy', title: '旧库升级兼容', startedAt: 100, endedAt: 800, status: 'stopped' }, true)
-  const legacyState = legacyReg.query({ op: 'state', sessionId: 'bg-legacy' }, { kind: 'main' })
-  assert.deepEqual(legacyState.modifiedFiles, ['src/legacy.ts', '/repo/src/big-add.ts', '/repo/src/new-m.ts', 'src/resumed.ts'])
-  assert.equal(legacyState.checkpoint.interruptedStep?.seq, 600)
-  assert.equal(legacyState.checkpoint.interruptedStep?.status, 'stopped')
-
-  // Thought-first new sessions keep `from_seq = 0` so they stay on the narrow `step_meta` fast path.
-  traceDb.recordSteps('bg-thought-first', [
-    { seq: 1, at: 100, kind: 'thought', text: '先思考再执行' },
-    { seq: 2, at: 101, kind: 'tool', callId: 'w-1', name: 'write', args: { file_path: 'src/first.ts', content: 'ok' }, status: 'completed' },
-  ])
-  const checkRaw = new DatabaseSync(path.join(dir, 'trace.db'))
-  defer(() => checkRaw.close())
-  assert.equal(
-    (checkRaw.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-thought-first') as { from_seq?: number } | undefined)?.from_seq,
-    0,
-  )
+  const v3Reg = createTaskRegistry({ now: () => 900, readSteps: (id, opts) => upgradedDb.toolStepsOf(id, opts) })
+  v3Reg.put({ id: 'bg-v3', title: 'v3 窄索引并发只读', startedAt: 100, endedAt: 800, status: 'stopped' }, true)
+  const v3State = v3Reg.query({ op: 'state', sessionId: 'bg-v3' }, { kind: 'main' })
+  assert.deepEqual(v3State.modifiedFiles, ['src/first.ts', '/repo/src/big-add.ts', '/repo/src/new-m.ts', 'src/resumed.ts'])
+  assert.equal(v3State.checkpoint.interruptedStep?.seq, 4)
+  assert.equal(v3State.checkpoint.interruptedStep?.status, 'stopped')
 })

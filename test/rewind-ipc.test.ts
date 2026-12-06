@@ -7,6 +7,7 @@ import { openIndependentHistory as openHistoryDb } from './fixtures/independent-
 import type { StoredMessage } from '../src/backend/history-schema.ts'
 import type { Channel, ChannelArgs, IpcRegistry } from '../src/shared/ipc-contract.ts'
 import type { Step } from '../plugins/trace/lib/steps.ts'
+import { openTraceDb, type SideEffectStepRow } from '../plugins/trace/lib/store.ts'
 import { registerRewindIpc } from '../src/backend/rewind-ipc.ts'
 
 /**
@@ -54,7 +55,21 @@ function setup({ busy = false, forkResult, traceSteps }: { busy?: boolean, forkR
       switches.push([sessionId, cwd])
       return { sessionId, cwd, resumed: true, mode: 'live', model: 'V4' }
     } }),
-    traceDb: () => (traceSteps ? { stepsOf: traceSteps } : null),
+    traceDb: () => (traceSteps ? {
+      sideEffectStepsOf: (session: string, since: number): SideEffectStepRow[] =>
+        traceSteps(session)
+          .filter((step): step is Extract<Step, { kind: 'tool' }> =>
+            step.kind === 'tool' && step.at >= since
+            && (step.name === 'write' || step.name === 'edit' || step.name === 'bash')
+            && !['failed', 'rejected', 'denied', 'cancelled'].includes(step.status))
+          .map((step) => {
+            const raw = step.args as Record<string, unknown>
+            const args: Record<string, string> = {}
+            if (typeof raw?.file_path === 'string') args.file_path = raw.file_path
+            if (typeof raw?.command === 'string') args.command = raw.command.slice(0, 200)
+            return { at: step.at, kind: 'tool', name: step.name, status: step.status, args }
+          }),
+    } : null),
   })
   const handlers = {
     'timeline:folded': (_event: unknown, id: string) => call<{ messages: StoredMessage[] }>('timeline:folded', id),
@@ -140,6 +155,30 @@ test('before going back, what the part that would fold did to the computer: its 
   assert.deepEqual(await handlers['timeline:rewind-effects']({}, { keep: 9 }), { files: [], commands: [] }, 'nothing past the end')
   const blind = setup()
   assert.deepEqual(await blind.handlers['timeline:rewind-effects']({}, { keep: 0 }), { files: [], commands: [] }, 'no trace, nothing to say')
+
+  // Real trace.db narrow query produces the exact same side effects as full step scans.
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-trace-'))
+  const realTrace = openTraceDb({ file: path.join(traceDir, 'trace.db') })
+  try {
+    realTrace.recordSteps('s1', [
+      { seq: 1, at: at - 1, kind: 'tool', callId: 'c0', name: 'write', args: { file_path: '/w/before.md', content: 'x'.repeat(20_000) }, status: 'completed' },
+      { seq: 2, at: at + 1, kind: 'tool', callId: 'c1', name: 'write', args: { file_path: '/w/summary.md', content: 'y'.repeat(20_000) }, status: 'completed' },
+      { seq: 3, at: at + 2, kind: 'tool', callId: 'c2', name: 'edit', args: { file_path: '/w/summary.md', old_string: 'a', new_string: 'b' }, status: '' },
+      { seq: 4, at: at + 3, kind: 'tool', callId: 'c3', name: 'bash', args: { command: 'git add summary.md' }, status: 'completed' },
+      { seq: 5, at: at + 4, kind: 'tool', callId: 'c4', name: 'bash', args: { command: 'rm -rf /nope' }, status: 'denied' },
+      { seq: 6, at: at + 5, kind: 'tool', callId: 'c5', name: 'write', args: { file_path: 123 as unknown as string }, status: 'completed' },
+    ])
+    const narrow = realTrace.sideEffectStepsOf('s1', at)
+    assert.deepEqual(narrow, [
+      { at: at + 1, kind: 'tool', name: 'write', status: 'completed', args: { file_path: '/w/summary.md' } },
+      { at: at + 2, kind: 'tool', name: 'edit', status: '', args: { file_path: '/w/summary.md' } },
+      { at: at + 3, kind: 'tool', name: 'bash', status: 'completed', args: { command: 'git add summary.md' } },
+      { at: at + 5, kind: 'tool', name: 'write', status: 'completed', args: {} },
+    ])
+  } finally {
+    realTrace.close()
+    fs.rmSync(traceDir, { recursive: true, force: true })
+  }
 })
 
 test('requests are checked before anything else', async () => {

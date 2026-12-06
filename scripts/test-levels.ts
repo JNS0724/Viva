@@ -247,6 +247,7 @@ export const testLevels = {
     'workspace-files',
     'worktree-guard',
     'trace-model-calls',
+    'trace-v3',
   ],
   integration: [
     'memory-physical-file-reader',

@@ -37,11 +37,30 @@ export const MAX_STORED_REQUEST_PARSE_CHARS = 8_000_000
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
+const INLINE_DATA_URI_RE = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,/i
+
 function stripKeys(record: Record<string, unknown>, omit: readonly string[]): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => !omit.includes(key)))
 }
 
-function sanitizePart(value: unknown): unknown {
+/** Strips oversized inline base64 media payloads from any trace value while keeping structure and references intact when clean. */
+export function sanitizeTraceValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (value.length > INLINE_BINARY_LIMIT && value.startsWith('data:')) {
+      const match = INLINE_DATA_URI_RE.exec(value)
+      if (match) return `[omitted ${match[1]} data (${value.length} chars)]`
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    let changed = false
+    const next = value.map(item => {
+      const sanitized = sanitizeTraceValue(item)
+      if (sanitized !== item) changed = true
+      return sanitized
+    })
+    return changed ? next : value
+  }
   if (!isRecord(value)) return value
   const type = typeof value.type === 'string' ? value.type : ''
   if (type === 'image' || type === 'audio' || type === 'video' || type === 'file') {
@@ -69,41 +88,72 @@ function sanitizePart(value: unknown): unknown {
       },
     }
   }
-  if (Array.isArray(value.content)) {
-    let changed = false
-    const nextContent = value.content.map(item => {
-      const sanitized = sanitizePart(item)
-      if (sanitized !== item) changed = true
-      return sanitized
-    })
-    return changed ? { ...value, content: nextContent } : value
+  let changed = false
+  const entries = Object.entries(value)
+  const out: Record<string, unknown> = {}
+  for (let i = 0; i < entries.length; i += 1) {
+    const [key, item] = entries[i]!
+    const sanitized = sanitizeTraceValue(item)
+    if (sanitized !== item) changed = true
+    out[key] = sanitized
   }
-  if (isRecord(value.content)) {
-    const sanitized = sanitizePart(value.content)
-    return sanitized !== value.content ? { ...value, content: sanitized } : value
-  }
-  return value
+  return changed ? out : value
 }
 
 /** Strips multi-megabyte inline base64 media payloads while keeping structure, text, and metadata intact. */
 export function sanitizeModelRequest(request: ModelRequest): ModelRequest {
   let changed = false
   const messages = request.messages.map(message => {
-    const sanitized = sanitizePart(message)
+    const sanitized = sanitizeTraceValue(message)
     if (sanitized !== message) changed = true
     return sanitized
   })
   return changed ? { ...request, messages } : request
 }
 
-function boundTextHeadTail(text: string, limit: number): string {
-  if (text.length <= limit) return text
-  const head = Math.floor(limit * 0.6)
-  const tail = limit - head
-  return `${text.slice(0, head)}\n…\n${text.slice(text.length - tail)}`
+function sliceCodePointsHead(text: string, count: number): string {
+  let cp = 0
+  let i = 0
+  while (i < text.length && cp < count) {
+    const code = text.charCodeAt(i)
+    i += (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xDC00 && text.charCodeAt(i + 1) <= 0xDFFF) ? 2 : 1
+    cp += 1
+  }
+  return text.slice(0, i)
 }
 
-function boundValueStrings(value: unknown, limit: number): { value: unknown, chars: number } {
+function sliceCodePointsTail(text: string, count: number): string {
+  let cp = 0
+  let i = text.length
+  while (i > 0 && cp < count) {
+    const code = text.charCodeAt(i - 1)
+    i -= (code >= 0xDC00 && code <= 0xDFFF && i >= 2 && text.charCodeAt(i - 2) >= 0xD800 && text.charCodeAt(i - 2) <= 0xDBFF) ? 2 : 1
+    cp += 1
+  }
+  return text.slice(i)
+}
+
+export function boundTextHeadTail(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  // Fast UTF-16 check exceeded; measure exact Unicode code points so astral characters (e.g. emoji) get full code-point budget.
+  let surrogates = 0
+  for (let i = 0; i < text.length - 1; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        surrogates += 1
+        i += 1
+      }
+    }
+  }
+  if (text.length - surrogates <= limit) return text
+  const head = Math.floor(limit * 0.6)
+  const tail = limit - head
+  return `${sliceCodePointsHead(text, head)}\n…\n${sliceCodePointsTail(text, tail)}`
+}
+
+export function boundValueStrings(value: unknown, limit: number): { value: unknown, chars: number } {
   if (typeof value === 'string') {
     const bounded = boundTextHeadTail(value, limit)
     return { value: bounded, chars: bounded.length }

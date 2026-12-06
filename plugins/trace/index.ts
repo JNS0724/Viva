@@ -73,7 +73,7 @@ function requestOf(session: Session): ModelRequest {
   return {
     provider: String(config.provider ?? route?.provider ?? ''),
     model: String(config.model ?? route?.model ?? ''),
-    config: { ...config },
+    config: config as unknown as Readonly<Record<string, unknown>>,
     messages: session.deriveMessages(),
     tools: header?.tools ?? [],
   }
@@ -210,8 +210,7 @@ export function apply(ctx: Context, config: { file: string }, port?: HostPluginP
       provider: request.provider, model: request.model, attempts: (previous?.attempts ?? 0) + 1,
       inputTokens: null, outputTokens: null, durationMs: null,
     }
-    db.recordCall(call, request)
-    publish(call)
+    if (db.recordCall(call, request, { immutableRefs: true })) publish(call)
   }
 
   function settleCall(session: Session, event: SessionEvent<'assistant/message' | 'assistant/attempt'>) {
@@ -226,8 +225,7 @@ export function apply(ctx: Context, config: { file: string }, port?: HostPluginP
       inputTokens, outputTokens: usage?.outputTokens ?? null,
       durationMs: Math.max(0, event.time - previous.at),
     }
-    db.recordCall(call)
-    publish(call)
+    if (db.recordCall(call)) publish(call)
   }
 
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
@@ -266,8 +264,7 @@ export function apply(ctx: Context, config: { file: string }, port?: HostPluginP
       const previous = db.callSummaryOf(String(agent.session.id), turn, step)
       if (!previous || previous.status !== 'running') return
       const call: ModelCallSummary = { ...previous, status: 'failed' as ModelCallStatus, durationMs: Math.max(0, Date.now() - previous.at) }
-      db.recordCall(call)
-      publish(call)
+      if (db.recordCall(call)) publish(call)
     } catch (err) {
       log(`could not fail model request: ${err instanceof Error ? err.message : String(err)}`)
     }

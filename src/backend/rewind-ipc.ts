@@ -51,7 +51,7 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
   rebuild?: (previous: Conversation, kept: readonly StoredMessage[]) => Promise<HistoryCarry | null>,
   publishCarry?: (target: Conversation, carry: HistoryCarry) => Promise<boolean>,
   onContinuation?: (conversation: Conversation, started: StartedAgent) => void | Promise<void>,
-  traceDb?: () => Pick<ReturnType<typeof openTraceDb>, 'stepsOf'> | null,
+  traceDb?: () => Pick<ReturnType<typeof openTraceDb>, 'sideEffectStepsOf'> | null,
   readNativeTrace?: ReadNativeTrace,
 }) {
   const { db, current, isBusy, agentInfo, traceDb, selectSession } = deps
@@ -167,7 +167,7 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
     const sessions = db.sessionIds(conversation)
     const read = (visible: readonly string[]) => {
       const trace = traceDb?.()
-      return sideEffectsOf(trace ? visible.flatMap(session => trace.stepsOf(session)) : [], since)
+      return sideEffectsOf(trace ? visible.flatMap(session => trace.sideEffectStepsOf(session, since)) : [], since)
     }
     return deps.readNativeTrace ? deps.readNativeTrace(sessions, read) : read(sessions)
   }

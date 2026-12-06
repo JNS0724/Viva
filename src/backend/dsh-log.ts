@@ -79,11 +79,11 @@ export function traceFromSteps(steps: readonly Step[], { sessionId, until = Infi
   for (const step of steps.filter((item) => item.at <= until)) {
     if (step.kind === 'thought') {
       const id = `log-${sessionId}-${trace.thoughts.length}`
-      trace.thoughts = [...trace.thoughts, { id, text: step.text, open: false, at: step.at }]
+      trace.thoughts.push({ id, text: step.text, open: false, at: step.at })
       trace.timeline.push({ kind: 'thought', ref: id, at: step.at })
     } else {
       const tool = toolFrom(sessionId, step)
-      trace.tools = { ...trace.tools, [tool.id]: tool }
+      trace.tools[tool.id] = tool
       trace.timeline.push({ kind: 'tool', ref: tool.id, at: step.at })
     }
   }
