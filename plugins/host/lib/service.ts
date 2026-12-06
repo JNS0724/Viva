@@ -1,7 +1,12 @@
 import { Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Receipt } from '../../../src/shared/request-routing/protocol.ts'
-import type { HostTaskRouteRequest, HostTaskRouteResponse } from '../../../src/shared/dsh-host-protocol.ts'
+import type {
+  HostTaskRouteRequest,
+  HostTaskRouteResponse,
+  HostWorkListResponse,
+  HostWorktreeAdoptionGrant,
+} from '../../../src/shared/dsh-host-protocol.ts'
 import type { BrowserRequest } from '../../../src/shared/browser-tool.ts'
 
 export type HostStreamGate = (sessionId: string, step: number) => boolean
@@ -33,6 +38,8 @@ export interface VivaHostBridge {
   setStreamGate(gate: HostStreamGate, onFinalTextShown?: (sessionId: string) => void): () => void
   announce(sessionId: string, text: string, requestId?: string): boolean
   decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision>
+  readWorkList(sessionId: string, signal?: AbortSignal): Promise<HostWorkListResponse>
+  getWorktreeAdoptionGrant(sessionId: string): HostWorktreeAdoptionGrant | null
   notifyBudget(notice: Readonly<Record<string, unknown>>): void
   registerRoutingHandlers(handlers: HostRoutingHandlers): () => void
   executeBrowser(request: BrowserRequest, signal: AbortSignal): Promise<string>
@@ -63,6 +70,14 @@ export class VivaHostService extends Service implements VivaHostBridge {
 
   decideRoute(sessionId: string, requestId: string, plan: unknown, signal?: AbortSignal): Promise<HostRouteDecision> {
     return this.impl.decideRoute(sessionId, requestId, plan, signal)
+  }
+
+  readWorkList(sessionId: string, signal?: AbortSignal): Promise<HostWorkListResponse> {
+    return this.impl.readWorkList(sessionId, signal)
+  }
+
+  getWorktreeAdoptionGrant(sessionId: string): HostWorktreeAdoptionGrant | null {
+    return this.impl.getWorktreeAdoptionGrant(sessionId)
   }
 
   notifyBudget(notice: Readonly<Record<string, unknown>>): void {

@@ -16,7 +16,16 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { assertObjectJsonSchema, defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
-import { normalizeCommitRouteArgs } from '../../src/shared/request-routing/protocol.ts'
+import { normalizeCommitRouteArgs, parsePlan } from '../../src/shared/request-routing/protocol.ts'
+import {
+  extractHumanSpans,
+  parseProvenanceHeader,
+  readLiftedProvenance,
+  stripLeadingProvenanceHeader,
+  validateHumanSpans,
+} from '../../src/shared/request-routing/provenance.ts'
+import { REPORT_HEAD } from '../../src/shared/task-report.ts'
+import { assignShortTaskIds, renderWorkList, verifyTriageQuote } from '../../src/shared/work-list.ts'
 import { COMMIT_DESCRIPTION, COMMIT_PARAMETERS, MAX_NOTICE_CHARS } from './lib/commit.ts'
 import {
   admitReport,
@@ -38,7 +47,7 @@ import {
 } from './lib/ledger.ts'
 import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE, ROUTE_TOOL, type TurnGrants } from './lib/policy.ts'
 import { SUBAGENT_TOOLS } from '../../src/shared/subagent-tools.ts'
-import { stepNote, withIncoming } from './lib/recent-tasks.ts'
+import { recentNote, recentTasks, withIncoming } from './lib/recent-tasks.ts'
 import { routingModelHistory } from './lib/model-history.ts'
 import { createRuntimeModelPool } from './lib/runtime-pool.ts'
 import { enableMainToolBudgets, executeToolCall, isMemoryTool } from '../../src/shared/node/tool-call-budget.ts'
@@ -73,6 +82,41 @@ function humanRequestsOfMessage(message: { content?: unknown, source?: unknown }
   const text = textOf(message.content)
   if (classifyMainUserMessage(message.source, text) !== 'human') return []
   return requestsIn(text).map(request => request.id)
+}
+
+/**
+ * Resolves the trusted verbatim user-authored text for `requestId`, requiring validated `humanSpans`
+ * (from lifted Viva provenance, unlifted wire provenance, or typed human steer metadata) with NO fallback
+ * to raw `matched.words` so inline attachments or carried history can never authorize `triage`.
+ */
+function verbatimHumanWordsForRequest(
+  entries: ReadonlyArray<{ text: string, source: unknown }>,
+  requestId: string,
+): string | null {
+  for (const entry of entries) {
+    if (classifyMainUserMessage(entry.source, entry.text) !== 'human') continue
+    const unlifted = parseProvenanceHeader(entry.text)
+    const payload = unlifted ? unlifted.payload : stripLeadingProvenanceHeader(entry.text)
+    const parsedReqs = requestsIn(payload)
+    const matched = parsedReqs.find(req => req.id === requestId)
+    if (!matched) continue
+
+    if (unlifted) {
+      return unlifted.provenance.humanSpans
+        ? extractHumanSpans(payload, unlifted.provenance.humanSpans)
+        : null
+    }
+    const lifted = readLiftedProvenance(entry.source, payload.length)
+    if (lifted?.humanSpans) {
+      return extractHumanSpans(payload, lifted.humanSpans)
+    }
+    if (entry.source && typeof entry.source === 'object' && 'humanSpans' in entry.source) {
+      const steerSpans = validateHumanSpans((entry.source as { humanSpans?: unknown }).humanSpans, payload.length)
+      if (steerSpans) return extractHumanSpans(payload, steerSpans)
+    }
+    return null
+  }
+  return null
 }
 
 function inboxHumanRequestIds(agent: Agent): string[] {
@@ -203,17 +247,40 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
     if (mains.has(id)) update(id, ledger => atStep(ledger, payload.step))
     const decision = await next()
     if (!mains.has(id) || decision.kind === 'reject' || payload.signal.aborted) return decision
-    // Requests coming into this step (the turn's first, or words said while it runs): the tasks whose results came back a
-    // short while ago go with them, once each (lib/recent-tasks.ts).
+    // Requests coming into this step (the turn's first, or words said while it runs): inject current `<work-list>`
+    // plus any fallback `<recent-tasks>` not present in `<work-list>`, once per request.
     const classified = decision.messages.map(message => {
       const text = textOf(message.content)
       return { kind: classifyMainUserMessage(message.source, text), text }
     })
     const incoming = classified.filter(item => item.kind !== 'other').map(item => item.text)
     const proposed = classified.filter(item => item.kind === 'human').flatMap(item => requestsIn(item.text).map(request => request.id))
-    const step = stepNote(() => withIncoming(userTexts(payload.agent), incoming), [...Object.keys(ledgerOf(id).requests), ...proposed], noted.get(id) ?? new Set())
-    noted.set(id, step.noted)
-    return step.note ? { ...decision, messages: [...decision.messages, userNote(step.note)] } : decision
+    const currentIds = [...Object.keys(ledgerOf(id).requests), ...proposed]
+    const prevNoted = noted.get(id) ?? new Set()
+    const fresh = new Set(currentIds.filter(reqId => !prevNoted.has(reqId)))
+    if (!fresh.size) return decision
+    noted.set(id, new Set([...prevNoted, ...fresh]))
+    const allSaid = withIncoming(userTexts(payload.agent), incoming)
+    const saidBefore = allSaid.filter(text =>
+      stripLeadingProvenanceHeader(text).startsWith(REPORT_HEAD)
+      || !requestsIn(text).some(request => fresh.has(request.id)))
+    const recent = recentTasks(saidBefore)
+    const justReportedIds = new Set(recent.filter(item => item.ago === 0).map(item => item.taskId))
+    const workListSnapshot = typeof ctx.vivaHost.readWorkList === 'function'
+      ? await ctx.vivaHost.readWorkList(id, payload.signal)
+      : { now: Date.now(), items: [] }
+    if (payload.signal.aborted) return decision
+    const workListText = renderWorkList(workListSnapshot.items, { now: workListSnapshot.now, justReportedIds })
+    const shortIds = assignShortTaskIds(workListSnapshot.items.map(item => item.taskId))
+    const renderedInWorkList = new Set<string>()
+    if (workListText) {
+      for (const [taskId, shortId] of shortIds) {
+        if (workListText.includes(`\n- [${shortId}] `)) renderedInWorkList.add(taskId)
+      }
+    }
+    const fallbackRecentText = recentNote(recent.filter(item => !renderedInWorkList.has(item.taskId)))
+    const combinedNote = [workListText, fallbackRecentText].filter(Boolean).join('\n')
+    return combinedNote ? { ...decision, messages: [...decision.messages, userNote(combinedNote)] } : decision
   })
 
   /** What the conversation's user messages say, oldest first: requests, results coming back, the plugins' notes. */
@@ -288,6 +355,26 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
           throw new Error('当前是后台任务结果汇报轮，没有待路由的用户【请求 ID】，无需调用 commit_route；请直接用一两句话向用户汇报任务结果')
         }
         const plan = { goals: args.goals, actions: args.actions }
+        const preParsed = parsePlan(plan)
+        if ('plan' in preParsed) {
+          const triageActions = preParsed.plan.actions.filter(action => action.kind === 'triage')
+          if (triageActions.length > 0) {
+            const inboxEntries = (exec.agent.inbox.nextStep as readonly UserMessage[]).map(msg => ({
+              text: textOf(msg.content),
+              source: msg.source as unknown,
+            }))
+            const historyEntries = routingModelHistory(exec.agent.session).userMessages
+            const sourceWords = verbatimHumanWordsForRequest([...historyEntries, ...inboxEntries], requestId)
+            if (sourceWords === null) {
+              throw new Error(`找不到请求 ${requestId} 的本轮用户原话，无法执行 triage`)
+            }
+            for (const triage of triageActions) {
+              if (!verifyTriageQuote(sourceWords, triage.quote)) {
+                throw new Error(`triage 的 quote「${triage.quote}」未逐字出现在本轮用户原话中；只有用户本轮明确表达冷却（如「可以了」「先放放」）或归档（如「不要了」「关掉」）某任务时才能提交 triage`)
+              }
+            }
+          }
+        }
         const decided = await ctx.vivaHost.decideRoute(id, requestId, plan, exec.signal)
         // Sent and not answered: the host may have taken it, so it is not routed again; the agent says it is unconfirmed.
         if (decided.accepted === 'unanswered') {

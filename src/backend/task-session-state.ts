@@ -142,18 +142,32 @@ function parseTodos(raw: unknown): SessionTodoItem[] | null {
   return items
 }
 
-function parseWorktree(step: ToolStep): SessionWorktree | null {
+const MAX_RAW_WORKTREE_PATH_CHARS = 4096
+const MAX_RAW_BRANCH_CHARS = 512
+
+function parseRawWorktree(step: ToolStep): SessionWorktree | null {
   if (step.name !== 'prepare_worktree' || step.status !== 'completed') return null
   try {
     const parsed = recordOf(JSON.parse(contentText(step.result)))
-    const worktreePath = typeof parsed.worktreePath === 'string' ? clip(parsed.worktreePath, MAX_PATH_CHARS) : ''
-    const branch = typeof parsed.branch === 'string' ? clip(parsed.branch, MAX_PATH_CHARS) : ''
-    if (!worktreePath || !branch) return null
+    const worktreePath = typeof parsed.worktreePath === 'string' ? parsed.worktreePath.trim() : ''
+    const branch = typeof parsed.branch === 'string' ? parsed.branch.trim() : ''
+    if (!worktreePath || !branch || worktreePath.length > MAX_RAW_WORKTREE_PATH_CHARS || branch.length > MAX_RAW_BRANCH_CHARS) return null
     const repoArg = recordOf(step.args).repo
-    const repo = typeof repoArg === 'string' && repoArg.trim() ? clip(repoArg, MAX_PATH_CHARS) : undefined
+    const rawRepo = typeof repoArg === 'string' ? repoArg.trim() : ''
+    const repo = rawRepo && rawRepo.length <= MAX_RAW_WORKTREE_PATH_CHARS ? rawRepo : undefined
     return { worktreePath, branch, ...(repo ? { repo } : {}) }
   } catch {
     return null
+  }
+}
+
+function parseWorktree(step: ToolStep): SessionWorktree | null {
+  const raw = parseRawWorktree(step)
+  if (!raw) return null
+  return {
+    worktreePath: clip(raw.worktreePath, MAX_PATH_CHARS),
+    branch: clip(raw.branch, MAX_PATH_CHARS),
+    ...(raw.repo ? { repo: clip(raw.repo, MAX_PATH_CHARS) } : {}),
   }
 }
 
@@ -416,4 +430,62 @@ export function projectTaskSessionState({
     result = buildResult()
   }
   return result
+}
+
+const MAX_STORED_WORKTREES = 5
+
+/**
+ * Extracts bounded worktree references (`<= 5`) and whether any file-writing tool succeeded
+ * from persisted `trace.db` tool steps, merging onto any prior saved artifacts for the task.
+ */
+export function extractTaskArtifacts(
+  steps: TaskStepSource,
+  base?: { worktrees?: readonly SessionWorktree[], hasFileWrites?: boolean },
+): { worktrees: SessionWorktree[], hasFileWrites: boolean } {
+  const rawSteps = isStepWindow(steps) ? steps.stateSteps : steps
+  const toolSteps = rawSteps.filter((step): step is ToolStep => step.kind === 'tool')
+  const worktreeMap = new Map<string, SessionWorktree>()
+  for (const item of base?.worktrees ?? []) {
+    if (item.worktreePath && item.branch) {
+      worktreeMap.set(item.repo ?? item.worktreePath, item)
+    }
+  }
+  let hasFileWrites = base?.hasFileWrites === true
+
+  for (const step of toolSteps) {
+    if (step.status !== 'completed') continue
+    const wt = parseRawWorktree(step)
+    if (wt) {
+      const key = wt.repo ?? wt.worktreePath
+      worktreeMap.delete(key)
+      worktreeMap.set(key, wt)
+      while (worktreeMap.size > MAX_STORED_WORKTREES) {
+        const oldest = worktreeMap.keys().next().value
+        if (oldest !== undefined) worktreeMap.delete(oldest)
+      }
+      continue
+    }
+    if (step.name === 'cleanup_worktrees') {
+      try {
+        const parsed = recordOf(JSON.parse(contentText(step.result)))
+        const removed = Array.isArray(parsed.removed) ? parsed.removed : []
+        for (const item of removed) {
+          const rec = recordOf(item)
+          if (rec.branchDeleted === true && typeof rec.branch === 'string' && rec.branch) {
+            for (const [key, saved] of worktreeMap) {
+              if (saved.branch === rec.branch) worktreeMap.delete(key)
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed tool output.
+      }
+      continue
+    }
+    if (!hasFileWrites && mutatedPaths(step).length > 0) {
+      hasFileWrites = true
+    }
+  }
+
+  return { worktrees: [...worktreeMap.values()], hasFileWrites }
 }

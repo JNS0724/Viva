@@ -118,7 +118,9 @@ sequenceDiagram
 
 助手以前的建议和历史对话里的指令只作背景。当前任务依赖的信息需要用户确认时，在本轮对话中直接提问。Dream 跳过证据含糊的候选。升级时会关闭旧版 Dream 遗留的问题，包括之前召回记忆时出现的问题。
 
-后台任务的结果送回主会话后，接下来 3 条请求里，插件在每条请求旁附上这些任务的标题和 ID（`<recent-tasks>`，最多 3 个，最新的在前，见 [`plugins/routing/lib/recent-tasks.ts`](../plugins/routing/lib/recent-tasks.ts)）。用户要求提炼要点、通俗解释、翻译或改写格式，且所需内容已完整出现在送回的 `<task-output>` 或经 `get_background_task` 分段读出的完整输出里时，主 agent 可直接 `reply` 回答；若 `<task-output>` 标注有省略且不确定细节在不在完整输出里，先用 `get_background_task` 分段读完再判。只有完整输出里没有该原始依据或细节，或需要继续查资料、改文件、跑命令、基于原任务材料做下一步时，才用这个 ID 提交 `message` 交给原任务接着做，避免凭空脑补。用户只说「接着刚才那个」，没点出任务名、内容或结果里的某一点时，即使只有一个任务看着像，也先列出候选问用户，不按最近的猜。
+在每个引入新用户请求的步骤前，插件会为当前工作目录注入有界的 `<work-list>` 快照（`src/shared/work-list.ts`）：最多展示 20 条活跃任务（活跃不足 10 条时用近期冷却任务补齐至 10 条，其中无工程产出的纯问答任务最多占 2 席），每条包含唯一 8 位短 ID、**绝不截短的完整标题与目标**、相对时长以及非默认状态标签（`运行中`、`等授权`、`等回答`、`已中断`、`已停止`、`出错`、`刚汇报`），不列出文件路径或 Git 分支名（总长硬上限 `MAX_WORK_LIST_CHARS = 3,200`，超限时整条降入页脚提示）。任务按 `活跃 → 冷却 → 归档` 三阶段确定性流转：`running | waiting | interrupted` 始终活跃；无工程产出的已完成纯问答在汇报当轮后立即转入冷却并在 14 天后清理删除；带工作树或文件改动的任务及 `stopped | error` 任务静置 7 天转入冷却、再静置 14 天转入归档（归档时预览裁至 300 字以内，最多保留 500 条工程归档任务），一旦收到 `message` 追问立即回到活跃。存在未展开的活跃或工程冷却任务时页脚会提示路由前调用 `list_background_tasks(query=…)` 检索，已归档任务不计入页脚数字以避免长期噪音；不在 `<work-list>` 中的近期回报仍由 `<recent-tasks>` 兜底提示（`plugins/routing/lib/recent-tasks.ts`）。
+
+路由判断是否复用已有任务严格只看**任务目标**（用户是否在推进、修改、修补或追问同一件功能/产出物本身），绝不按是否修改同一文件判断：做独立新功能即使改动同一文件也提交 `start` 新建任务，延续已有目标则用短 ID 或完整 ID 提交 `message`。用户要求提炼要点、通俗解释、翻译或改写格式，且所需内容已完整出现在送回的 `<task-output>` 或经 `get_background_task` 分段读出的完整输出里时，主 agent 可直接 `reply` 回答；若 `<task-output>` 标注有省略且不确定细节在不在完整输出里，先用 `get_background_task` 分段读完再判。只有完整输出里没有该原始依据或细节，或需要继续查资料、改文件、跑命令、基于原任务材料做下一步时，才用这个 ID 提交 `message` 交给原任务接着做，避免凭空脑补。当带隔离工作树的任务因底层会话确认丢失无法直接恢复时，`TaskRuntime` 会在单事务内归档旧记录、在原工作目录创建带宿主 `adoptWorktrees` 授权的替代会话，并指示通过 `prepare_worktree({ reuseBranch })` 原地无损接管原 `viva/*` 工作树（同时在 `<commonDir>/viva-branch-owners/` 持久化分支所有权以阻断旧僵尸会话）。用户只说「接着刚才那个」，没点出任务名、内容或结果里的某一点时，即使只有一个任务看着像，也先列出候选问用户，不按最近的猜。
 
 合成追问场景的验证（每个场景跑 3 次）：原来主 agent 常常先查任务列表，「改成表格」这类追问会在主会话里自己改写，「照这个说明补一段文档」会开新任务，去向和任务对了 64%（21/33），共查任务列表 20 次、自己查代码 14 次；附上最近的任务后 36 次全对，查任务列表 5 次，自己查代码 3 次（都在同一次里找文档路径）。只说「接着刚才那个做」时，原来 10 次里有 5 次直接交给了最近的任务，按上面的规则提示后 10 次都先问。
 
@@ -157,8 +159,9 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | answer | `reply` | 回答的范围 | 下一步回答 |
 | delegate | `start` | 任务名 `title`（可省）和自成一体的 `brief` | 新建任务 |
-| update_task | `message` | 任务 ID 和补充内容 | 补充或恢复这个任务 |
-| stop_task | `stop` | 任务 ID | 停止这个任务当前的运行 |
+| update_task | `message` | 任务 ID（或 `<work-list>` 8 位短 ID）和补充内容 | 补充当前回合、收尾落盘后直接续问或恢复这个任务 |
+| stop_task | `stop` | 任务 ID（或 `<work-list>` 8 位短 ID） | 停止这个任务当前的运行 |
+| triage_task | `triage` | 任务 ID、`stage`（`cooling` 或 `archived`）和逐字用户原话 `quote` | 用户明确搁置或放弃某任务时显式切换生命周期（运行中须同轮配 `stop`） |
 | needs_input | `clarify` | 问题 | 下一步提问，本轮结束后等回答 |
 | app_operation | `app_action` | 应用工具名 | 下一步由主 agent 调用这个工具 |
 
@@ -179,6 +182,7 @@ sequenceDiagram
 | `brief`，可另带 `title` | `start` |
 | `scope` | `reply` |
 | `taskId` 和 `text` | `message` |
+| `taskId`、`stage` 和 `quote` | `triage` |
 | 只有 `taskId` | `stop` |
 | `question` | `clarify` |
 | `operation` | `app_action` |

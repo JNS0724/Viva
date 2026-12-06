@@ -20,6 +20,9 @@ const groupNames = (): Readonly<Record<string, string>> => ({
   waiting: t("task.status.waiting"),
   interrupted: t("task-card.interrupted"),
   running: t("island-tasks.in.background"),
+  active: t("tasks-page.group.active"),
+  cooling: t("tasks-page.group.cooling"),
+  archived: t("tasks-page.group.archived"),
   ended: t("island-view.done"),
 })
 const LIVE = new Set(['running', 'waiting'])
@@ -40,18 +43,21 @@ export function onPage(state: State): State {
  */
 function createTaskSidebar(handlers: Handlers) {
   let folded = false
+  let archivedExpanded = false
+  let latestState: State | null = null
   const title = h('span', { class: 'tp-side-title' })
   const glyph = h('span', { 'aria-hidden': 'true' }, icon('chevronsLeft', 14))
   const fold = h('button', { class: 'icon-btn tp-fold', type: 'button', onClick: () => handlers.foldTaskList(!folded) }, glyph)
   const head = h('div', { class: 'tp-side-head' }, title)
   const count = h('span', { class: 'tp-count' })
   const el = h('nav', { class: 'tp-side' })
-  const groups = new Map<string, { el: HTMLElement, name: Text, count: HTMLSpanElement }>()
+  const groups = new Map<string, { el: HTMLElement, name: Text, count: HTMLSpanElement, chevron?: HTMLElement }>()
   const rows = new Map<string, {
     el: HTMLButtonElement, name: HTMLSpanElement, meta: HTMLSpanElement, mark: HTMLSpanElement, standing: Text,
     modelKey: string, modelTag: HTMLSpanElement | null,
   }>()
   function update(state: State, now: number) {
+    latestState = state
     if (folded !== state.tasks.listFolded) {
       folded = state.tasks.listFolded
       glyph.replaceChildren(icon(folded ? 'chevronsRight' : 'chevronsLeft', 14))
@@ -75,17 +81,38 @@ function createTaskSidebar(handlers: Handlers) {
     const modelLabel = t('tasks-page.model.label')
     const present = new Set<string>()
     const children: HTMLElement[] = [head]
-    for (const { key, tasks } of pageGroups(state)) {
+    for (const { key, tasks } of pageGroups(state, now)) {
+      const isArchivedGroup = key === 'archived'
+      if (isArchivedGroup && tasks.some(task => task.id === state.tasks.page.selected)) {
+        archivedExpanded = true
+      }
       let group = groups.get(key)
       if (!group) {
         const name = document.createTextNode('')
-        const count = h('span', { class: 'tp-group-count' })
-        group = { el: h('div', { class: 'tp-group' }, name, count), name, count }
+        const groupCount = h('span', { class: 'tp-group-count' })
+        if (isArchivedGroup) {
+          const chevron = h('span', { class: 'tp-group-chevron', 'aria-hidden': 'true' }, icon('forward', 12))
+          const toggle = h('button', {
+            class: 'tp-group',
+            type: 'button',
+            onClick: () => {
+              archivedExpanded = !archivedExpanded
+              if (latestState) update(latestState, Date.now())
+            },
+          }, name, groupCount, chevron)
+          group = { el: toggle, name, count: groupCount, chevron }
+        } else {
+          group = { el: h('div', { class: 'tp-group' }, name, groupCount), name, count: groupCount }
+        }
         groups.set(key, group)
       }
       group.name.data = names[key]
       group.count.textContent = String(tasks.length)
+      if (isArchivedGroup) {
+        group.el.setAttribute('aria-expanded', String(archivedExpanded))
+      }
       children.push(group.el)
+      if (isArchivedGroup && !archivedExpanded) continue
       for (const task of tasks) {
         present.add(task.id)
         let row = rows.get(task.id)

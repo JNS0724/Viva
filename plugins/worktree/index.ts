@@ -48,9 +48,9 @@ const PREPARE_TIMEOUT_MS = 300_000
 const WORKTREE_PROMPT_GUIDE = [
   '工作区代码仓写隔离规则：',
   '1. 会话工作目录固定保持在顶层工作区，不要调用 working_directory 切换目录；只读查阅文件或搜索代码可直接在原仓库路径进行。',
-  '2. 需要修改任何 Git 仓库内的文件前，必须先调用 prepare_worktree（单仓传 repo: "."，多仓传相对工作区根的子目录如 repo: "repo-a"）获取本会话专属的隔离工作树路径 worktreePath。',
-  '3. 所有代码写入（先对 worktreePath 下的目标文件调用 read，再调用 edit 或 write）、构建与测试命令（在 bash / pwsh 中指定 workdir 为 worktreePath）以及 git add / git commit 均必须在该 worktreePath 内执行，严禁通过 shell 命令直接修改原检出或其他会话的工作树。',
-  '4. 任务结束前将改动提交到该隔离分支，并在最终答复末尾写明相对工作区的仓库路径、分支名称（branch）和最新提交哈希（commit OID）；若留有未提交改动，一并注明相对工作树路径。',
+  '2. 需要修改任何 Git 仓库内的文件前，必须先调用 prepare_worktree（单仓传 repo: "."，多仓传相对工作区根的子目录如 repo: "repo-a"；若收到同线续接提示给出了原隔离分支，务必传入 reuseBranch 原地接管原分支，严禁另建平行分支）获取本会话专属的隔离工作树路径 worktreePath。',
+  '3. 所有代码写入（先对 worktreePath 下的目标文件调用 read，再调用 edit 或 write）、构建与测试命令（在 bash / pwsh 中指定 workdir 为 worktreePath）以及 git add / git commit 均必须在该 worktreePath 内执行；严禁通过 shell 命令直接修改原检出或其他会话的工作树，也严禁在隔离工作树内执行 git checkout / git switch 切换分支。',
+  '4. 任务结束前将已验证的改动提交到当前隔离分支（分支名将由系统在任务汇报中自动附带）；若留有未提交改动，在最终答复中简要说明原因。',
 ].join('\n')
 
 const pluginNote = (text: string) => createUserMessage({
@@ -85,6 +85,10 @@ export async function apply(ctx: Context): Promise<void> {
       from: {
         type: 'string',
         description: '新建工作树的起始本地提交、分支或标签，默认 "HEAD"（不执行远端 fetch）。',
+      },
+      reuseBranch: {
+        type: 'string',
+        description: '可选：续接前序任务遗留的 viva/* 隔离分支名称（如 "viva/fix-login-a1b2"）；若原工作树目录仍在且空闲则原地无损接管（保留未提交与忽略文件），若目录已清理则按原分支重新检出。',
       },
     },
     output: {

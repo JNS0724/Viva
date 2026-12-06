@@ -505,3 +505,106 @@ test('two requests handed over in sequence without a report do not receive a spu
   assert.equal(toolResults.some(dump => dump.includes('【后台任务结束】')), false, 'no spurious report reminder without a report')
   assert.deepEqual(replies(events), ['已转交后台执行（共 2 项）。'])
 })
+
+test('viva-routing injects <work-list> from host RPC with 刚汇报 tag and verifies triage quote against humanSpans only', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const triaged: Array<{ taskId: string, stage: string }> = []
+  let attempt = 0
+  const fullTaskId = '6f1c2e8a-4b91-4d2c-9a10-8e3f5b12c409'
+
+  const { events, llm, requests, bridge } = await startHarness(t, {
+    tasks: {
+      start: async () => { throw new Error('unexpected start') },
+      message: async () => { throw new Error('unexpected message') },
+      stop: async () => { throw new Error('unexpected stop') },
+      triage: async (taskId, stage) => {
+        triaged.push({ taskId, stage })
+        return { taskId: fullTaskId }
+      },
+    },
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      const reqId = [...dump.matchAll(/【请求 ID：([\w-]+)】/g)].at(-1)?.[1]
+      if (!reqId) return null
+      attempt += 1
+      if (attempt === 1) {
+        // Attempt 1: try quoting text that exists ONLY inside `<attached-file>` (outside `humanSpans`)!
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              notice: '已按附件说明归档任务。',
+              goals: [{ goal: '归档登录任务', disposition: 'triage_task' }],
+              actions: [{ kind: 'triage', taskId: '6f1c2e8a', stage: 'archived', quote: '附件备忘：旧任务直接不要了' }],
+            },
+          },
+        }
+      }
+      if (attempt === 2) {
+        // Attempt 2: try whitespace-padded quote (`' 登录那个任务可以了，先放放 '`) through real `commit_route`!
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              notice: '已将登录鉴权任务先放一放。',
+              goals: [{ goal: '冷却登录任务', disposition: 'triage_task' }],
+              actions: [{ kind: 'triage', taskId: '6f1c2e8a', stage: 'cooling', quote: ' 登录那个任务可以了，先放放 ' }],
+            },
+          },
+        }
+      }
+      return {
+        tool: {
+          name: 'commit_route',
+          input: {
+            requestId: reqId,
+            notice: '已将登录鉴权任务先放一放。',
+            goals: [{ goal: '冷却登录任务', disposition: 'triage_task' }],
+            actions: [{ kind: 'triage', taskId: '6f1c2e8a', stage: 'cooling', quote: '登录那个任务可以了，先放放' }],
+          },
+        },
+      }
+    },
+  })
+
+  const now = 2_000_000_000
+  const agent = bridge({
+    routing: {
+      ...requests,
+      workList: () => ({
+        now,
+        items: [{
+          taskId: fullTaskId,
+          title: '登录鉴权改造',
+          goal: '给登录接口加上 JWT 刷新与过期重试',
+          status: 'done',
+          startedAt: now - 60_000,
+          endedAt: now - 30_000,
+          hasFileWrites: true,
+          sameCwd: true,
+        }],
+      }),
+    },
+  })
+  await agent.start()
+  await agent.prompt(noteFor([{ taskId: fullTaskId, title: '登录鉴权改造', status: 'done', host: null, output: '已完成' }]), [], { request: false })
+  const userWords = '登录那个任务可以了，先放放吧'
+  const wrappedWithAttachment = `<attached-file path="notes.md">\n附件备忘：旧任务直接不要了\n</attached-file>\n\n${userWords}`
+  await agent.prompt(wrappedWithAttachment, [], { sourceText: userWords })
+
+  const mainCalls = mainRequests(llm.requests as ModelRequest[])
+  const turnCalls = mainCalls.filter(item => JSON.stringify(item.messages).includes('登录那个任务可以了'))
+  assert.equal(turnCalls.length, 3, 'attachment quote and non-verbatim quote rejected, verbatim humanSpans quote accepted')
+  const firstStepDump = JSON.stringify(turnCalls[0]!.messages)
+  assert.match(firstStepDump, /<work-list>/)
+  assert.match(firstStepDump, /\[6f1c2e8a\] 登录鉴权改造 — 目标：给登录接口加上 JWT 刷新与过期重试/)
+  assert.match(firstStepDump, /｜刚汇报/)
+  assert.doesNotMatch(firstStepDump, /<recent-tasks>/, 'covered in <work-list> so <recent-tasks> is not duplicated')
+
+  assert.match(JSON.stringify(lastResult(turnCalls[1]!)), /未逐字出现在本轮用户原话中/, 'quote from attached file outside humanSpans rejected')
+  assert.match(JSON.stringify(lastResult(turnCalls[2]!)), /未逐字出现在本轮用户原话中/, 'non-verbatim punctuation-stripped quote rejected')
+  assert.deepEqual(triaged, [{ taskId: '6f1c2e8a', stage: 'cooling' }])
+  assert.equal(replies(events).at(-1), '已将登录鉴权任务先放一放。')
+})

@@ -1,8 +1,9 @@
 import type { DshOperations } from './dsh-operations.ts'
 import type { SteerResult } from '../shared/agent-info.ts'
-import type { HostConfigOption, HostPromptBlock } from '../shared/dsh-host-protocol.ts'
+import type { HostConfigOption, HostPromptBlock, HostWorktreeAdoptionGrant } from '../shared/dsh-host-protocol.ts'
 import type { DispatchOrigin } from '../shared/request-routing/provenance.ts'
 import { emitDiagnosticFailure, withOperation } from '../diagnostics/node/context.ts'
+import { resumeReason } from './resume-failure.ts'
 
 export type TaskDispatchMeta = {
   origin: DispatchOrigin
@@ -72,13 +73,13 @@ export function createDshTaskSessions({
   connection: () => DshTaskSessionConnection
   acquire: {
     resume: (id: string, cwd: string) => Promise<{ configOptions?: readonly HostConfigOption[] }>
-    fresh: (cwd: string) => Promise<{ sessionId: string, configOptions?: readonly HostConfigOption[] }>
+    fresh: (cwd: string, adoptWorktrees?: HostWorktreeAdoptionGrant) => Promise<{ sessionId: string, configOptions?: readonly HostConfigOption[] }>
   }
   foreground: () => { sessionId: string | null, cwd: string, config: readonly HostConfigOption[] | null }
   canResume: () => boolean
   prepareFresh: () => void
   closeResources?: (id: string) => Promise<void> | undefined
-  operations: Pick<DshOperations, 'run' | 'cancelInTime' | 'count'>
+  operations: Pick<DshOperations, 'run' | 'cancelInTime' | 'count'> & Partial<Pick<DshOperations, 'cancelConfirmed' | 'has' | 'isStopUnconfirmed' | 'clearStopUnconfirmed'>>
   permissions: { pendingFor: (id: string) => readonly unknown[], waitingSessions: () => Set<string> }
   questions: { declineTask: (id: string) => void, pendingOf: (id: string) => readonly unknown[] }
   steer: (id: string, text: string, meta?: TaskDispatchMeta) => Promise<SteerResult>
@@ -139,7 +140,7 @@ export function createDshTaskSessions({
         else { sessions.delete(taskId); await closeNative(taskId) }
       }
       if (!disposed) emitDiagnosticFailure('task', error, { stage: 'recovering', identities: { sessionId: taskId } })
-      return { ok: false, reason: 'missing' }
+      return { ok: false, reason: resumeReason(error) === 'gone' ? 'missing' : 'unavailable' }
     } finally {
       acquiring -= 1
     }
@@ -161,14 +162,14 @@ export function createDshTaskSessions({
   }
 
   /** A task's session, fresh (the agent hands it a brief), working where the conversation does unless told `cwd`. */
-  async function start({ cwd }: { cwd?: string } = {}): Promise<Acquired> {
+  async function start({ cwd, adoptWorktrees }: { cwd?: string, adoptWorktrees?: HostWorktreeAdoptionGrant } = {}): Promise<Acquired> {
     const origin = foreground()
     const source = choices(origin.config)
     if (disposed || !origin.sessionId) return { ok: false, reason: 'missing' }
     let acquired: { id: string, attachment: Attachment } | null = null
     acquiring += 1
     try {
-      const response = await withOperation('task', () => acquire.fresh(cwd ?? origin.cwd), { stage: 'connecting' })
+      const response = await withOperation('task', () => acquire.fresh(cwd ?? origin.cwd, adoptWorktrees), { stage: 'connecting' })
       const attachment: Attachment = { attached: true, unattended: false, resumed: false, config: choices(response.configOptions) ?? [] }
       acquired = { id: response.sessionId, attachment }
       if (disposed) { await release(acquired.id, attachment); return { ok: false, reason: 'unavailable' } }
@@ -185,23 +186,40 @@ export function createDshTaskSessions({
     }
   }
 
-  async function cancelTask(id: string) {
+  async function cancelTask(id: string, options?: { confirm?: boolean, graceMs?: number }): Promise<{ ok: boolean, confirmed: boolean } | void> {
     const attachment = sessions.get(id)
-    if (!attachment?.attached) return
+    if (!attachment?.attached) {
+      return options?.confirm ? { ok: false, confirmed: false } : undefined
+    }
     const prep = preparingPrompts.get(id)
     if (prep && prep.attachment === attachment && !prep.cancelled) {
       prep.cancel()
       questions.declineTask(id)
+      operations.clearStopUnconfirmed?.(id)
       if (current(id, attachment)) emit({ type: 'task_end', taskId: id, stopReason: 'cancelled', message: stoppedMessage() })
-      return
+      return options?.confirm ? { ok: true, confirmed: true } : undefined
     }
-    await operations.cancelInTime(id, () => { if (current(id, attachment)) emit({ type: 'task_end', taskId: id, stopReason: 'cancelled', message: stoppedMessage() }) })
+    const onForced = () => {
+      if (current(id, attachment)) emit({ type: 'task_end', taskId: id, stopReason: 'cancelled', message: stoppedMessage(), stopUnconfirmed: true })
+    }
+    if (options?.confirm) {
+      if (operations.cancelConfirmed) {
+        const res = await operations.cancelConfirmed(id, onForced, options.graceMs !== undefined ? { graceMs: options.graceMs } : undefined)
+        if (res.ok) questions.declineTask(id)
+        return res
+      }
+      const started = await operations.cancelInTime(id, onForced, options.graceMs !== undefined ? { graceMs: options.graceMs } : undefined)
+      if (started) questions.declineTask(id)
+      return { ok: started, confirmed: started }
+    }
+    await operations.cancelInTime(id, onForced, options?.graceMs !== undefined ? { graceMs: options.graceMs } : undefined)
   }
 
   async function closeTask(id: string) {
     const attachment = sessions.get(id)
     if (!attachment) return
     preparingPrompts.get(id)?.cancel()
+    operations.clearStopUnconfirmed?.(id)
     sessions.delete(id)
     if (!attachment.attached) return
     await closeNative(id, async () => {
@@ -224,6 +242,10 @@ export function createDshTaskSessions({
     if (disposed) return
     const attachment = sessions.get(taskId)
     if (!attachment?.attached) { emit({ type: 'task_end', taskId, stopReason: 'error', message: goneMessage() }); return }
+    if (operations.has?.(taskId) || operations.isStopUnconfirmed?.(taskId)) {
+      emit({ type: 'task_end', taskId, stopReason: 'error', message: stoppedMessage() })
+      return
+    }
     const hasImages = images.length > 0
     if (hasImages && !canSeeImages()) {
       emit({ type: 'task_end', taskId, stopReason: 'error', message: noImagesMessage() })
@@ -276,7 +298,16 @@ export function createDshTaskSessions({
       sessionId: taskId,
       prompt,
       role: attachment.unattended ? 'unattended' : 'task',
-      onEnd: response => { if (current(taskId, attachment)) emit({ type: 'task_end', taskId, stopReason: response.stopReason }) },
+      onEnd: response => {
+        if (current(taskId, attachment)) {
+          emit({ type: 'task_end', taskId, stopReason: response.stopReason, ...(response.unconfirmed ? { stopUnconfirmed: true } : {}) })
+        }
+      },
+      onLateSettled: () => {
+        if (current(taskId, attachment)) {
+          emit({ type: 'task_stop_settled', taskId })
+        }
+      },
       onError: error => {
         if (!disposed) emitDiagnosticFailure(errorDomain, error, { stage: 'sending', identities: { sessionId: taskId } })
         if (current(taskId, attachment)) emit({ type: 'task_end', taskId, stopReason: 'error', message: formatError(error) })
@@ -291,7 +322,7 @@ export function createDshTaskSessions({
     cancelTask,
     closeTask,
     resumeTask: async (request: Parameters<typeof resume>[0]): Promise<Started> => resultOf(await resume(request)),
-    startTask: async (): Promise<Started> => resultOf(await start()),
+    startTask: async (options?: Parameters<typeof start>[0]): Promise<Started> => resultOf(await start(options)),
     taskOf: (id: string) => has(id) ? id : null,
     isUnattended: (id: string) => sessions.get(id)?.unattended === true,
     async steerTask(id: string, text: string, meta?: TaskDispatchMeta): Promise<SteerResult> {

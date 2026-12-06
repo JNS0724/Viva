@@ -17,9 +17,11 @@ export const APP_OPERATIONS = Object.freeze([
 ] as const)
 export type AppOperation = (typeof APP_OPERATIONS)[number]
 
-export const DISPOSITIONS = ['answer', 'delegate', 'update_task', 'stop_task', 'needs_input', 'app_operation'] as const
+export const DISPOSITIONS = ['answer', 'delegate', 'update_task', 'stop_task', 'triage_task', 'needs_input', 'app_operation'] as const
 export type Disposition = (typeof DISPOSITIONS)[number]
-const ACTION_OF = { answer: 'reply', delegate: 'start', update_task: 'message', stop_task: 'stop', needs_input: 'clarify', app_operation: 'app_action' } as const satisfies Record<Disposition, string>
+export const TRIAGE_STAGES = ['cooling', 'archived'] as const
+export type TriageStage = (typeof TRIAGE_STAGES)[number]
+const ACTION_OF = { answer: 'reply', delegate: 'start', update_task: 'message', stop_task: 'stop', triage_task: 'triage', needs_input: 'clarify', app_operation: 'app_action' } as const satisfies Record<Disposition, string>
 
 const MAX_SCOPE_CHARS = 500
 const MAX_BRIEF_CHARS = MAX_MESSAGE_CHARS
@@ -30,11 +32,13 @@ const MAX_ENCODED_LIST_CHARS = MAX_BRIEF_CHARS * MAX_PLAN_ITEMS + 4_096
 /** A task's name, its card's title; a longer one is cut, not refused. */
 export const MAX_TITLE_CHARS = 40
 const text = (max: number) => z.string().trim().min(1).max(max)
+const verbatimText = (max: number) => z.string().min(1).max(max).refine(value => value.trim().length > 0, { message: 'String must contain non-whitespace characters' })
 const actionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), scope: text(MAX_SCOPE_CHARS) }),
   z.object({ kind: z.literal('start'), title: z.string().trim().transform(title => title.slice(0, MAX_TITLE_CHARS) || undefined).optional(), brief: text(MAX_BRIEF_CHARS) }),
   z.object({ kind: z.literal('message'), taskId: text(MAX_TASK_ID_CHARS), text: text(MAX_BRIEF_CHARS) }),
   z.object({ kind: z.literal('stop'), taskId: text(MAX_TASK_ID_CHARS) }),
+  z.object({ kind: z.literal('triage'), taskId: text(MAX_TASK_ID_CHARS), stage: z.enum(TRIAGE_STAGES), quote: verbatimText(MAX_SCOPE_CHARS) }),
   z.object({ kind: z.literal('clarify'), question: text(MAX_SCOPE_CHARS) }),
   z.object({ kind: z.literal('app_action'), operation: z.enum(APP_OPERATIONS) }),
 ])
@@ -45,8 +49,9 @@ const planSchema = z.object({
 export type Plan = z.infer<typeof planSchema>
 export type Action = Plan['actions'][number]
 /** Actions that change a task: the host carries them out through the task runtime, after the decision commits. */
-export type TaskAction = Extract<Action, { kind: 'start' | 'message' | 'stop' }>
-export const isTaskAction = (action: Action): action is TaskAction => action.kind === 'start' || action.kind === 'message' || action.kind === 'stop'
+export type TaskAction = Extract<Action, { kind: 'start' | 'message' | 'stop' | 'triage' }>
+export const isTaskAction = (action: Action): action is TaskAction =>
+  action.kind === 'start' || action.kind === 'message' || action.kind === 'stop' || action.kind === 'triage'
 
 /** Goals and actions must agree both ways; the problem, said back to the model, or null. */
 function planProblem(plan: Plan): string | null {
@@ -58,7 +63,15 @@ function planProblem(plan: Plan): string | null {
   }
   const wanted = new Set<string>(plan.goals.map(goal => ACTION_OF[goal.disposition]))
   const extra = [...kinds].find(kind => !wanted.has(kind))
-  return extra ? `动作 ${extra} 没有对应的目标` : null
+  if (extra) return `动作 ${extra} 没有对应的目标`
+  const messaged = new Set(plan.actions.filter(action => action.kind === 'message').map(action => action.taskId.toLowerCase()))
+  const conflict = plan.actions.find(action =>
+    action.kind === 'triage'
+    && [...messaged].some(other => other === action.taskId.toLowerCase() || other.startsWith(action.taskId.toLowerCase()) || action.taskId.toLowerCase().startsWith(other)))
+  if (conflict && conflict.kind === 'triage') {
+    return `不能在同一路由里同时对任务 ${conflict.taskId} 发送 message 又执行 triage`
+  }
+  return null
 }
 
 /** The fields that name each kind of action: those it needs, and those it may have besides. */
@@ -67,6 +80,7 @@ const FIELDS_OF: Readonly<Record<Action['kind'], { needs: readonly string[], may
   start: { needs: ['brief'], may: ['title'] },
   message: { needs: ['taskId', 'text'], may: [] },
   stop: { needs: ['taskId'], may: [] },
+  triage: { needs: ['taskId', 'stage', 'quote'], may: [] },
   clarify: { needs: ['question'], may: [] },
   app_action: { needs: ['operation'], may: [] },
 }
@@ -96,7 +110,7 @@ const isKind = (value: unknown): value is Action['kind'] => typeof value === 'st
 const isDisposition = (value: unknown): value is Disposition => typeof value === 'string' && Object.hasOwn(ACTION_OF, value)
 const ROUTE_OF = Object.fromEntries(Object.entries(ACTION_OF).map(([route, kind]) => [kind, route])) as Record<Action['kind'], Disposition>
 /** The fields whose words say what an action is about, in the order taken as its goal. */
-const ABOUT_FIELDS = ['title', 'scope', 'question', 'text', 'operation'] as const
+const ABOUT_FIELDS = ['title', 'scope', 'question', 'text', 'quote', 'operation'] as const
 
 /** Goals for actions written with none: each action is its own goal. */
 const goalsOf = (actions: readonly unknown[]): Loose[] => actions.filter(isLoose).filter(action => isKind(action.kind))

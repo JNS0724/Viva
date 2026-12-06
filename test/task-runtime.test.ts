@@ -345,10 +345,11 @@ test('at the next launch tasks that had ended come back with what they said; ask
   assert.deepEqual(await relaunch().call('task:finished'), [], 'closed: gone for good')
 })
 
-test('a task that ended and cannot be taken up says so; only the latest few ended tasks are kept', async () => {
-  const old = (i: number): StoredTask => ({ id: `old${i}`, segmentId: 'c1', title: `旧的 ${i}`, words: `旧的 ${i}`, keep: 0, next: 'c1', cwd: '/w', startedAt: i, endedAt: i, status: 'done' })
+test('a task that ended and cannot be taken up says so; only the latest few zero-artifact ended tasks are kept', async () => {
+  const baseAt = Date.now() - 60_000
+  const old = (i: number): StoredTask => ({ id: `old${i}`, segmentId: 'c1', title: `旧的 ${i}`, words: `旧的 ${i}`, keep: 0, next: 'c1', cwd: '/w', startedAt: baseAt + i, endedAt: baseAt + i, status: 'done' })
   const olds = Array.from({ length: KEEP_ENDED }, (_, i) => old(i + 1))
-  const { start, call, ends, relaunch, kept } = setup({ resumable: { ok: false, reason: 'missing' }, stored: olds })
+  const { start, ends, relaunch, kept } = setup({ resumable: { ok: false, reason: 'missing' }, stored: olds })
   const { task } = await start('整理发布说明')
   ends(task.id)
   assert.deepEqual(kept().map((entry) => entry.id).sort(), [...olds.slice(1).map((entry) => entry.id), task.id].sort(), 'the oldest is let go')
@@ -446,10 +447,10 @@ test('a message to a task an earlier launch left unfinished takes it up again wi
 test('the agent stops a task at work; one that ended or is not held says so; one unknown is refused', async () => {
   const { tasks, calls, ends } = setup()
   const { taskId } = await tasks.agent.start('整理发布说明')
-  assert.deepEqual(await tasks.agent.stop(taskId), { taskId, stopped: true })
+  assert.deepEqual(await tasks.agent.stop(taskId), { taskId, stopped: true, confirmed: false })
   assert.deepEqual(calls.at(-1), ['cancelTask', taskId])
   ends(taskId, 'cancelled')
-  assert.deepEqual(await tasks.agent.stop(taskId), { taskId, stopped: false, status: 'stopped' })
+  assert.deepEqual(await tasks.agent.stop(taskId), { taskId, stopped: false, confirmed: true, status: 'stopped' })
   await assert.rejects(tasks.agent.stop('nobody'), /接不上/)
   await assert.rejects(tasks.agent.message('nobody', '在吗'), /接不上/)
 })

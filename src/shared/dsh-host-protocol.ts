@@ -1,4 +1,15 @@
 import type { Decided, TaskModality } from './request-routing/channel.ts'
+import type { WorkListEntry } from './work-list.ts'
+
+export interface HostWorkListResponse {
+  readonly now: number
+  readonly items: readonly WorkListEntry[]
+}
+
+export interface HostWorktreeAdoptionGrant {
+  readonly previousSessionId: string
+  readonly branches: readonly string[]
+}
 
 export interface HostTaskRouteRequest {
   readonly sessionId: string
@@ -164,7 +175,11 @@ export interface BackendToHostRequests {
     result: { readonly imagePromptEnabled: boolean, readonly canResume: boolean }
   }
   'session.create': {
-    params: { readonly cwd: string, readonly role?: DshSessionRole }
+    params: {
+      readonly cwd: string
+      readonly role?: DshSessionRole
+      readonly adoptWorktrees?: HostWorktreeAdoptionGrant
+    }
     result: { readonly sessionId: string, readonly configOptions: readonly HostConfigOption[] }
   }
   'session.resume': {
@@ -253,6 +268,10 @@ export interface HostToBackendRequests {
       readonly plan: unknown
     }
     result: Decided
+  }
+  'routing.workList': {
+    params: { readonly sessionId: string }
+    result: HostWorkListResponse
   }
 }
 

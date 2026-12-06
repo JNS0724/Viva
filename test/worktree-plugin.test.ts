@@ -102,6 +102,7 @@ test(
 
     const { dshHome, userData, workspace, events, llm, bridge } = await startHarness(t, {
       decideFirst: routeFixtureTools((raw: RawRequest) => {
+        if (!(raw.tools ?? []).length) return null
         try {
         // Background daily-note / Dream LLM extraction calls carry no agent tools and summarize completed turns.
         if (!raw.tools?.length) return null
@@ -565,6 +566,7 @@ test(
 
     const { workspace, events, bridge } = await startHarness(t, {
       decideFirst: routeFixtureTools((raw: RawRequest) => {
+        if (!(raw.tools ?? []).length) return null
         try {
           const texts = userTexts(raw)
           const uses = toolUses(raw)
@@ -838,5 +840,260 @@ test(
     assert.equal(parsedNotesClean.removed.some(item => item.repo === 'notes-merge-repo'), true, notesReply)
     assert.equal(fs.existsSync(wtNotesMerge), false, 'completed notes-merge worktree removed despite empty NOTES_MERGE_WORKTREE dir')
     assert.equal(execFileSync('git', ['notes', 'show', notesBaseOid], { cwd: notesRepo, encoding: 'utf8' }).trim(), 'resolved-notes-draft')
+  },
+)
+
+test(
+  'viva-worktree reuseBranch adopts dirty/ignored worktrees in place, fences superseded zombie sessions via viva-owner, rejects busy contention, re-materializes cleaned branches, and tracks same-session viva/* HEAD drift',
+  { timeout: DSH_TIMEOUT_MS },
+  async (t) => {
+    let wtOrigin = ''
+    let originBranch = ''
+    let driftedBranch = ''
+    let decideError: unknown = null
+    let rogueResult: { text: string; isError: boolean } | undefined
+    let contendResult: { text: string; isError: boolean } | undefined
+    let notifyHolding!: () => void
+    let releaseHold!: () => void
+    const holdingEntered = new Promise<void>(resolve => { notifyHolding = resolve })
+    const holdGate = new Promise<void>(resolve => { releaseHold = resolve })
+
+    const { events, workspace, bridge } = await startHarness(t, {
+      allow: true,
+      decideFirst: routeFixtureTools((req: RawRequest) => {
+        if (!(req.tools ?? []).length) return null
+        try {
+          const allUser = userTexts(req)
+          const calls = toolUses(req)
+          const results = toolResults(req)
+
+          if (allUser.includes('CLEAN_REUSE_REPO')) {
+            const routed = calls.some(c => c.name === 'commit_route')
+            const cleaned = calls.some(c => c.name === 'cleanup_worktrees')
+            if (!routed) {
+              const id = allUser.match(/【请求 ID：([A-Za-z0-9-]+)】/)?.[1] ?? ''
+              return {
+                tool: {
+                  name: 'commit_route',
+                  input: {
+                    requestId: id,
+                    goals: [{ goal: '清理工作树', disposition: 'app_operation' }],
+                    actions: [{ kind: 'app_action', operation: 'cleanup_worktrees' }],
+                  },
+                },
+              }
+            }
+            if (!cleaned) return { tool: { name: 'cleanup_worktrees', input: { repo: 'repo' } } }
+            return { text: `CLEANED:${results.at(-1)?.text ?? ''}` }
+          }
+
+          if (allUser.includes('ORIGIN_CREATE')) {
+            if (calls.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo', name: 'feature-auth' } } }
+            }
+            if (calls.length === 1) {
+              const parsed = JSON.parse(results[0]!.text) as { worktreePath: string; branch: string }
+              wtOrigin = parsed.worktreePath
+              originBranch = parsed.branch
+              return {
+                tool: {
+                  name: 'write',
+                  input: { file_path: path.join(wtOrigin, 'src/auth.ts'), content: 'export const auth = "v1-dirty"\n' },
+                },
+              }
+            }
+            return { text: 'ORIGIN_READY' }
+          }
+
+          if (allUser.includes('ROGUE_ADOPT')) {
+            if (calls.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo', reuseBranch: originBranch } } }
+            }
+            rogueResult = results.at(-1)
+            return { text: 'ROGUE_DENIED' }
+          }
+
+          if (allUser.includes('ADOPT_IN_PLACE')) {
+            if (calls.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo', reuseBranch: originBranch } } }
+            }
+            if (calls.length === 1) {
+              const parsed = JSON.parse(results[0]!.text) as { worktreePath: string; branch: string; reused: boolean }
+              assert.equal(parsed.worktreePath, wtOrigin, 'adopted worktree in place without creating second directory')
+              assert.equal(parsed.branch, originBranch)
+              assert.equal(parsed.reused, true)
+              return {
+                tool: {
+                  name: 'write',
+                  input: { file_path: path.join(wtOrigin, 'src/adopted.ts'), content: 'export const adopted = true\n' },
+                },
+              }
+            }
+            return { text: 'ADOPTED_OK' }
+          }
+
+          if (allUser.includes('ZOMBIE_TRY_WRITE')) {
+            // Superseded session wakes: pre-step notice must warn that worktree was adopted, and write must be denied!
+            const stepCalls = calls.filter(c => c.name === 'write')
+            if (stepCalls.length === 0) {
+              assert.match(allUser, /已被后续接管会话复用/, 'superseded session receives viva-owner retirement notice')
+              return {
+                tool: {
+                  name: 'write',
+                  input: { file_path: path.join(wtOrigin, 'src/zombie.ts'), content: 'should-be-blocked\n' },
+                },
+              }
+            }
+            assert.equal(results.at(-1)?.isError, true, 'superseded zombie session write must be denied')
+            return { text: 'ZOMBIE_FENCED' }
+          }
+
+          if (allUser.includes('ZOMBIE_AFTER_CLEANUP')) {
+            // Even after `cleanup_worktrees` deleted `.git/worktrees/<id>`, `<commonDir>/viva-branch-owners/` still fences s1b!
+            assert.match(allUser, /已被后续接管会话复用/, 'superseded session remains fenced after checkout directory cleanup')
+            return { text: 'ZOMBIE_STILL_FENCED' }
+          }
+
+          if (allUser.includes('ADOPT_AFTER_CLEANUP') && !allUser.includes('HOLD_BUSY_BRANCH')) {
+            const prepCalls = calls.filter(c => c.name === 'prepare_worktree')
+            if (prepCalls.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo', reuseBranch: originBranch } } }
+            }
+            if (prepCalls.length === 1) {
+              const parsed = JSON.parse(results.at(-1)!.text) as { worktreePath: string; branch: string; reused: boolean }
+              assert.equal(parsed.branch, originBranch)
+              assert.equal(parsed.reused, true)
+              // Simulate accidental same-session `git checkout -b viva/sub-drift` inside its own worktree, then call prepare_worktree again!
+              driftedBranch = 'viva/sub-drift-branch'
+              execFileSync('git', ['checkout', '-b', driftedBranch], { cwd: parsed.worktreePath })
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo' } } }
+            }
+            const parsedDrift = JSON.parse(results.at(-1)!.text) as { worktreePath: string; branch: string; reused: boolean }
+            assert.equal(parsedDrift.branch, driftedBranch, 'same-session viva/* HEAD drift updates record in place')
+            assert.equal(parsedDrift.reused, true)
+            return { text: 'REMATERIALIZED_AND_DRIFT_HANDLED' }
+          }
+
+          if (allUser.includes('HOLD_BUSY_BRANCH')) {
+            notifyHolding()
+            return { text: 'HELD_DONE', waitFor: holdGate }
+          }
+
+          if (allUser.includes('CONTEND_BUSY_BRANCH')) {
+            if (calls.length === 0) {
+              return { tool: { name: 'prepare_worktree', input: { repo: 'repo', reuseBranch: driftedBranch } } }
+            }
+            contendResult = results.at(-1)
+            return { text: 'CONTENTION_REJECTED' }
+          }
+
+          return null
+        } catch (err) {
+          decideError ??= err
+          throw err
+        }
+      }),
+    })
+
+    const repo = path.join(workspace, 'repo')
+    initGitRepo(repo, { '.gitignore': 'node_modules/\n', 'src/index.ts': 'export const ok = 1\n' })
+
+    const agent = bridge()
+    await agent.start()
+    await agent.prompt('你好')
+
+    const s1 = await agent.startTask()
+    assert.ok(s1.ok && s1.taskId)
+    await agent.promptTask(s1.taskId, 'ORIGIN_CREATE')
+    if (decideError) throw decideError
+
+    // Put a gitignored build cache file inside wtOrigin as well: in-place adoption must keep BOTH dirty & gitignored files!
+    fs.mkdirSync(path.join(wtOrigin, 'node_modules'), { recursive: true })
+    fs.writeFileSync(path.join(wtOrigin, 'node_modules/cache.txt'), 'keep-cache\n', 'utf8')
+
+    // Unauthorized session without host `adoptWorktrees` grant CANNOT hijack `originBranch`!
+    const sRogue = await agent.startTask()
+    assert.ok(sRogue.ok && sRogue.taskId)
+    await agent.promptTask(sRogue.taskId, 'ROGUE_ADOPT')
+    if (decideError) throw decideError
+    assert.equal(rogueResult?.isError, true, `unauthorized reuseBranch must fail, got: ${JSON.stringify(rogueResult)}`)
+    assert.match(rogueResult?.text ?? '', /未被宿主授权接管隔离分支/)
+    await agent.closeTask(sRogue.taskId)
+
+    // Authorized session s2 is created, then CLOSED and RESUMED BEFORE calling `prepare_worktree` (simulating restart right after handoff commit!):
+    // `plugin:viva-host/adopt-worktrees` persisted in s2's session log must restore s2's adoption grant on `resumeTask`!
+    const s2 = await agent.startTask({
+      adoptWorktrees: { previousSessionId: s1.taskId, branches: [originBranch] },
+    })
+    assert.ok(s2.ok && s2.taskId)
+    await agent.closeTask(s2.taskId)
+    const s2Resumed = await agent.resumeTask({ taskId: s2.taskId, cwd: workspace })
+    assert.equal(s2Resumed.ok, true, 'replacement session resumes cleanly before first prepare_worktree')
+    await agent.promptTask(s2.taskId, 'ADOPT_IN_PLACE')
+    if (decideError) throw decideError
+
+    assert.equal(fs.readFileSync(path.join(wtOrigin, 'src/auth.ts'), 'utf8'), 'export const auth = "v1-dirty"\n')
+    assert.equal(fs.readFileSync(path.join(wtOrigin, 'node_modules/cache.txt'), 'utf8'), 'keep-cache\n')
+    assert.equal(fs.readFileSync(path.join(wtOrigin, 'src/adopted.ts'), 'utf8'), 'export const adopted = true\n')
+
+    // Zombie s1 wakes up and tries to write into wtOrigin -> fenced by viva-owner!
+    await agent.promptTask(s1.taskId, 'ZOMBIE_TRY_WRITE')
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(path.join(wtOrigin, 'src/zombie.ts')), false)
+
+    // Create authorized session s1b so we can verify durable `<commonDir>/viva-branch-owners/` fencing EVEN AFTER `cleanup_worktrees` deletes the checkout directory!
+    const s1b = await agent.startTask({
+      adoptWorktrees: { previousSessionId: s2.taskId, branches: [originBranch] },
+    })
+    assert.ok(s1b.ok && s1b.taskId)
+    await agent.promptTask(s1b.taskId, 'ADOPT_IN_PLACE')
+    if (decideError) throw decideError
+
+    // Commit everything in wtOrigin, remove node_modules cache, close s1 & s2 (keep s1b open!), run cleanup_worktrees -> directory removed, branch kept!
+    fs.rmSync(path.join(wtOrigin, 'node_modules'), { recursive: true, force: true })
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    }
+    execFileSync('git', ['add', '-A'], { cwd: wtOrigin, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'feat: adopted work'], { cwd: wtOrigin, env: gitEnv })
+    await agent.closeTask(s1.taskId)
+    await agent.closeTask(s2.taskId)
+
+    await agent.prompt('CLEAN_REUSE_REPO')
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(wtOrigin), false, 'clean worktree removed by cleanup_worktrees')
+
+    // Authorized session s3 adopts originBranch after directory cleanup -> re-materializes checkout on originBranch, and handles same-session drift!
+    const s3 = await agent.startTask({
+      adoptWorktrees: { previousSessionId: s1b.taskId, branches: [originBranch] },
+    })
+    assert.ok(s3.ok && s3.taskId)
+    await agent.promptTask(s3.taskId, 'ADOPT_AFTER_CLEANUP')
+    if (decideError) throw decideError
+
+    // Now wake s1b AFTER `wtOrigin` (and its `.git/worktrees/<id>`) was deleted by `cleanup_worktrees` and `originBranch` was adopted by `s3`:
+    // Durable `<commonDir>/viva-branch-owners/` MUST prevent `s1b` from restoring `wtOrigin`!
+    await agent.promptTask(s1b.taskId, 'ZOMBIE_AFTER_CLEANUP')
+    if (decideError) throw decideError
+    assert.equal(fs.existsSync(wtOrigin), false, 'superseded session s1b did not restore old checkout after cleanup')
+    await agent.closeTask(s1b.taskId)
+
+    // While s3 is actively running on `driftedBranch`, even an authorized session s4 trying to adopt `driftedBranch` -> rejected due to busy contention!
+    const s4 = await agent.startTask({
+      adoptWorktrees: { previousSessionId: s3.taskId, branches: [driftedBranch] },
+    })
+    assert.ok(s4.ok && s4.taskId)
+    const holding = agent.promptTask(s3.taskId, 'HOLD_BUSY_BRANCH')
+    await holdingEntered
+    await agent.promptTask(s4.taskId, 'CONTEND_BUSY_BRANCH')
+    releaseHold()
+    await holding
+    if (decideError) throw decideError
+    assert.equal(contendResult?.isError, true, `busy contention must fail, got: ${JSON.stringify(contendResult)}`)
+    assert.match(contendResult?.text ?? '', /正由另一运行中会话占用/)
   },
 )

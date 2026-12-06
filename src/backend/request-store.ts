@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { checkImages, type ImageRef } from '../shared/images.ts'
-import type { Action, Plan, Receipt } from '../shared/request-routing/protocol.ts'
+import { isTaskAction, type Action, type Plan, type Receipt } from '../shared/request-routing/protocol.ts'
 
 /**
  * The main agent's requests, the decisions accepted for them and what became of each action
@@ -95,7 +95,7 @@ const fromRow = (row: Row): StoredRequest => ({
 })
 
 /** Task actions wait for their receipt; the others (an answer, a question, leave for an app tool) are done once accepted. */
-const initialStatus = (action: Action): ActionStatus => (action.kind === 'start' || action.kind === 'message' || action.kind === 'stop' ? 'pending' : 'done')
+const initialStatus = (action: Action): ActionStatus => (isTaskAction(action) ? 'pending' : 'done')
 
 export function createRequestStore({ db }: { db: DatabaseSync }) {
   db.exec(SCHEMA)

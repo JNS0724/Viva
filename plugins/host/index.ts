@@ -20,7 +20,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf, SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+
+const ADOPT_WORKTREES_RECORD = 'plugin:viva-host/adopt-worktrees' as const
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface PluginRecordMap {
+    'plugin:viva-host/adopt-worktrees': HostWorktreeAdoptionGrant
+  }
+}
 
 type TurnEndReason = Extract<SessionEvent, { readonly type: 'turn/end' }>['data']['reason']
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -34,6 +42,8 @@ import {
   type BackendToHostRequests,
   type DshSessionRole,
   type HostStopReason,
+  type HostToBackendRequests,
+  type HostWorktreeAdoptionGrant,
 } from '../../src/shared/dsh-host-protocol.ts'
 import { awaitHostBootstrap } from '../../src/shared/node/dsh-host-bootstrap.ts'
 import { browserToolTimeoutMs } from '../../src/shared/browser-tool.ts'
@@ -503,10 +513,13 @@ class HostSessionRecord {
     }
     if (admissionFailure !== undefined) {
       this.inflight = undefined
-      if (admissionFailure instanceof HostRpcError) throw admissionFailure
+      if (admissionFailure instanceof HostRpcError) {
+        throw new HostRpcError(admissionFailure.code, admissionFailure.message, { settled: true })
+      }
       throw new HostRpcError(
         HOST_RPC_INTERNAL_ERROR,
         `prompt was not queued: ${admissionFailure instanceof Error ? admissionFailure.message : String(admissionFailure)}`,
+        { settled: true },
       )
     }
     this.settleAfterQuiescence(inflight)
@@ -573,18 +586,18 @@ class HostSessionRecord {
         return
       }
       if (inflight.outputError !== undefined) {
-        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn output delivery failed: ${inflight.outputError.message}`))
+        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn output delivery failed: ${inflight.outputError.message}`, { settled: true }))
         return
       }
       if (inflight.agentError !== undefined) {
-        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn failed: ${inflight.agentError.message}`))
+        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn failed: ${inflight.agentError.message}`, { settled: true }))
         return
       }
       const end = inflight.endReason
       if (!end) {
         inflight.resolve({ stopReason: 'cancelled', finalReply: false })
       } else if (end.kind === 'error') {
-        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn failed: ${end.error.message}`))
+        inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `turn failed: ${end.error.message}`, { settled: true }))
       } else {
         inflight.resolve({ stopReason: turnEndToStopReason(end), finalReply })
       }
@@ -787,6 +800,7 @@ export function apply(
       handlers.onBind(String(agent.session.id))
     }
   }
+  const worktreeAdoptionGrants = new Map<string, HostWorktreeAdoptionGrant>()
 
   // Provide `ctx.vivaHost` immediately so `viva-routing` can bind synchronously during boot.
   const service = new VivaHostService(ctx, {
@@ -816,6 +830,21 @@ export function apply(
         if (signal?.aborted) return { accepted: 'unanswered', reason: '本轮已停止' }
         return { accepted: 'unanswered', reason: err instanceof Error ? err.message : '应用未连接' }
       }
+    },
+    async readWorkList(sessionId, signal) {
+      if (!peer?.isConnected()) return { now: Date.now(), items: [] }
+      try {
+        return await peer.request<HostToBackendRequests['routing.workList']['result']>(
+          'routing.workList',
+          { sessionId },
+          { signal, timeoutMs: 3_000 },
+        )
+      } catch {
+        return { now: Date.now(), items: [] }
+      }
+    },
+    getWorktreeAdoptionGrant(sessionId) {
+      return worktreeAdoptionGrants.get(sessionId) ?? null
     },
     notifyBudget(notice) {
       peer?.notify('routing.budgetNotice', notice)
@@ -997,6 +1026,20 @@ export function apply(
       }
       const sessionId = brandString<SessionId>(randomUUID())
       const sid = String(sessionId)
+      const normalizedAdoptGrant: HostWorktreeAdoptionGrant | null = (
+        params.adoptWorktrees
+        && typeof params.adoptWorktrees.previousSessionId === 'string'
+        && params.adoptWorktrees.previousSessionId
+        && Array.isArray(params.adoptWorktrees.branches)
+      )
+        ? {
+            previousSessionId: params.adoptWorktrees.previousSessionId,
+            branches: params.adoptWorktrees.branches.filter((b): b is string => typeof b === 'string' && b.length > 0),
+          }
+        : null
+      if (normalizedAdoptGrant) {
+        worktreeAdoptionGrants.set(sid, normalizedAdoptGrant)
+      }
       if (params.role === 'main') {
         const handlers = assertRoutingReady()
         mainSessions.add(sid)
@@ -1012,10 +1055,12 @@ export function apply(
           deps: recordDeps,
         })
       } catch (error) {
+        worktreeAdoptionGrants.delete(sid)
         releaseMainSession(sid)
         throw error
       }
       if (closed) {
+        worktreeAdoptionGrants.delete(sid)
         releaseMainSession(sid)
         await record.close('connection closed during session.create')
         throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, 'connection closed during session.create')
@@ -1023,6 +1068,9 @@ export function apply(
       sessions.set(sid, record)
       try {
         if (params.role === 'main') assertMainSessionBound(sid, record)
+        if (normalizedAdoptGrant) {
+          appendPluginRecord(record.agent.session, ADOPT_WORKTREES_RECORD, normalizedAdoptGrant)
+        }
         const configOptions = await record.modelControl.options()
         assertOpen()
         await ctx.sessions.flush(record.agent.session)
@@ -1030,6 +1078,7 @@ export function apply(
         return { sessionId: sid, configOptions }
       } catch (error) {
         sessions.delete(sid)
+        worktreeAdoptionGrants.delete(sid)
         releaseMainSession(sid)
         await record.close('session.create activation failed')
         throw error
@@ -1085,12 +1134,26 @@ export function apply(
           throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, 'connection closed during session.resume')
         }
         sessions.set(sid, record)
+        if (persisted.origin !== 'fork') {
+          for (const ev of record.agent.session.snapshotEvents()) {
+            const rec = pluginRecordOf(ev)
+            if (rec?.type !== ADOPT_WORKTREES_RECORD) continue
+            const data = rec.data as Partial<HostWorktreeAdoptionGrant> | null | undefined
+            if (data && typeof data.previousSessionId === 'string' && data.previousSessionId && Array.isArray(data.branches)) {
+              worktreeAdoptionGrants.set(sid, {
+                previousSessionId: data.previousSessionId,
+                branches: data.branches.filter((b): b is string => typeof b === 'string' && b.length > 0),
+              })
+            }
+          }
+        }
         try {
           if (params.role === 'main') assertMainSessionBound(sid, record)
           const configOptions = await record.modelControl.options()
           return { configOptions }
         } catch (error) {
           sessions.delete(sid)
+          worktreeAdoptionGrants.delete(sid)
           releaseMainSession(sid)
           await record.close('session.resume option discovery failed')
           throw error
@@ -1113,6 +1176,7 @@ export function apply(
         if (sessions.get(sid) === record) {
           sessions.delete(sid)
           releaseMainSession(sid)
+          worktreeAdoptionGrants.delete(sid)
         }
       }
       return {}
@@ -1245,6 +1309,7 @@ export function apply(
         if (sessions.get(sid) === record) {
           sessions.delete(sid)
           releaseMainSession(sid)
+          worktreeAdoptionGrants.delete(sid)
         }
       }
       const failures: unknown[] = []

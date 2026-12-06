@@ -1052,6 +1052,12 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
   background: var(--orange); color: var(--bg); font: 700 11px/18px var(--font-mono);
 }
 .tp-group { font-size: 12px; font-weight: 500; color: var(--ink-3); padding: 12px 12px 4px; }
+/* Collapsible archived group header (view/tasks-page.ts createTaskSidebar): mounts archived rows lazily on demand. */
+button.tp-group { display: flex; align-items: center; width: 100%; border: none; background: none; font: inherit; font-size: 12px; font-weight: 500; color: var(--ink-3); text-align: left; cursor: pointer; }
+button.tp-group:hover { color: var(--ink); }
+.tp-group-chevron { display: inline-flex; margin-left: auto; transition: transform 140ms ease; }
+button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .tp-group-chevron { transition: none; } }
 /* A group's count, set apart by a gap rather than a middle dot (view/tasks-page.ts groupHead). */
 .tp-group-count { margin-left: 6px; font-weight: 400; }
 .tp-row {
