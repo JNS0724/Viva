@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { stepsFrom } from '../plugins/trace/lib/steps.ts'
-import { openTraceDb } from '../plugins/trace/lib/store.ts'
+import { CONTRACT_VERSION, openTraceDb } from '../plugins/trace/lib/store.ts'
 import { readSessionTrace } from '../src/backend/dsh-log.ts'
 import { DSH_TIMEOUT_MS, eventually, startHarness } from './fixtures/dsh-harness.ts'
 
@@ -47,7 +47,7 @@ test('the store keeps steps per session, updates a finished tool, and refuses a 
   db.close()
 
   const raw = new DatabaseSync(file)
-  raw.prepare("UPDATE meta SET value = '3' WHERE key = 'contract_version'").run()
+  raw.prepare('UPDATE meta SET value = ? WHERE key = ?').run(String(CONTRACT_VERSION + 1), 'contract_version')
   raw.close()
   assert.throws(() => openTraceDb({ file }), /更新的版本/)
 })
@@ -173,8 +173,47 @@ test('viva-trace records live steps during an active turn before turn-stopping f
   assert.equal(recovered.status, 'failed')
 
   rawCheck = new DatabaseSync(file)
-  assert.equal(
-    (rawCheck.prepare('SELECT from_seq FROM step_meta_sessions WHERE session_id = ?').get('bg-live') as { from_seq?: number } | undefined)?.from_seq,
-    0,
-  )
+  const metaRows = rawCheck.prepare('SELECT seq, status, name, meta FROM step_meta WHERE session_id = ? ORDER BY seq').all('bg-live')
+  assert.deepEqual(metaRows.map(row => [row.seq, row.status, row.name, row.meta]), [
+    [2, 'completed', 'bash', ''],
+    [10, 'failed', 'bash', 'ABORTED'],
+  ])
+})
+
+test('viva-trace skips publishing live model call events while an erasure hold fences the session', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-hold-pub-'))
+  let cleanup: (() => void) | null = null
+  let eraser: ReturnType<typeof openTraceDb> | null = null
+  t.after(() => {
+    try { eraser?.close() } catch {}
+    try { cleanup?.() } catch {}
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const file = path.join(dir, 'trace.db')
+  eraser = openTraceDb({ file })
+  eraser.eraseSessionRequests('hold-pub', ['s-held'])
+
+  return import('../plugins/trace/index.ts').then(({ apply }) => {
+    const handlers = new Map<string, (arg1: unknown, arg2?: unknown) => void>()
+    const published: unknown[] = []
+    const fakeCtx = {
+      effect: (fn: () => () => void) => { cleanup = fn() },
+      on: (event: string, listener: (arg1: unknown, arg2?: unknown) => void) => { handlers.set(event, listener) },
+    }
+    apply(fakeCtx as never, { file }, { send: (msg: unknown) => { published.push(msg) } } as never)
+    const frozenConfig = Object.freeze({ provider: 'deepseek', model: 'deepseek-v4' })
+    const frozenTools = Object.freeze([])
+    const frozenMessages = [Object.freeze({ role: 'user', content: 'secret' })]
+    const fakeAgent = {
+      session: {
+        id: 's-held',
+        requestHeader: () => ({ config: frozenConfig, tools: frozenTools }),
+        requestContext: () => ({ provider: 'deepseek', model: 'deepseek-v4' }),
+        deriveMessages: () => frozenMessages,
+      },
+    }
+    handlers.get('agent/assistant-stream')!({ agent: fakeAgent, frame: { type: 'start', turn: 1, step: 1 } })
+    assert.deepEqual(published, [], 'fenced session emits no phantom trace_model_call live events')
+    assert.deepEqual(eraser!.callsOf('s-held'), [])
+  })
 })

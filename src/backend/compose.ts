@@ -31,7 +31,7 @@ import { carriedRecords, type HistoryCarry } from './history-carry.ts'
 import { activeHours } from './habits.ts'
 import { openTraceDb } from '../../plugins/trace/lib/store.ts'
 import { registerLanguageIpc } from './language-ipc.ts'
-import { DEFAULT_PERMISSION, installedDshVersion, PERMISSION_LEVELS, PERSONA, resolvePlugins } from './app-plugins.ts'
+import { backendAppPlugins, DEFAULT_PERMISSION, installedDshVersion, PERMISSION_LEVELS, PERSONA, resolvePlugins } from './app-plugins.ts'
 import { APP_ROOT, CODE_ROOT } from '../shared/node/app-roots.ts'
 import { DSH_PROFILE, resolveConfig } from './config.ts'
 import { createDshBridge, switchingMessage } from './dsh-bridge.ts'
@@ -425,7 +425,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     const refuse = () => { pnpmCommand = refusingLauncher({ dir: path.join(userData, 'bin'), message: t('main.plugin-source.unpinned') }) }
     try {
       const { plugins, problems } = resolvePlugins({ codeRoot: CODE_ROOT, userData, dshVersion: installedDshVersion(APP_ROOT), permission: permissionNow(),
-        memory: { ...embedding, dailyNotes } })
+        plugins: backendAppPlugins(traceDb !== null), memory: { ...embedding, dailyNotes } })
       pluginProblems = problems
       problems.forEach(({ name }) => emitDiagnostic({ event: 'operation.progress', operation: 'plugin', stage: 'unavailable', reason: 'validation_failed', identities: { resourceId: name } }))
       pnpmCommand = pnpmLauncher({ dir: path.join(userData, 'bin'), appRoot: APP_ROOT, runtime: config.runtime })
@@ -1445,8 +1445,9 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
 
   function openPersonal(config: Config) {
     try {
-      traceDb = openTraceDb({ file: path.join(userData, 'trace.db') })
+      traceDb = openTraceDb({ file: path.join(userData, 'trace.db'), resetLegacy: true })
     } catch (err: any) {
+      traceDb = null
       emitDiagnosticFailure('storage', err, { stage: 'recovering' })
     }
     mcpStore = createMcpConfigStore({ file: path.join(userData, 'mcp-servers.json'), crypto: host.secrets, onError: (err) => emitDiagnosticFailure('mcp', err) })

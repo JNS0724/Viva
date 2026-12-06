@@ -16,7 +16,7 @@
   },
   "viva": {
     "contract": {
-      "trace": 2
+      "trace": 3
     }
   }
 }

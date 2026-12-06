@@ -75,7 +75,7 @@ export const SUBAGENT_PERSONA = personaOf(['identity', 'recall'])
 export const ROUTING_PERSONA = personaOf(['route', 'identity', 'recall', 'history', 'routeTasks', 'routeApp', 'remember', 'ownership', 'taskQuery'])
 
 /** The contract versions this app reads and writes. A plugin must provide exactly these. */
-export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ host: 1, memory: MEMORY_CONTRACT, trace: 2, questions: 1, config: 1, browser: 1, steer: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1, worktree: 1 })
+export const CONTRACTS: Readonly<Record<string, number>> = Object.freeze({ host: 1, memory: MEMORY_CONTRACT, trace: 3, questions: 1, config: 1, browser: 1, steer: 1, permission: 1, stream: 1, tasks: 2, history: 1, plugins: 1, mcp: 1, worktree: 1 })
 /** The permission level new installs start with: dsh's own default, work freely inside the working directory. */
 export const DEFAULT_PERMISSION = 'workspace-write'
 /** The levels offered (dsh's preset names, viva-permission's LEVELS): 完全, 自动, 工作区修改, 仅可查看. */
@@ -160,6 +160,11 @@ export function pluginProblem(plugin: Pick<AppPlugin, 'name' | 'contract'>, { di
 
 /** A plugin that passed, as dsh-profile.js writes it into the profile. */
 export interface UsablePlugin { name: string, dir: string, config: PluginConfig, stock: StockEntry[] }
+
+/** Returns the shipped plugin list for a backend launch, skipping `viva-trace` if `trace.db` failed to initialize. */
+export function backendAppPlugins(traceAvailable: boolean): readonly AppPlugin[] {
+  return traceAvailable ? APP_PLUGINS : APP_PLUGINS.filter((plugin) => plugin.name !== 'viva-trace')
+}
 
 /**
  * The plugins to put in the profile, with their config, and the ones left out with the reason.
