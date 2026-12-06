@@ -11,8 +11,8 @@ import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type MessageSource, type UserMessage } from '@deepseek-ai/dsh-llm'
-import * as persona from '@deepseek-ai/dsh-persona'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { assertObjectJsonSchema, defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
@@ -45,20 +45,50 @@ import {
   statusOfPlan,
   type Ledger,
 } from './lib/ledger.ts'
-import { admit, grantPlan, INITIAL_TURN_GRANTS, layerOf, MAIN_SCOPE, ROUTE_TOOL, type TurnGrants } from './lib/policy.ts'
+import {
+  admit,
+  grantPlan,
+  INITIAL_TURN_GRANTS,
+  layerOf,
+  MAIN_SCOPE,
+  ROUTE_TOOL,
+  UNATTENDED_EXTRA_DENIED_TOOLS,
+  WORKER_DENIED_TOOLS,
+  type TurnGrants,
+} from './lib/policy.ts'
 import { SUBAGENT_TOOLS } from '../../src/shared/subagent-tools.ts'
 import { recentNote, recentTasks, withIncoming } from './lib/recent-tasks.ts'
 import { routingModelHistory } from './lib/model-history.ts'
 import { createRuntimeModelPool } from './lib/runtime-pool.ts'
 import { enableMainToolBudgets, executeToolCall, isMemoryTool } from '../../src/shared/node/tool-call-budget.ts'
-import type {} from '../host/lib/service.ts'
+import type { HostWorkerRole } from '../host/lib/service.ts'
 
 export const name = 'viva-routing'
-export const inject = ['agents', 'tools', 'llm', 'vivaHost']
-/** The main agent's persona (src/backend/app-plugins.ts ROUTING_PERSONA): it shadows the profile's, which tasks keep. */
-export const Config = z.object({ prefix: z.string().required(), suffix: z.string().default('') })
+export const inject = ['agents', 'tools', 'llm', 'systemPrompt', 'vivaHost']
+/** Personas injected per role: main overrides profile, unattended removes interactive/write guidance, subagent aligns with SUBAGENT_TOOLS. */
+export const Config = z.object({
+  prefix: z.string().required(),
+  suffix: z.string().default(''),
+  unattendedPrefix: z.string().default(''),
+  subagentPrefix: z.string().default(''),
+})
 
 const MAX_REPAIRS = 2
+
+const MAIN_MUTED_SECTIONS = Object.freeze([
+  'harness:identity',
+  'tool:bash',
+  'tool:pwsh',
+  'tool:jobs',
+  'tool:pty',
+  'tool:pty-panel',
+  'tool:goal',
+  'tool:workflow',
+  'tool:ralph',
+] as const)
+
+const WORKER_MUTED_SECTIONS = Object.freeze(['harness:identity'] as const)
+const UNATTENDED_MUTED_SECTIONS = Object.freeze(['harness:identity', 'tool:goal'] as const)
 
 function preExecuteSchemaViolations(parameters: unknown, args: unknown): string[] {
   try {
@@ -131,7 +161,7 @@ const NEXT = {
   failed: '有动作没有办成（见 receipts），请在下一步如实告诉用户哪件事没办成、原因和可以怎么做。',
   answering: '请在下一步回答这个请求。',
   asking: '请在下一步把问题问出来，然后结束。',
-  acting: '请在下一步调用 app_action 里写的工具（每个只能一次），然后用一句话告诉用户结果。',
+  acting: '请在下一步按用户独立目标调用已获批的工具（同一提议只执行一次，不重复创建），然后用一句话告诉用户结果。',
   continuing: '已交接，界面会显示任务卡片；继续把仍在进行的回答说完，在结尾用一句话提一下这件事已经交给后台，只说一次。',
   inboxContinuing: '已交接，界面已显示你的 notice 和任务卡片；下一步请继续处理刚收到的用户补充请求。',
   reportContinuing: '已交接，界面会显示任务卡片（notice 尚未发出，与 commit_route 同一步的正文也不会显示）；请在下一步把【后台任务结束】的结果汇报给用户，并在结尾用一句话提一下这件事已经交给后台，只说一次。',
@@ -141,11 +171,11 @@ const NEXT = {
   unanswered: '提交已发出，但应用没有确认结果，可能已经办了：不要再为它提交 commit_route；请在下一步告诉用户这件事已提交、结果待确认，可以稍后在后台任务里查看。',
 } as const
 
-export function apply(ctx: Context, config: { prefix: string, suffix?: string }) {
-  // ── State: which sessions are main, the ledger of each one's turn, and the grants its app_actions gave.
+export function apply(ctx: Context, config: { prefix: string, suffix?: string, unattendedPrefix?: string, subagentPrefix?: string }) {
+  // ── State: which sessions are main, per-Agent bound role (idempotent per instance), turn ledgers, and grants.
+  type BoundAgentRole = 'main' | HostWorkerRole | 'subagent'
   const mains = new Set<string>()
-  const narrowed = new WeakSet<Agent>()
-  const personaInstalled = new WeakSet<Agent>()
+  const boundRole = new WeakMap<Agent, BoundAgentRole>()
   const ledgers = new Map<string, Ledger>()
   const grants = new Map<string, TurnGrants>()
   /** The requests of each main session's turn that have had their note of recent tasks (lib/recent-tasks.ts). */
@@ -153,27 +183,134 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
   const ledgerOf = (id: string) => ledgers.get(id) ?? EMPTY_LEDGER
   const update = (id: string, change: (ledger: Ledger) => Ledger) => { const next = change(ledgerOf(id)); ledgers.set(id, next); return next }
 
-  // ── Role: a main session gets the main agent's tools and persona before its first step is assembled: of its scope
-  // the global tools there are (a plugin that did not load has none), and commit_route, its own, which tasks never see.
-  function narrow(agent: Agent) {
-    if (!mains.has(String(agent.session.id)) || narrowed.has(agent)) return
-    enableMainToolBudgets(agent, notice => {
-      ctx.vivaHost.notifyBudget(notice as unknown as Readonly<Record<string, unknown>>)
-    })
-    agent.ctx.tools.restrict({ allow: MAIN_SCOPE.filter(tool => tool !== ROUTE_TOOL && ctx.tools.get(tool)) })
-    if (!agent.ctx.tools.get(ROUTE_TOOL, agent)) {
-      agent.ctx.tools.register(routeTool())
+  function rollback(disposers: readonly (() => void)[]) {
+    for (let i = disposers.length - 1; i >= 0; i--) {
+      try {
+        disposers[i]!()
+      } catch {
+        // Best-effort rollback of partial scoped registrations.
+      }
     }
-    if (!personaInstalled.has(agent)) {
-      agent.ctx.plugin(persona, { prefix: config.prefix, suffix: config.suffix ?? '' })
-      personaInstalled.add(agent)
-    }
-    narrowed.add(agent)
   }
-  // A sub-agent gets read-only lookups only (shared/subagent-tools.ts): dsh 0.2.1 no longer filters its tools itself.
+
+  type AgentSystemPrompt = {
+    section: (spec: { name: string, order: number, text: string }) => () => void
+    getSectionOrder: (name: 'DEPLOYMENT_PERSONA_PREFIX' | 'DEPLOYMENT_PERSONA_SUFFIX') => number
+  }
+
+  function agentSystemPromptOf(agent: Agent): AgentSystemPrompt | null {
+    const sp = (agent.ctx as { systemPrompt?: Partial<AgentSystemPrompt> }).systemPrompt
+    return sp && typeof sp.section === 'function' ? sp as AgentSystemPrompt : null
+  }
+
+  function muteSections(agent: Agent, names: readonly string[], disposers: Array<() => void>) {
+    const sp = agentSystemPromptOf(agent)
+    if (!sp) return
+    for (const sectionName of names) {
+      const dispose = sp.section({ name: sectionName, order: 0, text: '' })
+      if (typeof dispose === 'function') disposers.push(dispose)
+    }
+  }
+
+  function installPersona(agent: Agent, prefix: string, suffix: string, disposers: Array<() => void>) {
+    const sp = agentSystemPromptOf(agent)
+    if (!sp || typeof sp.getSectionOrder !== 'function') return
+    const offPrefix = sp.section({
+      name: PERSONA_PREFIX_SECTION,
+      order: sp.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+      text: prefix,
+    })
+    if (typeof offPrefix === 'function') disposers.push(offPrefix)
+    const offSuffix = sp.section({
+      name: PERSONA_SUFFIX_SECTION,
+      order: sp.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
+      text: suffix,
+    })
+    if (typeof offSuffix === 'function') disposers.push(offSuffix)
+  }
+
+  // ── Role: each Agent instance is narrowed at most once (idempotent per instance); role rules take effect on DSH restart.
+  function narrow(agent: Agent) {
+    if (!mains.has(String(agent.session.id)) || boundRole.get(agent) === 'main') return
+    const disposers: Array<() => void> = []
+    try {
+      const offRestrict = agent.ctx.tools.restrict({ allow: MAIN_SCOPE.filter(tool => tool !== ROUTE_TOOL && ctx.tools.get(tool)) })
+      if (typeof offRestrict === 'function') disposers.push(offRestrict)
+      if (!agent.ctx.tools.get(ROUTE_TOOL, agent)) {
+        const offRoute = agent.ctx.tools.register(routeTool())
+        if (typeof offRoute === 'function') disposers.push(offRoute)
+      }
+      muteSections(agent, MAIN_MUTED_SECTIONS, disposers)
+      installPersona(agent, config.prefix, config.suffix ?? '', disposers)
+      enableMainToolBudgets(agent, notice => {
+        ctx.vivaHost.notifyBudget(notice as unknown as Readonly<Record<string, unknown>>)
+      })
+      boundRole.set(agent, 'main')
+    } catch (error) {
+      rollback(disposers)
+      throw error
+    }
+  }
+
+  function narrowWorker(agent: Agent, role: HostWorkerRole): boolean {
+    const sid = String(agent.session.id)
+    if (mains.has(sid)) return false
+    const existing = boundRole.get(agent)
+    if (existing === role) return true
+    if (existing !== undefined) return false
+    const disposers: Array<() => void> = []
+    try {
+      const rawDeny = role === 'unattended'
+        ? [...WORKER_DENIED_TOOLS, ...UNATTENDED_EXTRA_DENIED_TOOLS]
+        : [...WORKER_DENIED_TOOLS]
+      const deny = rawDeny.filter(tool => Boolean(ctx.tools.get(tool)))
+      if (deny.length > 0) {
+        const offRestrict = agent.ctx.tools.restrict({ deny })
+        if (typeof offRestrict === 'function') disposers.push(offRestrict)
+      }
+      muteSections(agent, role === 'unattended' ? UNATTENDED_MUTED_SECTIONS : WORKER_MUTED_SECTIONS, disposers)
+      if (role === 'unattended' && config.unattendedPrefix) {
+        installPersona(agent, config.unattendedPrefix, '', disposers)
+      }
+      boundRole.set(agent, role)
+      return true
+    } catch (error) {
+      rollback(disposers)
+      throw error
+    }
+  }
+
+  // A sub-agent gets read-only lookups only (shared/subagent-tools.ts) plus muted execution sections and aligned persona.
   const narrowSubagent = (agent: Agent) => {
-    if (agent.session.header.origin !== 'subagent') return
-    agent.ctx.tools.restrict({ allow: SUBAGENT_TOOLS.filter(tool => ctx.tools.get(tool)) })
+    if (agent.session.header.origin !== 'subagent' || boundRole.get(agent) === 'subagent') return
+    const disposers: Array<() => void> = []
+    try {
+      const allow = SUBAGENT_TOOLS.filter(tool => Boolean(ctx.tools.get(tool)))
+      const offRestrict = agent.ctx.tools.restrict({ allow })
+      if (typeof offRestrict === 'function') disposers.push(offRestrict)
+      muteSections(agent, MAIN_MUTED_SECTIONS, disposers)
+      if (config.subagentPrefix) {
+        const sp = agentSystemPromptOf(agent)
+        if (sp && typeof sp.getSectionOrder === 'function') {
+          try {
+            const offPrefix = sp.section({
+              name: PERSONA_PREFIX_SECTION,
+              order: sp.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+              text: config.subagentPrefix,
+            })
+            if (typeof offPrefix === 'function') disposers.push(offPrefix)
+          } catch (err) {
+            // Preserve custom `composition.persona` when a subagent explicitly registered its own prefix.
+            const msg = err instanceof Error ? err.message : String(err)
+            if (!msg.includes('already registered')) throw err
+          }
+        }
+      }
+      boundRole.set(agent, 'subagent')
+    } catch (error) {
+      rollback(disposers)
+      throw error
+    }
   }
   const runtimePool = createRuntimeModelPool(ctx, {
     isMainSession: sessionId => mains.has(sessionId),
@@ -187,9 +324,15 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
         runtimePool.noteMainBound(sessionId)
         const agent = ctx.agents.get(SessionId(sessionId))
         if (agent) narrow(agent)
-        return Boolean(agent && narrowed.has(agent))
+        return Boolean(agent && boundRole.get(agent) === 'main')
       },
-      isBound: (agent) => mains.has(String(agent.session.id)) && narrowed.has(agent),
+      isBound: (agent) => mains.has(String(agent.session.id)) && boundRole.get(agent) === 'main',
+      onBindWorker: (sessionId, role) => {
+        const agent = ctx.agents.get(SessionId(sessionId))
+        if (!agent) return false
+        return narrowWorker(agent, role)
+      },
+      isWorkerBound: (agent, role) => !mains.has(String(agent.session.id)) && boundRole.get(agent) === role,
       onUnbind: (sessionId) => {
         mains.delete(sessionId)
         ledgers.delete(sessionId)
@@ -398,12 +541,21 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string })
         const status = ends && !told ? 'answering' : planned
         const ledger = update(id, l => decide(l, requestId, status))
         if (!hasOpenWork(ledger)) exec.concludeTurn()
+        const acceptedAppOps = 'plan' in preParsed
+          ? [...new Set(
+              preParsed.plan.actions.flatMap((action, index) =>
+                action.kind === 'app_action' && decided.receipts[index]?.ok === true ? [action.operation] : [],
+              ),
+            )]
+          : []
         const baseNext = failed ? NEXT.failed
           : status === 'answering' && planned === 'handed' ? NEXT.tell
-            : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
-              : hasOpenWork(ledger)
-                ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing)
-                : NEXT.handed
+            : status === 'answering' && acceptedAppOps.length > 0
+              ? `请在下一步按用户独立目标执行已获批的操作（${acceptedAppOps.join('、')}；同一提议只执行一次，不重复创建），再一并回答这个请求。`
+              : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
+                : hasOpenWork(ledger)
+                  ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing)
+                  : NEXT.handed
         const next = ledger.reportPending && baseNext !== NEXT.reportContinuing ? `${baseNext}${NEXT.reportReminder}` : baseNext
         return { text: JSON.stringify({ accepted: true, requestId, receipts: decided.receipts, next }) }
       },

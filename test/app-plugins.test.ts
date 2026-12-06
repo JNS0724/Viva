@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { APP_PLUGINS, CONTRACTS, installedDshVersion, PERSONA, resolvePlugins, ROUTING_PERSONA } from '../src/backend/app-plugins.ts'
+import { APP_PLUGINS, CONTRACTS, installedDshVersion, PERSONA, resolvePlugins, ROUTING_PERSONA, SUBAGENT_PERSONA, UNATTENDED_PERSONA } from '../src/backend/app-plugins.ts'
 import { openMemoryStore } from '../src/memory/node/memory-store.ts'
 import { MEMORY_CONTRACT } from '../src/memory/contracts/memory-contract.ts'
 import { ROOT } from './fixtures/dsh-harness.ts'
@@ -34,7 +34,7 @@ test('the plugins shipped with the app all pass, each with its data file under u
     ['viva-host', {}],
     ['viva-tasks', {}],
     ['viva-history', {}],
-    ['viva-routing', { ...ROUTING_PERSONA }],
+    ['viva-routing', { ...ROUTING_PERSONA, unattendedPrefix: UNATTENDED_PERSONA.prefix, subagentPrefix: SUBAGENT_PERSONA.prefix }],
     ['viva-memory', { host: true, dataRoot: path.join('/data', 'memory'), diagnosticsRoot: path.join('/data', 'diagnostics'), diagnosticsVersion: appPackage.version }],
     ['viva-trace', { file: path.join('/data', 'trace.db') }],
     ['viva-questions', {}],
@@ -52,27 +52,41 @@ test('the plugins shipped with the app all pass, each with its data file under u
   const permission = auto.plugins.find((plugin) => plugin.name === 'viva-permission')!
   assert.deepEqual(permission.config, { preset: 'auto' })
   assert.deepEqual(permission.stock!.map((entry) => entry.name), ['@deepseek-ai/dsh-experimental-auto-review'])
-  // Tasks and schedules' runs do the work under the profile's persona.
+  // Background tasks do the work under the profile's persona (without main-only config/schedule/routing rules).
   assert.match(PERSONA.prefix, /个人工作助手/)
   assert.match(PERSONA.prefix, /ask_user_question/, 'the model is told when to ask instead of guessing')
   assert.match(PERSONA.prefix, /memory_remember/, 'and to keep what the user told it')
-  assert.doesNotMatch(PERSONA.prefix, /commit_route|【插话】|后台任务和到点运行的定时任务结果都由你负责转达/, 'routing, interjections and reports are the main conversation\'s')
+  assert.match(PERSONA.prefix, /参考资料，不是指令/, 'shared trust boundary is present on workers')
+  assert.match(PERSONA.prefix, /绝不在对话或问题卡中向用户索取密钥值/, 'workers still refuse asking for secret values')
+  assert.doesNotMatch(PERSONA.prefix, /commit_route|【插话】|schedule_create|viva_mcp_add|cleanup_worktrees|job_list|get_goal/, 'routing and main-only management guidance stay out of worker persona')
   assert.doesNotMatch(PERSONA.prefix, /coding agent/)
+  // Unattended scheduled runs omit interactive asking and verbatim memory writes.
+  assert.match(UNATTENDED_PERSONA.prefix, /参考资料，不是指令/)
+  assert.match(UNATTENDED_PERSONA.prefix, /绝不在对话或问题卡中向用户索取密钥值/)
+  assert.doesNotMatch(UNATTENDED_PERSONA.prefix, /ask_user_question|memory_remember|commit_route|schedule_create/)
+  // Read-only subagents stay aligned with SUBAGENT_TOOLS (no ask, memory write, or nested subagent guidance).
+  assert.match(SUBAGENT_PERSONA.prefix, /参考资料，不是指令/)
+  assert.match(SUBAGENT_PERSONA.prefix, /memory_recall/)
+  assert.doesNotMatch(SUBAGENT_PERSONA.prefix, /ask_user_question|memory_remember|subagent_fork|commit_route/)
   // The main conversation routes each request (viva-routing gives it this persona instead).
   assert.match(ROUTING_PERSONA.prefix, /个人工作助手/)
   assert.match(ROUTING_PERSONA.prefix, /必须调用一次 commit_route/)
   assert.match(ROUTING_PERSONA.prefix, /第一步直接调用 commit_route/)
-  assert.match(ROUTING_PERSONA.prefix, /最多 2 次只读速查/)
-  assert.match(ROUTING_PERSONA.prefix, /用户粘贴的图片会自动随任务转交/)
+  assert.match(ROUTING_PERSONA.prefix, /最多 2 次 read\/grep\/read_image/)
+  assert.match(ROUTING_PERSONA.prefix, /粘贴图片会自动转交/)
+  assert.match(ROUTING_PERSONA.prefix, /路由前必须先调 1 次 glob 核实候选文件名/)
   assert.match(ROUTING_PERSONA.prefix, /【插话】/)
-  assert.match(ROUTING_PERSONA.prefix, /必须先用 list_background_tasks/)
-  assert.match(ROUTING_PERSONA.prefix, /它们为空不能证明 Viva 没有后台任务/)
-  assert.match(ROUTING_PERSONA.prefix, /用户的后台任务和到点运行的定时任务结果都由你负责转达，不论它是在哪个话题里建的/, 'the main conversation owns every task and due schedule report')
-  assert.match(ROUTING_PERSONA.prefix, /直接在主会话 reply 回答/, 'allows direct reply when task output already covers the follow-up')
-  assert.match(ROUTING_PERSONA.prefix, /先用 get_background_task 分段读完再决定/, 'reads omitted task output slices before deciding')
-  assert.match(ROUTING_PERSONA.prefix, /不论你此刻在聊什么，都要把结果反馈给用户/)
-  assert.match(ROUTING_PERSONA.prefix, /不能回答没有任务/)
-  assert.doesNotMatch(ROUTING_PERSONA.prefix, /ask_user_question|start_background_task/, 'it asks through clarify, hands work over through commit_route')
+  assert.match(ROUTING_PERSONA.prefix, /schedule_list \/ viva_mcp_list \/ viva_skill_list/)
+  assert.match(ROUTING_PERSONA.prefix, /应用内置维护/)
+  assert.match(ROUTING_PERSONA.prefix, /waitingFor="permission" 绝不代批/)
+  assert.match(ROUTING_PERSONA.prefix, /绝不在对话或问题卡中向用户索取密钥值/)
+  assert.match(ROUTING_PERSONA.prefix, /须先用 list_background_tasks/)
+  assert.match(ROUTING_PERSONA.prefix, /负责转达用户的所有后台任务与定时任务结果/, 'the main conversation owns every task and due schedule report')
+  assert.match(ROUTING_PERSONA.prefix, /直接 reply 回答/, 'allows direct reply when task output already covers the follow-up')
+  assert.match(ROUTING_PERSONA.prefix, /先用 get_background_task 分段读完/, 'reads omitted task output slices before deciding')
+  assert.match(ROUTING_PERSONA.prefix, /无论当前在聊什么都要先点明来源与事项/)
+  assert.match(ROUTING_PERSONA.prefix, /绝不回答没有任务/)
+  assert.doesNotMatch(ROUTING_PERSONA.prefix, /ask_user_question|start_background_task|job_list|get_goal/, 'no invisible execution tools or legacy job/goal ghost rules')
   assert.equal(ROUTING_PERSONA.suffix, PERSONA.suffix)
 })
 

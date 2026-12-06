@@ -62,6 +62,7 @@ import {
   type HostRouteDecision,
   type HostRoutingHandlers,
   type HostStreamGate,
+  type HostWorkerRole,
 } from './lib/service.ts'
 import { forkSession } from './lib/session-fork.ts'
 import {
@@ -718,6 +719,19 @@ export function apply(
     }
   }
 
+  const isWorkerRole = (role: DshSessionRole | undefined): role is HostWorkerRole =>
+    role === 'task' || role === 'unattended'
+
+  const assertWorkerSessionBound = (sessionId: string, record: HostSessionRecord, role: HostWorkerRole) => {
+    const handlers = assertRoutingReady()
+    if (!handlers.onBindWorker || !handlers.onBindWorker(sessionId, role)) {
+      throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, `worker session is not bound to viva-routing: ${sessionId}`)
+    }
+    if (!handlers.isWorkerBound?.(record.agent, role)) {
+      throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, `worker session is not bound to viva-routing: ${sessionId}`)
+    }
+  }
+
   const requestCleanExit = (code = 0) => {
     const exit = ctx.get('appExit') as ((exitCode: number) => void) | undefined
     const ready = ctx.get('appReady') as { onReady: (fn: () => void) => () => void } | undefined
@@ -795,9 +809,15 @@ export function apply(
   })
 
   const bindRoleOnCreate = (role: DshSessionRole | undefined, agent: Agent) => {
+    const sid = String(agent.session.id)
     if (role === 'main') {
       const handlers = assertRoutingReady()
-      handlers.onBind(String(agent.session.id))
+      handlers.onBind(sid)
+    } else if (isWorkerRole(role)) {
+      const handlers = assertRoutingReady()
+      if (!handlers.onBindWorker || !handlers.onBindWorker(sid, role)) {
+        throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, `worker session is not bound to viva-routing: ${sid}`)
+      }
     }
   }
   const worktreeAdoptionGrants = new Map<string, HostWorktreeAdoptionGrant>()
@@ -1068,6 +1088,7 @@ export function apply(
       sessions.set(sid, record)
       try {
         if (params.role === 'main') assertMainSessionBound(sid, record)
+        else if (isWorkerRole(params.role)) assertWorkerSessionBound(sid, record, params.role)
         if (normalizedAdoptGrant) {
           appendPluginRecord(record.agent.session, ADOPT_WORKTREES_RECORD, normalizedAdoptGrant)
         }
@@ -1149,6 +1170,7 @@ export function apply(
         }
         try {
           if (params.role === 'main') assertMainSessionBound(sid, record)
+          else if (isWorkerRole(params.role)) assertWorkerSessionBound(sid, record, params.role)
           const configOptions = await record.modelControl.options()
           return { configOptions }
         } catch (error) {
@@ -1196,14 +1218,21 @@ export function apply(
       const sid = String(params.sessionId)
       const record = requireSession(sid)
       const isMain = params.role === 'main' || mainSessions.has(sid)
+      const workerRole = !isMain && isWorkerRole(params.role) ? params.role : null
       if (isMain) {
         mainSessions.add(sid)
         assertMainSessionBound(sid, record)
+      } else if (workerRole) {
+        assertWorkerSessionBound(sid, record, workerRole)
       }
       return record.prompt(
         params,
         imagePromptEnabled,
-        isMain ? () => assertMainSessionBound(sid, record) : undefined,
+        isMain
+          ? () => assertMainSessionBound(sid, record)
+          : workerRole
+            ? () => assertWorkerSessionBound(sid, record, workerRole)
+            : undefined,
       )
     })
 

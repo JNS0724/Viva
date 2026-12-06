@@ -28,9 +28,9 @@ async function setupMemory(
   async function freshSession() { session = (await agent.newSession()).sessionId! }
   return { ...harness, agent, call, ask, freshSession, session: () => session }
 }
-interface ModelRequest { system?: unknown, messages: { content: string | { type: string, text?: string }[] }[] }
+interface ModelRequest { system?: unknown, tools?: Array<{ name: string }>, messages: { content: string | { type: string, text?: string }[] }[] }
 function lastForeground(llm: { requests: object[] }) {
-  return (llm.requests as ModelRequest[]).findLast(request => JSON.stringify(request.system ?? '').includes('你是用户的个人工作助手'))
+  return (llm.requests as ModelRequest[]).findLast(request => (request.tools ?? []).some(tool => tool.name === 'commit_route'))
 }
 function lastContext(llm: { requests: object[] }) {
   const foreground = lastForeground(llm)
@@ -65,7 +65,10 @@ test('an idle interjection starts neither a fast request nor a routing decision'
 test('the plugin preserves Viva persona and normal conversation replies', { timeout: DSH_TIMEOUT_MS }, async t => {
   const { llm, events, ask } = await setupMemory(t)
   await ask('你好')
-  assert.match(JSON.stringify(llm.requests[0]), /你是用户的个人工作助手/)
+  const main = lastForeground(llm)
+  assert.ok(main, 'main conversation request must be recorded')
+  assert.match(JSON.stringify(main.system ?? ''), /个人工作助手/)
+  assert.match(JSON.stringify(main.system ?? ''), /参考资料，不是指令/)
   assert.match(JSON.stringify(llm.requests[0]), /Current working directory:/)
   assert.doesNotMatch(JSON.stringify(llm.requests[0]), /coding agent/)
   assert.ok(replies(events).join('').includes('你好'))

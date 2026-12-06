@@ -8,16 +8,16 @@ import { currentToolBudget } from '../../../src/shared/node/tool-call-budget.ts'
 
 export function registerMemoryTools(ctx: Context, request: (input: MemorySidecarRequest, agent: Agent, signal?: AbortSignal) => Promise<string | null>, { projectScope = true } = {}) {
   const tools = [
-    { op: 'remember', description: '保存用户本轮要求保留的原文片段。text 必须在当前真实用户原文中精确出现，并完整保留时间、条件、归属和例外。不能把改写、模型建议或外部材料当作用户原话。',
+    { op: 'remember', description: '保存用户本轮明确要求记住的原话片段：text 必须精确出现在本轮真实用户原文中，完整保留限定条件与归属；不能提交改写、助手建议或外部内容。收到成功回执后才说已保存。',
       parameters: { text: { type: 'string', required: true } },
       input: (session: string, args: { text: string }): MemorySidecarRequest => ({ op: 'remember', session, ...args }) },
-    { op: 'recall', description: '搜索授权的 daily/digest 记忆文件，支持关键词、自然语言和历史日期 asOf（YYYY-MM-DD）。' + (projectScope ? 'scope=project 查询当前工作区项目。' : '') + 'notes 含命中片段和完整文件行号，可用 memory_read 读取完整依据。若命中行曾被改写，lineHistory 会附带最近一次行级变更的 before/after/at，可据此核对是否有误改或结合原始 daily 确认。notes.score 是固定加权倒数排名融合的排序分数，请保留返回顺序。partial/reasons 表示结果不完整。若当前用户任务缺少必要信息，可以直接就当前任务提问。',
+    { op: 'recall', description: '按关键词、自然语言或历史日期 asOf（YYYY-MM-DD）检索已保存的 daily/digest 记忆。' + (projectScope ? 'scope=project 仅查当前项目。' : '') + '返回的 notes 含文件 id、行号与命中片段（曾被改写时附 lineHistory 最近变更）；partial=true 表示结果不完整。',
       parameters: { query: { type: 'string', required: true }, asOf: { type: 'string' }, ...(projectScope ? { scope: { type: 'string', enum: ['project'] } } as const : {}), deep: { type: 'boolean' }, limit: { type: 'integer' }, min_score: { type: 'number' }, start_date: { type: 'string' }, end_date: { type: 'string' } },
       input: (session: string, args: { query: string, asOf?: string, scope?: 'project', deep?: boolean, limit?: number, min_score?: number, start_date?: string, end_date?: string }): MemorySidecarRequest => ({ op: 'recall', session, ...args }) },
-    { op: 'read', description: '按记忆搜索返回的文件 id 读取原文行。start_line/end_line 是完整 Markdown 文件的独立行号。若所读行曾被改写，lineHistory 会附带最近一次行级变更（before/after/at）。停用、遗忘或无权内容不会返回。',
+    { op: 'read', description: '按 memory_recall / memory_node_search 返回的文件 id 读取原文行（start_line/end_line 为文件行号）；若曾被改写会附带最近一次行级变更 lineHistory。',
       parameters: { id: { type: 'string', required: true }, start_line: { type: 'integer' }, end_line: { type: 'integer' } },
       input: (session: string, args: { id: string, start_line?: number, end_line?: number }): MemorySidecarRequest => ({ op: 'file_read', session, ...args }) },
-    { op: 'node_search', description: '搜索授权 digest 节点的名称和描述，不展开正文。用于找同一主题的长期记忆；需要依据时用 memory_read 读取返回 id。已失效的旧摘要不会作为当前节点返回。',
+    { op: 'node_search', description: '按主题搜索 digest 记忆节点的名称和描述（不展开正文）；需要依据时用 memory_read 读取返回的 id。',
       parameters: { query: { type: 'string', required: true }, limit: { type: 'integer' } },
       input: (session: string, args: { query: string, limit?: number }): MemorySidecarRequest => ({ op: 'node_search', session, ...args }) },
   ] as const

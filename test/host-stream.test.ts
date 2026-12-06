@@ -262,7 +262,9 @@ test('viva-host fails closed on main session without routing, maps report I/O er
       const events: any[] = []
       const idleResolvers: Array<() => void> = []
       const registeredTools = new Map<string, any>()
+      const mutedSections = new Set<string>()
       let restrictedAllow: string[] | null = null
+      let restrictedDeny: string[] | null = null
       const session = {
         id: sessionId,
         header: { id: sessionId, cwd },
@@ -277,20 +279,42 @@ test('viva-host fails closed on main session without routing, maps report I/O er
         inbox: { nextTurn: [], nextStep: [] },
         model: { current: () => ({ provider: 'deepseek-official', model: 'deepseek-v4-flash' }) },
         get restrictedAllow() { return restrictedAllow },
+        get restrictedDeny() { return restrictedDeny },
         get registeredTools() { return registeredTools },
+        get mutedSections() { return mutedSections },
         ctx: {
           tools: {
-            restrict: ({ allow }: { allow: string[] }) => {
+            restrict: ({ allow, deny }: { allow?: string[], deny?: string[] }) => {
               if (agent.failNextRestrict) {
                 agent.failNextRestrict = false
                 throw new Error('transient restrict failure')
               }
-              restrictedAllow = allow
+              if (allow !== undefined) restrictedAllow = allow
+              if (deny !== undefined) restrictedDeny = deny
+              return () => {
+                if (allow !== undefined) restrictedAllow = null
+                if (deny !== undefined) restrictedDeny = null
+              }
             },
             get: (name: string) => registeredTools.get(name),
-            register: (tool: any) => { registeredTools.set(tool.name, tool) },
+            register: (tool: any) => {
+              registeredTools.set(tool.name, tool)
+              return () => { registeredTools.delete(tool.name) }
+            },
           },
-          plugin: () => {},
+          systemPrompt: {
+            section: ({ name }: { name: string }) => {
+              if (agent.failNextSection) {
+                agent.failNextSection = false
+                throw new Error('transient section failure')
+              }
+              if (mutedSections.has(name)) throw new Error(`prompt section "${name}" is already registered in this scope`)
+              mutedSections.add(name)
+              return () => { mutedSections.delete(name) }
+            },
+            getSectionOrder: () => 0,
+          },
+          plugin: () => ({ dispose: () => {} }),
         },
         whenIdle: () => agent.status === 'idle' ? Promise.resolve() : new Promise<void>(r => idleResolvers.push(r)),
         cancel: () => {
@@ -327,7 +351,7 @@ test('viva-host fails closed on main session without routing, maps report I/O er
       },
     } as never)
     ctx.provide('tools', {
-      get: () => undefined,
+      get: (toolName: string) => toolName === 'schedule_create' || toolName === 'cleanup_worktrees' ? { name: toolName } : undefined,
       register: () => {},
     } as never)
 
@@ -454,6 +478,16 @@ test('viva-host fails closed on main session without routing, maps report I/O er
   // 4. P2-3: Oversized settle frame fails session.prompt explicitly instead of silently returning finalReply: true:
   {
     const h = makeHostContext({ maxFrameBytes: 400 })
+    const workerBound = new Set<string>()
+    h.ctx.vivaHost.registerRoutingHandlers({
+      onBind: () => true,
+      isBound: () => true,
+      onBindWorker: sid => { workerBound.add(sid); return true },
+      isWorkerBound: agent => workerBound.has(String(agent.session.id)),
+      onForeground: () => {},
+      onRouteTask: async () => ({ ok: false }),
+    })
+    h.ctx.vivaHost.setStreamGate(() => true)
     const receivedKinds: string[] = []
     h.backendPeer.onNotification('session.update', raw => {
       const { update } = raw as { update: { kind?: string } }
@@ -510,7 +544,150 @@ test('viva-host fails closed on main session without routing, maps report I/O er
     await h.backendPeer.request('routing.bind', { sessionId })
     assert.ok(Array.isArray(agent.restrictedAllow))
     assert.equal(agent.registeredTools.has('commit_route'), true)
+
+    // Worker mid-install failure rolls back partial restrict() and refuses to queue prompt; retry binds cleanly:
+    const { sessionId: workerSid } = await h.backendPeer.request<{ sessionId: string }>('session.create', { cwd: '/tmp' })
+    const worker = h.agentsMap.get(workerSid)!
+    let workerQueued = false
+    worker.onRunTurn = ({ session, emitEvent, finishIdle }: any) => {
+      workerQueued = true
+      emitEvent('session/event', session, { seq: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+      finishIdle()
+    }
+    worker.failNextSection = true
+    await assert.rejects(
+      () => h.backendPeer.request('session.prompt', {
+        sessionId: workerSid,
+        role: 'task',
+        blocks: [{ type: 'text', text: 'run task' }],
+      }),
+      /transient section failure/,
+    )
+    assert.equal(workerQueued, false, 'prompt must not queue when worker binding fails')
+    assert.equal(worker.restrictedDeny, null, 'partial tools.restrict rolled back on failure')
+    assert.equal(worker.mutedSections.size, 0, 'no dangling section registration after rollback')
+    // Retry succeeds cleanly and stays idempotent on a second turn:
+    await h.backendPeer.request('session.prompt', {
+      sessionId: workerSid,
+      role: 'task',
+      blocks: [{ type: 'text', text: 'run task retry' }],
+    })
+    assert.equal(workerQueued, true)
+    assert.deepEqual(worker.restrictedDeny, ['schedule_create', 'cleanup_worktrees'])
+    assert.ok(worker.mutedSections.has('harness:identity'))
+    await h.backendPeer.request('session.prompt', {
+      sessionId: workerSid,
+      role: 'task',
+      blocks: [{ type: 'text', text: 'run task turn 2' }],
+    })
     await h.closeAll()
+  }
+
+  // 5b. Codex P1-1 + P1-2: Explicit worker role fails closed when viva-routing is missing or unloaded (0 followup calls),
+  //     and real Cordis/SystemPrompt suffix conflict rolls back prefix + restrict synchronously so retry renders new persona:
+  {
+    // Part A: worker prompt fails closed when routing handlers are missing or unloaded before queue.
+    const h = makeHostContext()
+    const { sessionId: prewarmedSid } = await h.backendPeer.request<{ sessionId: string }>('session.create', { cwd: '/tmp' })
+    const prewarmedAgent = h.agentsMap.get(prewarmedSid)!
+    let followupCalls = 0
+    const origFollowup = prewarmedAgent.followup
+    prewarmedAgent.followup = (msg: any) => { followupCalls += 1; return origFollowup(msg) }
+    await assert.rejects(
+      () => h.backendPeer.request('session.prompt', { sessionId: prewarmedSid, role: 'task', blocks: [{ type: 'text', text: 'blocked' }] }),
+      /viva-routing is not ready/,
+    )
+    await assert.rejects(
+      () => h.backendPeer.request('session.prompt', { sessionId: prewarmedSid, role: 'unattended', blocks: [{ type: 'text', text: 'blocked' }] }),
+      /viva-routing is not ready/,
+    )
+    assert.equal(followupCalls, 0, 'worker prompt never enters followup when routing is absent')
+
+    const offH = h.ctx.vivaHost.registerRoutingHandlers({
+      onBind: () => true,
+      isBound: () => true,
+      onBindWorker: () => true,
+      isWorkerBound: () => true,
+      onForeground: () => {},
+      onRouteTask: async () => ({ ok: false }),
+    })
+    const offG = h.ctx.vivaHost.setStreamGate(() => true)
+    offH()
+    offG()
+    await assert.rejects(
+      () => h.backendPeer.request('session.prompt', { sessionId: prewarmedSid, role: 'task', blocks: [{ type: 'text', text: 'blocked after unload' }] }),
+      /viva-routing is not ready/,
+    )
+    assert.equal(followupCalls, 0, 'worker prompt never enters followup after routing unload')
+    await h.closeAll()
+
+    // Part B: real Cordis + real SystemPrompt suffix collision rolls back prefix + tools.restrict synchronously.
+    const { SystemPrompt, PERSONA_SUFFIX_SECTION } = await import('@deepseek-ai/dsh-system-prompt')
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const { apply: applyRouting } = await import('../plugins/routing/index.ts')
+    const { VivaHostService } = await import('../plugins/host/lib/service.ts')
+
+    const rCtx = new Context()
+    const sp = new SystemPrompt(rCtx, { personaPrefix: 'DEFAULT_WORKER_PREFIX', personaSuffix: '' })
+    let registeredHandlers: any = null
+    new VivaHostService(rCtx, {
+      setStreamGate: () => () => {},
+      announce: () => false,
+      decideRoute: async () => ({ accepted: false, reason: 'unused' }),
+      readWorkList: async () => ({ now: 0, items: [] }),
+      getWorktreeAdoptionGrant: () => null,
+      notifyBudget: () => {},
+      registerRoutingHandlers: handlers => { registeredHandlers = handlers; return () => { registeredHandlers = null } },
+      executeBrowser: async () => '',
+      createPluginPort: () => null,
+    })
+    const realAgents = new Map<string, any>()
+    let activeDeny: string[] | null = null
+    rCtx.provide('agents', { get: (id: string) => realAgents.get(String(id)) } as never)
+    rCtx.provide('tools', {
+      get: (name: string) => name === 'schedule_create' ? { name } : undefined,
+      restrict: ({ deny }: { deny?: string[] }) => {
+        activeDeny = deny ?? null
+        return () => { activeDeny = null }
+      },
+      register: () => () => {},
+    } as never)
+    rCtx.provide('llm', { resolveCallConfig: async (s: unknown) => s } as never)
+    applyRouting(rCtx, { prefix: 'MAIN_PREFIX', suffix: '', unattendedPrefix: 'UNATTENDED_CLEAN_PREFIX' })
+
+    const fakeAgent: any = {
+      id: 'w-real-sp',
+      session: { id: 'w-real-sp', header: { id: 'w-real-sp', cwd: '/tmp', origin: 'user' } },
+      inbox: { nextStep: [] },
+      status: 'idle',
+      model: { current: () => ({ provider: 'deepseek-official', model: 'deepseek-v4-flash' }) },
+    }
+    const scope = createScope(rCtx, fakeAgent)
+    fakeAgent.ctx = scope.ctx
+    realAgents.set('w-real-sp', fakeAgent)
+
+    // Pre-occupy the suffix section so installPersona fails synchronously on the SECOND section (after prefix & restrict!).
+    const releaseConflict = fakeAgent.ctx.systemPrompt.section({
+      name: PERSONA_SUFFIX_SECTION,
+      order: sp.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
+      text: 'CONFLICT_SUFFIX',
+    })
+    assert.throws(() => registeredHandlers.onBindWorker('w-real-sp', 'unattended'), /already registered/)
+    assert.equal(registeredHandlers.isWorkerBound(fakeAgent, 'unattended'), false, 'failed bind must not mark boundRole')
+    assert.equal(activeDeny, null, 'tools.restrict rolled back after persona suffix collision')
+    const afterRollback = await sp.assemble({ scope: fakeAgent })
+    assert.match(afterRollback.sections.map(s => s.text).join('\n'), /DEFAULT_WORKER_PREFIX/, 'prefix rolled back to default')
+    assert.doesNotMatch(afterRollback.sections.map(s => s.text).join('\n'), /UNATTENDED_CLEAN_PREFIX/)
+
+    // Remove the conflict and retry: binding now succeeds and assembles the unattended persona cleanly.
+    releaseConflict()
+    assert.equal(registeredHandlers.onBindWorker('w-real-sp', 'unattended'), true)
+    assert.equal(registeredHandlers.isWorkerBound(fakeAgent, 'unattended'), true)
+    assert.deepEqual(activeDeny, ['schedule_create'])
+    const afterRetry = await sp.assemble({ scope: fakeAgent })
+    assert.match(afterRetry.sections.map(s => s.text).join('\n'), /UNATTENDED_CLEAN_PREFIX/)
+    assert.doesNotMatch(afterRetry.sections.map(s => s.text).join('\n'), /DEFAULT_WORKER_PREFIX/)
+    await scope.dispose()
   }
 
   // 6. Round 2 P1 + P2: Mid-resume routing unload releases AgentHandle so retry resumes cleanly,

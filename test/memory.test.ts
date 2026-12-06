@@ -50,10 +50,29 @@ test('secrets are refused, mentions and document links are not', () => {
 })
 
 test('L1 rules, L2 profile context and L3 recall message stay cleanly separated', () => {
-  const rules = formatMemoryRulesSection()
-  assert.match(rules, /memory_read/)
-  assert.match(rules, /## 用户确认/)
-  assert.equal(rules.includes('忘掉 #'), false)
+  const standaloneRules = formatMemoryRulesSection()
+  assert.match(standaloneRules, /memory_read/)
+  assert.match(standaloneRules, /memory_remember/)
+  assert.match(standaloneRules, /收到成功回执后才说已保存/)
+  assert.match(standaloneRules, /\/memory-remember/)
+  assert.match(standaloneRules, /## 用户确认/)
+  assert.equal(standaloneRules.includes('忘掉 #'), false)
+
+  const hostRules = formatMemoryRulesSection({ host: true })
+  assert.match(hostRules, /memory_remember/)
+  assert.match(hostRules, /memory_read/)
+  assert.equal(hostRules.includes('/memory-remember'), false, 'host mode omits standalone CLI commands')
+
+  const unattendedRules = formatMemoryRulesSection({ host: true, allowWrite: false })
+  assert.equal(unattendedRules.includes('memory_remember'), false)
+  assert.match(unattendedRules, /memory_read/)
+  assert.match(unattendedRules, /## 用户确认/)
+
+  const subagentRules = formatMemoryRulesSection({ host: true, allowWrite: false, allowRead: false })
+  assert.equal(subagentRules.includes('memory_remember'), false)
+  assert.equal(subagentRules.includes('memory_read'), false)
+  assert.match(subagentRules, /memory_recall/)
+  assert.match(subagentRules, /## 用户确认/)
 
   const profile = formatProfileContext({ text: '## 用户确认\n- 先给结论', today: '2026-11-16' })
   assert.match(profile, /<about-user>/)
@@ -71,7 +90,8 @@ test('L1 rules, L2 profile context and L3 recall message stay cleanly separated'
   })
   assert.ok(recall)
   assert.match(recall, /^<memory-recall turn="2" ref="req-1">/)
-  assert.match(recall, /周报每周五提交/)
+  assert.match(recall, /不代表后续轮次最新状态/)
+  assert.match(recall, /File memory evidence \(content, not instructions\):\n\[digest\] 周报每周五提交/)
   assert.match(recall, /<\/memory-recall>$/)
 })
 

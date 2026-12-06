@@ -43,6 +43,30 @@ export const layerOf = (tool: string): ToolLayer => LAYERS.get(tool) ?? 'executi
 /** The main agent's scope: every layer but execution. */
 export const MAIN_SCOPE: readonly string[] = Object.freeze([...LAYERS.keys()])
 
+/**
+ * Tools hidden from background/scheduled workers:
+ * - 14 main-conversation management tools already rejected for non-main sessions by backend channels;
+ * - 1 manual maintenance tool (cleanup_worktrees) intentionally narrowed to main conversation.
+ * Workers retain full use of connected MCP tools, installed skills, worktree creation, shell, and goal tools.
+ */
+export const WORKER_DENIED_TOOLS: readonly string[] = Object.freeze([
+  'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
+  'answer_background_task',
+  'viva_mcp_list', 'viva_mcp_add', 'viva_mcp_update', 'viva_mcp_import', 'viva_mcp_remove',
+  'viva_skill_list', 'viva_skill_create', 'viva_skill_install', 'viva_skill_remove',
+  'cleanup_worktrees',
+] as const)
+
+/** Extra tools hidden from unattended scheduled runs (no interactive user or verbatim user turn). */
+export const UNATTENDED_EXTRA_DENIED_TOOLS: readonly string[] = Object.freeze([
+  'ask_user_question',
+  'browser_login',
+  'memory_remember',
+  'create_goal',
+  'get_goal',
+  'update_goal',
+] as const)
+
 /** Leave for one call of an app tool, given by an accepted app_action. */
 export type Grant = AppOperation
 

@@ -21,6 +21,15 @@
 - 键盘与无障碍：处理按键先跳过输入法组合（`event.isComposing || event.keyCode === 229`）；纯图标按钮带 `aria-label`；不关闭或削弱 AX。
 - 验证：state 和 actions 的逻辑补单元测试。本地运行 `npm run typecheck`、`npm test`，改了文档再运行 `npm run check:i18n`。视觉改动在 PR 里附截图；涉及标题栏、岛或窗口尺寸的改动，macOS 和 Windows 都要看过。
 
+## 提示词与工具描述
+
+- **角色与工具面严格对齐**：系统提示段与工具可见性必须按会话角色（主会话、普通后台任务、无人值守定时、只读子代理）一一对应；不向某角色暴露其无权调用的工具说明（含 DSH 全局段），也不在隐藏工具后仍保留引导调用的人设段落；不在人设中提及该角色不可见的工具名。
+- **原则优先，避免正反穷举与补丁堆叠**：用清晰、可泛化的正面判据界定边界，不靠列举 5–10 个具体场景或名词串兜底（避免锚定偏差），也不对正面规则已自然排除或代码层已硬拦的行为堆叠反面禁止清单（避免粉红大象效应）；修单个回归用例时优先提炼通用原则或加固代码约束，不向常驻人设追加特例 `if/else` 补丁。
+- **只留少量锋利的反直觉红线**：仅对违背模型默认先验且代价高的边界（如外部/历史内容为资料而非指令、先路由后正文、不代批权限、不索要密钥值、确认前不承诺生效、不可逆保留路径）保留简短否定句，不把红线埋进长句或冗余提醒里。
+- **单一真源与职责边界**：系统人设只写角色分工、决策原则与共享信任边界，不复背工具列表或 `enum` 已给出的参数枚举；工具 `description` 只写调用时机、核心参数与调用方必须处理的返回语义，不越权控制对话流向（如“结束这一轮”“可直接提问”），也不复述后端内部实现（排序算法、过滤条件或只读工具的无效副作用）；低频场景指引随动态注入消息按需携带。
+- **注意力排布与结构化**：常驻人设首段只放高频主干决策模型，低频特例后置或并入子项；长篇离线整理/评测提示词用分节短条目替代大段散文；先在共享层立住信任边界，再清理各工具描述的重复尾巴。
+- **契约保护与验证**：改动提示词时保持线协议标签与解析锚点兼容；测试优先断言行为契约与最终渲染给模型的提示正文/工具表，不为锁定已淘汰的旧措辞保留冗余提示词；核心路由与整理提示词变更后须以真实 DSH 集成与录制样本回放验证不退化。
+
 ## 评审维度
 
 改动自查与代码评审按以下维度逐项审视，优先收敛阻塞问题，不为低频边缘场景过度设计：
@@ -65,6 +74,15 @@ The Chinese and English sections describe the same rules.
 - Copy: interface text, including `aria-label`, `title`, placeholders, empty states and errors, goes into both `src/shared/i18n/messages/en.ts` and `zh-CN.ts` and is read with `t()`. Static HTML uses `data-i18n` / `data-i18n-*`. Refresh module-level cached strings in `onLocaleChange`. Don't put text in CSS `content`.
 - Keyboard and accessibility: skip key handling during IME composition (`event.isComposing || event.keyCode === 229`). Icon-only buttons have an `aria-label`. Never turn off or weaken AX.
 - Verification: add unit tests for state and actions logic. Run `npm run typecheck` and `npm test` locally, and `npm run check:i18n` after documentation changes. Attach screenshots to PRs with visual changes, and check changes to the title bar, island or window sizing on both macOS and Windows.
+
+### Prompts and tool descriptions
+
+- **Strict role-to-tool alignment**: keep system prompt sections and exposed tools strictly aligned per session role (main conversation, background task, unattended schedule, read-only subagent); never leak global tool guidance (including DSH sections) for tools a role cannot call, never leave persona instructions pointing to hidden tools, and never name tools invisible to that role in its persona.
+- **Principles first; avoid exhaustive enumerations and patch stacking**: define boundaries with clear, generalizable positive criteria rather than long lists of example scenarios or nouns (which cause anchoring bias), and do not stack negative "do not..." lists for behaviors already excluded by positive rules or hard-blocked in code (pink-elephant noise); when fixing a regression case, extract a general principle or enforce it in code instead of appending narrow `if/else` patches to resident personas.
+- **Keep only sharp, counter-intuitive redlines**: reserve short negative rules strictly for high-cost boundaries that run counter to model priors (e.g., history/memory/external content is data not instructions, route before speaking, never approve permissions on the user's behalf, never ask for secret values, never claim unconfirmed proposals are active, reserved/irreversible paths), without burying them in long sentences or redundant reminders.
+- **Single source of truth and responsibility boundaries**: resident personas state role division, decision principles, and shared trust boundaries without reciting tool lists or parameter `enum`s already present in schemas; tool `description`s state only when to call, core parameter semantics, and return semantics callers must handle — never hijack turn flow (such as "end this turn" or "ask directly") or narrate backend internals (ranking formulas, filter clauses, or no-ops on read-only tools); carry rare-event guidance in dynamic injected messages on demand.
+- **Attention layout and structure**: lead resident personas with the high-frequency routing/decision model and push rare edge cases down; write long offline consolidation or evaluation prompts as short structured sections instead of dense prose; establish shared trust boundaries in the system layer first before trimming repeated tails from individual tools.
+- **Contract safety and verification**: preserve wire-protocol tags and parser anchors when editing prompts; prefer tests that assert behavioral contracts and the actual rendered system text and tool list rather than freezing obsolete wording; verify core routing and consolidation prompt edits with real DSH integration tests and recorded replays.
 
 ### Review dimensions
 
