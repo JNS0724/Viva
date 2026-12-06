@@ -230,6 +230,10 @@ export interface BackendToHostRequests {
 
 /** Requests sent from DSH (`plugins/host` / `plugins/routing`) to Viva Backend. */
 export interface HostToBackendRequests {
+  'browser.execute': {
+    params: import('./browser-tool.ts').BrowserRequest
+    result: string
+  }
   'permission.request': {
     params: {
       readonly sessionId: string
@@ -259,6 +263,7 @@ export interface BackendToHostNotifications {
 
 /** Ordered notifications pushed from DSH (`plugins/host` / `plugins/routing`) to Viva Backend. */
 export interface HostToBackendNotifications {
+  'browser.cancel': Pick<import('./browser-tool.ts').BrowserRequest, 'sessionId' | 'callId'>
   'session.update': {
     readonly sessionId: string
     readonly update: HostSessionUpdate
