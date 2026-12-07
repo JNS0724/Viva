@@ -248,6 +248,7 @@ export const testLevels = {
     'worktree-guard',
     'trace-model-calls',
     'trace-v3',
+    'observe-server',
   ],
   integration: [
     'memory-physical-file-reader',
