@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Viva Observe · 本地只读可观测台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">Viva Observe</span>
+        <span class="pill pill-muted">只读 · 127.0.0.1</span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="主视图">
+        <button class="nav-tab" role="tab" data-view="problems" aria-selected="true">
+          <span>异常与慢操作</span>
+          <span class="tab-count" id="count-problems">0</span>
+        </button>
+        <button class="nav-tab" role="tab" data-view="sessions" aria-selected="false">
+          <span>会话时间线</span>
+        </button>
+        <button class="nav-tab" role="tab" data-view="diagnostics" aria-selected="false">
+          <span>跨进程诊断流</span>
+        </button>
+      </nav>
+
+      <form id="jump-form" class="jump-box" autocomplete="off">
+        <input id="jump-input" class="field" type="search" placeholder="粘贴 sessionId / taskId / traceId 或搜标题 (/)" aria-label="快速定位" />
+        <button type="submit" class="btn btn-accent">定位</button>
+      </form>
+
+      <div class="top-actions">
+        <button id="btn-refresh" class="btn" type="button" title="手动刷新 (r)">刷新</button>
+        <button id="btn-theme" class="btn" type="button" title="切换深浅色">浅色</button>
+      </div>
+    </header>
+
+    <section id="health-strip" class="health-strip" aria-label="存储与健康概览"></section>
+
+    <main id="main-content" class="main-content"></main>
+
+    <aside id="inspector" class="inspector" data-open="false" aria-label="详情检视器">
+      <div class="inspector-header">
+        <div id="inspector-title" class="inspector-title"></div>
+        <div id="inspector-actions" class="inspector-actions"></div>
+        <button id="inspector-close" class="btn" type="button" aria-label="关闭详情">关闭</button>
+      </div>
+      <div id="inspector-body" class="inspector-body"></div>
+    </aside>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
