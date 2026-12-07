@@ -20,11 +20,22 @@ const minutesSince = (at: number | undefined, now: number) => {
   return minutes < 1 ? t("island-tasks.just.started") : t("island-tasks.minutes", { minutes: minutes })
 }
 
-/** Where a task stands, in a few words: its line on the 后台 page, the head of its page. */
+const elapsedText = (at: number | undefined, now: number) => {
+  const minutes = Math.floor((now - (at ?? now)) / MINUTE_MS)
+  return minutes < 1 ? t("island-tasks.just.started") : t("task-card.elapsed", { value1: t("island-tasks.minutes", { minutes }) })
+}
+
+/** Where a task stands in the 后台 sidebar list: concise status and time without volatile tool-step noise. */
 export function standing(task: BackgroundTask, now: number): string {
   if (task.status === 'waiting') return taskStatusNames().waiting
-  if (task.status === 'running') return [task.now, minutesSince(task.startedAt, now)].filter(Boolean).join(' · ')
+  if (task.status === 'running') return `${taskStatusNames().running} · ${minutesSince(task.startedAt, now)}`
   return `${taskStatusNames()[task.status] ?? taskStatusNames().done} · ${formatListTime(task.endedAt ?? now, now)}`
+}
+
+/** Where a task stands in its detail header: shows the active step while running because steps start folded. */
+export function detailStanding(task: BackgroundTask, now: number): string {
+  if (task.status === 'running' && task.now) return `${task.now} · ${minutesSince(task.startedAt, now)}`
+  return standing(task, now)
 }
 
 /** A small grey mark before a task's name: a ring turning while it works, an open ring while it waits, how it ended. */
@@ -43,7 +54,7 @@ function partsOf(task: BackgroundTask, now: number): CardParts {
   if (task.status === 'interrupted') return { said: taskStatusNames().interrupted, line: t("task-card.assistant.disconnected.task.has.not.resumed") }
   if (task.status === 'waiting') return { said: taskStatusNames().waiting, line: waitingLine(task) }
   if (task.status === 'running') {
-    return { said: taskStatusNames().running, line: [task.now, t("task-card.elapsed", { value1: minutesSince(task.startedAt, now) })].filter(Boolean).join(' · ') }
+    return { said: taskStatusNames().running, line: elapsedText(task.startedAt, now) }
   }
   return { said: taskStatusNames()[task.status] ?? taskStatusNames().done, line: task.endedAt === null ? '' : taskPreview(task.view) }
 }
@@ -51,11 +62,10 @@ function partsOf(task: BackgroundTask, now: number): CardParts {
 /** Where the line in the conversation leads: to answer it, to see how it goes, to read what it came back with. */
 const leads = () => ({ waiting: t('task.take.action'), interrupted: t('task.take.look'), running: t('task.take.look') } as Record<string, string>)
 
-/** The conversation's line shows status, not the task's streaming answer. Keep its node while those words agree. */
+/** The conversation's line shows status, not the task's streaming answer or per-step tool churn. Keep its node while those words agree. */
 export function taskCardInputs(task: BackgroundTask, now: number): readonly unknown[] {
   return [task.id, task.title, task.status, task.model ?? null,
-    task.status === 'running' ? task.now : null,
-    task.status === 'running' ? minutesSince(task.startedAt, now) : null,
+    task.status === 'running' ? elapsedText(task.startedAt, now) : null,
     task.status === 'waiting' ? task.permission : null,
     task.status === 'waiting' ? task.question : null,
     LIVE.has(task.status) ? null : taskPreview(task.view)]

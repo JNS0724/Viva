@@ -346,8 +346,9 @@ function sourceOf(state: State, item: TraceItem): unknown {
 
 function metaChildren(item: TraceItem, model: ModelCallSummary | null): HTMLElement[] {
   const status = statusOf(item, model)
+  const chipText = model?.model || item.entry.kind
   return [
-    h('span', { class: 'chip', text: model?.model || item.entry.kind }),
+    h('span', { class: 'chip', title: chipText, text: chipText }),
     model?.attempts && model.attempts > 1 ? h('span', { text: t('trace.attempts', { count: model.attempts }) }) : null,
     model?.durationMs !== null && model ? h('span', { text: t('trace.duration', { value: formatElapsed(model.durationMs) }) }) : null,
     h('span', { class: 'trace-detail-status', 'data-tone': status.tone, text: t(status.key) }),

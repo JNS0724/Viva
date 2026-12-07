@@ -593,6 +593,7 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-back'), fgBack)
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-structured'), fgStructured)
     assert.ok((drawer as unknown as FakeElement).querySelector('.trace-detail-meta')!.textContent.includes('已完成'))
+    assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-meta')?.querySelector('.chip')?.getAttribute('title'), call.model)
 
     // Closing and reopening the same model node starts fresh on the structured tab rather than keeping detached tab state.
     ;(drawer as unknown as FakeElement).querySelector('[data-detail-tab="json"]')!.click()

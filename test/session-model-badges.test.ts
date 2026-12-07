@@ -736,3 +736,116 @@ test('providerForm renders stacked narrow field labels and syncs reorder button 
       'rebuilds reorder button aria-label from keepingInput-restored value')
   })
 })
+
+test('long model IDs keep dedicated sidebar lines, stacked detail headers, and full tooltips across task and schedule views', () => {
+  setLocale('zh-CN')
+  const longModel = 'maas-deepseek-v4.1-flash-baidu-codeagent'
+  withFakeDom(({ createContainer }) => {
+    const handlers = new Proxy({}, { get: () => () => {} }) as unknown as Handlers
+    const pageContainer = createContainer()
+    const task: BackgroundTask = {
+      id: 'task-long',
+      segmentId: 'seg-long',
+      title: '超长模型名称的后台调研任务',
+      words: '调研代码',
+      status: 'running',
+      model: longModel,
+      startedAt: 1000,
+      updatedAt: 2000,
+      endedAt: null,
+      now: '读取文件',
+      permission: null,
+      question: null,
+      view: {
+        messages: [{ id: 'm1', role: 'user', text: '调研代码', shown: 4, open: false, receipt: null }],
+        thoughts: [], tools: {}, modelCalls: {}, timeline: [],
+        permission: null, question: null, secret: null,
+        turn: { startedAt: 1000, tools: 0, thoughts: 0 },
+        phase: 'working', usage: null, stopUnconfirmed: false, stoppedReplayLost: false,
+        lastReceipt: null, doneNotice: 'fresh', completedTurn: null, error: null,
+      },
+    }
+    let state: State = {
+      ...(initialState as State),
+      tasks: {
+        ...initialState.tasks,
+        list: [task],
+        page: { open: true, selected: task.id, steps: false, allSteps: false },
+      },
+    }
+
+    renderTasksPage(pageContainer as unknown as HTMLElement, state, handlers, 62_000)
+
+    const taskRow = pageContainer.querySelector('.tp-row')!
+    const taskRowMeta = taskRow.querySelector('.tp-meta')!
+    const taskRowStanding = taskRowMeta.querySelector('.tp-standing')!
+    const taskRowTag = taskRow.querySelector('.session-model-tag')!
+    assert.equal(taskRowMeta.querySelector('.session-model-tag'), null, 'sidebar model tag sits on its own row outside .tp-meta')
+    assert.equal(taskRowTag.parentElement, taskRow)
+    assert.equal(taskRowTag.textContent, longModel)
+    assert.equal(taskRowTag.title, `模型: ${longModel}`)
+    assert.equal(taskRowStanding.textContent, '在后台 · 1 分钟')
+    assert.doesNotMatch(taskRowStanding.textContent, /读取文件/, 'sidebar task row omits volatile current step')
+
+    // Inline conversation task card omits volatile current step so model tag and elapsed time stay readable.
+    const inlineCard = taskCard(task, handlers, 62_000) as unknown as FakeElement
+    assert.equal(inlineCard.querySelector('.task-line-text')?.textContent, '已 1 分钟')
+    assert.deepEqual(
+      taskCardInputs(task, 62_000),
+      taskCardInputs({ ...task, now: '运行测试' }, 62_000),
+      'tool-step churn does not invalidate inline task card node',
+    )
+
+    const head = pageContainer.querySelector('.tp-head')!
+    assert.ok(head.classList.contains('tp-head-stacked'))
+    assert.ok(head.querySelector('.tp-head-top .tp-title'))
+    assert.ok(head.querySelector('.tp-head-top .tp-acts'))
+    const headMeta = head.querySelector('.tp-head-meta')!
+    const headBadge = headMeta.querySelector('.session-model')!
+    assert.equal(headBadge.title, `模型 · ${longModel}`)
+    assert.equal(headBadge.querySelector('.session-model-name')?.textContent, longModel)
+    assert.match(headMeta.querySelector('.tp-status .tp-status-text')?.textContent ?? '', /读取文件/)
+
+    // Fast-path status + model update preserves the stacked header structure.
+    const upgradedModel = 'maas-deepseek-v4.1-pro-baidu-codeagent'
+    state = {
+      ...state,
+      tasks: {
+        ...state.tasks,
+        list: [{ ...task, status: 'done', endedAt: 120_000, model: upgradedModel, now: null }],
+      },
+    }
+    renderTasksPage(pageContainer as unknown as HTMLElement, state, handlers, 125_000)
+    assert.equal(pageContainer.querySelector('.tp-head .tp-head-meta .session-model-name')?.textContent, upgradedModel)
+    assert.equal(pageContainer.querySelector('.tp-head .tp-head-meta .session-model')?.getAttribute('data-live'), 'false')
+    assert.ok(pageContainer.querySelector('.tp-head .tp-head-meta .tp-status .tp-status-text'))
+
+    // Scheduled sessions follow the same dedicated sidebar tag row and stacked copy header.
+    const scheduleContainer = createContainer()
+    const scheduleState = reduce(
+      reduce(initialState as State, { type: 'schedules_open', id: 'sched-long' }),
+      {
+        type: 'schedules_loaded',
+        schedules: [{
+          id: 'sched-long',
+          title: '每日巡检任务',
+          prompt: '巡检状态',
+          kind: 'daily',
+          status: 'active',
+          nextAt: '2026-11-07T09:00:00.000Z',
+          runningModel: longModel,
+        }],
+      },
+    )
+    renderSchedulesPage(scheduleContainer as unknown as HTMLElement, scheduleState, handlers, Date.parse('2026-11-06T10:00:00Z'))
+    const fuRow = scheduleContainer.querySelector('.fu-row')!
+    const fuMeta = fuRow.querySelector('.tp-meta')!
+    assert.equal(fuMeta.querySelector('.session-model-tag'), null, 'schedule sidebar tag sits outside .tp-meta')
+    assert.ok(fuMeta.querySelector('.tp-standing'))
+    assert.equal(fuRow.querySelector('.session-model-tag')?.parentElement, fuRow)
+    assert.equal(fuRow.querySelector('.session-model-tag')?.title, `正在运行: ${longModel}`)
+    assert.ok(scheduleContainer.querySelector('.tp-head.fu-head .tp-head-copy .tp-title'))
+    assert.equal(scheduleContainer.querySelector('.tp-head.fu-head .tp-head-meta .session-model-name')?.textContent, longModel)
+    assert.ok(scheduleContainer.querySelector('.tp-head.fu-head .tp-head-meta .tp-status .tp-status-text'))
+  })
+})
