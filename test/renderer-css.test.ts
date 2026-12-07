@@ -136,3 +136,32 @@ test('every bundled @font-face asset and OFL license exists locally, and HTML CS
     assert.ok(!/fonts\.googleapis\.com|fonts\.gstatic\.com/.test(html), `${page} must not reference external Google Fonts hosts`)
   }
 })
+
+test('model tags and trace model chips use block-container ellipsis rather than flex ellipsis and allow full-width detail badges', () => {
+  const styles = all.filter((entry) => entry.sheet === 'styles.css')
+  const propsFor = (selector: string) => new Map(
+    styles
+      .filter((entry) => entry.selector.split(',').map((s) => s.trim()).includes(selector))
+      .map((entry) => {
+        const colon = entry.text.indexOf(':')
+        return [entry.text.slice(0, colon).trim(), entry.text.slice(colon + 1).trim()] as const
+      }),
+  )
+
+  for (const selector of ['.session-model-tag', '.trace-detail-meta > .chip']) {
+    const props = propsFor(selector)
+    assert.ok(
+      props.get('display') === 'inline-block' || props.get('display') === 'block',
+      `${selector} must be a block container so text-overflow: ellipsis applies to its text node (got ${props.get('display')})`,
+    )
+    assert.equal(props.get('overflow'), 'hidden', `${selector} must clip overflowing text`)
+    assert.equal(props.get('text-overflow'), 'ellipsis', `${selector} must ellipsize overflowing text`)
+  }
+
+  assert.equal(propsFor('.session-model').get('max-width'), '100%')
+  assert.equal(propsFor('.tp-row > .session-model-tag').get('max-width'), '100%')
+  assert.equal(propsFor('.tp-head-top').get('flex-wrap'), 'wrap')
+  assert.equal(propsFor('.tp-head-copy > .tp-title').get('flex'), 'none')
+  assert.equal(propsFor('.fu-head .tp-status-text').get('white-space'), 'normal')
+  assert.equal(propsFor('.model-option-name').get('text-overflow'), 'ellipsis')
+})

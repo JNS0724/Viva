@@ -90,6 +90,7 @@
   --memory-action-gap: 12px; --memory-action-target: 28px;
   --memory-file-search-min: 12rem;
   --cap-tab-gap: 4px; --cap-tab-padding: 6px;
+  --session-model-tag-max: 300px; --task-line-text-basis: 72px;
   --toast-max-width: 560px; --toast-edge: 12px;
 }
 
@@ -478,8 +479,8 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 }
 .task-line:hover { background: var(--panel); border-color: var(--line-2); }
 .task-line:focus-visible { background: var(--panel); outline: 2px solid var(--accent); outline-offset: 2px; }
-.task-line .task-name { flex: none; max-width: 40%; font-weight: 700; color: var(--ink); }
-.task-line-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.task-line .task-name { flex: 0 1 auto; max-width: 40%; font-weight: 700; color: var(--ink); }
+.task-line-text { flex: 1 1 var(--task-line-text-basis); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .task-line-go { flex: none; margin-left: auto; color: var(--ink-3); font-size: 12px; }
 .task-line:hover .task-line-go { color: var(--accent); }
 /* Waiting on the user: it stands out, and leads to where it is answered. */
@@ -531,7 +532,7 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .rewind-effects code { font-family: var(--font-mono); font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
 .rewind-effect-kind { flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--orange); }
 .fold-act {
-  height: 28px; padding: 0 10px; border: none; border-radius: 7px; background: none; color: var(--accent);
+  flex: none; white-space: nowrap; height: 28px; padding: 0 10px; border: none; border-radius: 7px; background: none; color: var(--accent);
   font: inherit; font-size: 12px; cursor: pointer;
 }
 .fold-act:hover, .fold-act:focus-visible { background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -772,6 +773,8 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .trace-detail-heading > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font: 11px var(--font-mono); }
 .trace-detail-heading > .trace-dimension { color: var(--ink-3); font: 500 12px var(--font-sans); }
 .trace-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 13px 18px; border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: 11px; }
+/* Keep long model IDs inside the drawer width with ellipsis instead of overflowing (view/trace-detail.ts). */
+.trace-detail-meta > .chip { display: inline-block; max-width: 100%; min-width: 0; line-height: 28px; overflow: hidden; text-overflow: ellipsis; }
 .trace-detail-status { margin-left: auto; color: var(--accent); font-size: 12px; }
 .trace-detail-status[data-tone="error"] { color: var(--error-ink); }
 .trace-detail-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 11px 18px; border-bottom: 1px solid var(--line); }
@@ -904,15 +907,15 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
 }
 .model-menu .label { color: var(--ink-3); margin-top: 4px; }
 .model-option {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 10px;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 10px 12px; border-radius: 10px;
   border: 1px solid transparent; background: transparent; text-align: left; cursor: pointer;
 }
 .model-option:hover { background: var(--raised); }
 .model-option[aria-pressed="true"] { border-color: var(--accent); background: var(--raised); }
-.model-option-name { font-size: 14px; font-weight: 700; }
+.model-option-name { flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Vision badge beside the model name in the composer picker (view/model-picker.ts). */
 .model-option-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink-2); flex: none; }
-.model-option-group { font-size: 12px; color: var(--ink-3); }
+.model-option-group { flex: 0 1 auto; max-width: 40%; min-width: 0; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-check { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .effort-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--panel-2); border-radius: 10px; }
 .effort { height: 32px; border: none; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; font-weight: 700; cursor: pointer; }
@@ -1061,7 +1064,7 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
 /* A group's count, set apart by a gap rather than a middle dot (view/tasks-page.ts groupHead). */
 .tp-group-count { margin-left: 6px; font-weight: 400; }
 .tp-row {
-  position: relative; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border: none; border-radius: 10px;
+  position: relative; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border: none; border-radius: 10px;
   background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
 }
 .tp-row:hover { background: var(--panel-2); }
@@ -1070,16 +1073,26 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
   content: ''; position: absolute; left: -12px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent);
 }
 .tp-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tp-meta { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tp-meta { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); min-width: 0; }
+/* Status text inside sidebar rows (view/tasks-page.ts, view/schedules-page.ts): blockified flex item so ellipsis works reliably. */
+.tp-standing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* An ended task not told of yet, its line marked 未读 (view/tasks-page.ts). */
 .tp-row[data-unread="true"] .tp-meta { color: var(--accent); }
 .tp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tp-empty { align-items: center; justify-content: center; padding: 40px; }
 .tp-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 28px; border-bottom: 1px solid var(--line); }
+/* Stacked two-row detail header for background tasks (view/tasks-page.ts): title + actions on row 1, model badge + status on row 2. */
+.tp-head-stacked { flex-direction: column; align-items: stretch; gap: 8px; }
+.tp-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+/* Two-row copy beside the maid avatar in scheduled task details (view/schedules-page.ts). */
+.fu-head { flex-wrap: nowrap; align-items: center; gap: 14px; }
+.tp-head-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.tp-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 .tp-title { flex: 1 1 160px; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tp-head-copy > .tp-title { flex: none; }
 /* Prominent model badge on background task and scheduled session headers, and compact inline model tag (view/session-model.ts, view/tasks-page.ts, view/schedules-page.ts, view/task-card.ts, view/report-record.ts). */
 .session-model {
-  flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 280px; min-width: 0;
+  flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 100%; min-width: 0;
   padding: 0 11px; border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 13%, var(--raised));
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-2));
@@ -1088,15 +1101,20 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
 .session-model[data-live="true"] .session-model-dot { animation: working-pulse 1.4s ease-in-out infinite; }
 .session-model-label { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .session-model-name { min-width: 0; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Block-level inline pill (not inline-flex) so text-overflow: ellipsis truncates long model IDs with right padding intact. */
 .session-model-tag {
-  flex: 0 1 auto; display: inline-flex; align-items: center; height: 20px; max-width: 150px; min-width: 0; padding: 0 7px; border-radius: 6px;
+  flex: 0 2 auto; display: inline-block; height: 20px; line-height: 18px; max-width: min(var(--session-model-tag-max), 45%); min-width: 0; padding: 0 7px; border-radius: 6px; vertical-align: middle;
   background: color-mix(in srgb, var(--accent) 12%, var(--raised));
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line-2));
   color: var(--accent); font-family: var(--font-mono); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.tp-meta .session-model-tag { height: 18px; max-width: 120px; padding: 0 6px; font-size: 10px; }
-.tp-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
-.tp-acts { flex: none; display: inline-flex; align-items: center; gap: 8px; }
+/* Sidebar rows give the model tag its own dedicated line so it spans full sidebar width without crowding status/unread text. */
+.tp-row > .session-model-tag { flex: none; align-self: flex-start; max-width: 100%; margin-top: 2px; }
+.tp-status { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
+.tp-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fu-head .tp-status { white-space: normal; }
+.fu-head .tp-status-text { white-space: normal; overflow-wrap: anywhere; }
+.tp-acts { flex: 0 1 auto; max-width: 100%; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tp-act { flex: none; height: 34px; padding: 0 14px; font-size: 13px; }
 .tp-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 44px 20px 28px; display: flex; flex-direction: column; gap: 16px; }
 .tp-scroll .tp-thread { width: 100%; max-width: none; }
@@ -1115,6 +1133,8 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
 @media (max-width: 720px) {
   .tp-side:not([data-folded="true"]) { width: 200px; }
   .tp-head, .tp-scroll { padding-left: 16px; padding-right: 16px; }
+  .fu-head { flex-wrap: wrap; }
+  .fu-head > .tp-head-copy { flex: 1 1 180px; }
   .tp-scroll { padding-right: 42px; }
 }
 

@@ -20,9 +20,9 @@ function modelOption(model: Choice, info: AgentInfo, handlers: Handlers) {
     'aria-pressed': String(selected),
     onClick: () => handlers.setConfig('model', model.value),
   },
-  h('span', { class: 'model-option-name', text: model.name }),
+  h('span', { class: 'model-option-name', title: model.name, text: model.name }),
   model.image ? h('span', { class: 'model-option-tag', text: t('models.reads.images') }) : null,
-  model.group ? h('span', { class: 'model-option-group', text: model.group }) : null,
+  model.group ? h('span', { class: 'model-option-group', title: model.group, text: model.group }) : null,
   selected ? h('span', { class: 'model-check', 'aria-hidden': 'true' }) : null)
 }
 

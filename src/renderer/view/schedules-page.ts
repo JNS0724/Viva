@@ -47,7 +47,7 @@ interface RowEntry {
   el: HTMLButtonElement
   name: HTMLSpanElement
   meta: HTMLSpanElement
-  standing: Text
+  standing: HTMLSpanElement
   modelKey: string
   modelTag: HTMLSpanElement | null
 }
@@ -64,7 +64,11 @@ function createSchedulesView(handlers: Handlers) {
   let currentScheduleId: string | null = null
   let currentPaused = false
   const detailTitle = h('h2', { class: 'tp-title' })
-  const detailStatus = h('span', { class: 'tp-status' })
+  const detailStatusText = h('span', { class: 'tp-status-text' })
+  const detailStatus = h('span', { class: 'tp-status' }, detailStatusText)
+  const detailHeadMeta = h('div', { class: 'tp-head-meta' })
+  const detailHeadCopy = h('div', { class: 'tp-head-copy' }, detailTitle, detailHeadMeta)
+  const detailHead = h('header', { class: 'tp-head fu-head' })
   const detailPrompt = h('p', { class: 'fu-ask' })
   const detailHow = h('p', { class: 'fu-note' })
   const pauseBtn = h('button', {
@@ -124,7 +128,7 @@ function createSchedulesView(handlers: Handlers) {
           if (!row) {
             const id = schedule.id
             const name = h('span', { class: 'tp-name' })
-            const standing = document.createTextNode('')
+            const standing = h('span', { class: 'tp-standing' })
             const meta = h('span', { class: 'tp-meta' }, standing)
             const el = h('button', {
               class: 'tp-row fu-row',
@@ -143,10 +147,10 @@ function createSchedulesView(handlers: Handlers) {
           if (row.modelKey !== nextModelKey) {
             row.modelKey = nextModelKey
             row.modelTag = modelInfo ? sessionModelTag(modelInfo.model, modelInfo.prefix) : null
-            reconcileChildren(row.meta, row.modelTag ? [row.modelTag, row.standing] : [row.standing])
+            reconcileChildren(row.el, row.modelTag ? [row.name, row.meta, row.modelTag] : [row.name, row.meta])
           }
           const standing = scheduleStanding(schedule, now)
-          if (row.standing.data !== standing) row.standing.data = standing
+          if (row.standing.textContent !== standing) row.standing.textContent = standing
           sideChildren.push(row.el)
         }
       }
@@ -162,7 +166,7 @@ function createSchedulesView(handlers: Handlers) {
       detailMain.dataset.schedule = picked.id
       if (detailTitle.textContent !== picked.title) detailTitle.textContent = picked.title
       const statusText = `${KIND_NAMES[picked.kind] ?? picked.kind} · ${scheduleStanding(picked, now)}`
-      if (detailStatus.textContent !== statusText) detailStatus.textContent = statusText
+      if (detailStatusText.textContent !== statusText) detailStatusText.textContent = statusText
       if (detailPrompt.textContent !== picked.prompt) detailPrompt.textContent = picked.prompt
       const howText = t('schedules-page.how')
       if (detailHow.textContent !== howText) detailHow.textContent = howText
@@ -172,13 +176,13 @@ function createSchedulesView(handlers: Handlers) {
       deleteBtn.textContent = t('schedules-page.delete')
       deleteBtn.disabled = busy
       const pickedModel = scheduleModelOf(picked, state.info)
-      const head = detailMain.querySelector<HTMLElement>('header.tp-head')
-        ?? h('header', { class: 'tp-head' })
-      reconcileChildren(head, [
-        maidFor(scheduleMaids, 'schedule', 'idle', { size: MAID_PX }),
-        detailTitle,
+      reconcileChildren(detailHeadMeta, [
         ...(pickedModel ? [sessionModelBadge(pickedModel.prefix, pickedModel.model, { live: pickedModel.live })] : []),
         detailStatus,
+      ])
+      reconcileChildren(detailHead, [
+        maidFor(scheduleMaids, 'schedule', 'idle', { size: MAID_PX }),
+        detailHeadCopy,
       ])
       const actions = detailScroll.querySelector<HTMLElement>('.fu-actions')
         ?? h('div', { class: 'confirm-actions fu-actions' }, pauseBtn, deleteBtn)
@@ -188,7 +192,7 @@ function createSchedulesView(handlers: Handlers) {
         scrollChildren.push(detailError)
       }
       reconcileChildren(detailScroll, scrollChildren)
-      reconcileChildren(detailMain, [head, detailScroll])
+      reconcileChildren(detailMain, [detailHead, detailScroll])
       main = detailMain
     } else {
       currentScheduleId = null

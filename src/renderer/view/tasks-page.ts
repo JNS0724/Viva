@@ -6,7 +6,7 @@ import { isRecentUnread, pageGroups, pageTask, shownOnPage } from '../tasks-stat
 import { h, keepingInput } from './dom.ts'
 import { icon } from './icons.ts'
 import { displayModelName, sessionModelBadge, sessionModelTag } from './session-model.ts'
-import { standing, statusMark } from './task-card.ts'
+import { detailStanding, standing, statusMark } from './task-card.ts'
 import { renderThread, type ThreadView } from './thread.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
 import { traceNode } from './drawer.ts'
@@ -53,7 +53,7 @@ function createTaskSidebar(handlers: Handlers) {
   const el = h('nav', { class: 'tp-side' })
   const groups = new Map<string, { el: HTMLElement, name: Text, count: HTMLSpanElement, chevron?: HTMLElement }>()
   const rows = new Map<string, {
-    el: HTMLButtonElement, name: HTMLSpanElement, meta: HTMLSpanElement, mark: HTMLSpanElement, standing: Text,
+    el: HTMLButtonElement, name: HTMLSpanElement, meta: HTMLSpanElement, mark: HTMLSpanElement, standing: HTMLSpanElement,
     modelKey: string, modelTag: HTMLSpanElement | null,
   }>()
   function update(state: State, now: number) {
@@ -117,7 +117,7 @@ function createTaskSidebar(handlers: Handlers) {
         present.add(task.id)
         let row = rows.get(task.id)
         if (!row) {
-          const name = h('span', { class: 'tp-name' }), mark = statusMark(task.status), standing = document.createTextNode('')
+          const name = h('span', { class: 'tp-name' }), mark = statusMark(task.status), standing = h('span', { class: 'tp-standing' })
           const meta = h('span', { class: 'tp-meta' }, mark, standing)
           row = { name, meta, mark, standing, modelKey: '', modelTag: null,
             el: h('button', { class: 'tp-row', type: 'button', onClick: () => handlers.selectTask(task.id) }, name, meta) }
@@ -132,13 +132,13 @@ function createTaskSidebar(handlers: Handlers) {
         if (row.modelKey !== nextModelKey) {
           row.modelKey = nextModelKey
           row.modelTag = model ? sessionModelTag(model, modelLabel) : null
-          reconcileChildren(row.meta, row.modelTag ? [row.mark, row.modelTag, row.standing] : [row.mark, row.standing])
+          reconcileChildren(row.el, row.modelTag ? [row.name, row.meta, row.modelTag] : [row.name, row.meta])
         }
         // Ended a short while ago and not told of yet: marked, until opened here or its result comes into the conversation.
         const unread = isRecentUnread(state, task, now)
         row.el.dataset.unread = String(unread)
         const text = unread ? `${standing(task, now)} · ${t('tasks-page.unread')}` : standing(task, now)
-        if (row.standing.data !== text) row.standing.data = text
+        if (row.standing.textContent !== text) row.standing.textContent = text
         children.push(row.el)
       }
     }
@@ -284,13 +284,13 @@ function taskModelBadge(task: BackgroundTask, state: State): HTMLSpanElement | n
 }
 
 function syncTaskHeaderModel(main: HTMLElement, task: BackgroundTask, state: State) {
-  const head = main.querySelector<HTMLElement>('header.tp-head')
-  if (!head) return
-  const existing = head.querySelector<HTMLElement>('.session-model')
+  const meta = main.querySelector<HTMLElement>('.tp-head-meta')
+  if (!meta) return
+  const existing = meta.querySelector<HTMLElement>('.session-model')
   const next = taskModelBadge(task, state)
   if (!next) { existing?.remove(); return }
   if (existing) existing.replaceWith(next)
-  else head.querySelector('.tp-status')?.before(next)
+  else meta.querySelector('.tp-status')?.before(next)
 }
 
 function mainView(container: HTMLElement, state: State, handlers: Handlers, now: number) {
@@ -309,11 +309,13 @@ function mainView(container: HTMLElement, state: State, handlers: Handlers, now:
   renderThread(thread, threadState(state, task), scopedHandlers(handlers, task), now, undefined, task.id)
   const scroll = h('div', { class: 'tp-scroll', onWheel: () => pendingScroll.delete(scroll) }, thread, stepsView(state, task, handlers))
   return h('div', { class: 'tp-main', 'data-task': task.id },
-    h('header', { class: 'tp-head' },
-      h('h2', { class: 'tp-title', text: `#${task.title}` }),
-      taskModelBadge(task, state),
-      h('span', { class: 'tp-status' }, statusMark(task.status), standing(task, now)),
-      h('div', { class: 'tp-acts' }, headerActions(task, handlers))),
+    h('header', { class: 'tp-head tp-head-stacked' },
+      h('div', { class: 'tp-head-top' },
+        h('h2', { class: 'tp-title', text: `#${task.title}` }),
+        h('div', { class: 'tp-acts' }, headerActions(task, handlers))),
+      h('div', { class: 'tp-head-meta' },
+        taskModelBadge(task, state),
+        h('span', { class: 'tp-status' }, statusMark(task.status), h('span', { class: 'tp-status-text', text: detailStanding(task, now) })))),
     scroll)
 }
 
@@ -408,8 +410,8 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
       || LIVE.has(previousTask.status) !== LIVE.has(task.status)) {
       syncTaskHeaderModel(main, task, state)
     }
-    if (localeChanged || previousTask.status !== task.status || standing(previousTask, prior.now) !== standing(task, now)) {
-      main.querySelector('.tp-status')?.replaceChildren(statusMark(task.status), standing(task, now))
+    if (localeChanged || previousTask.status !== task.status || detailStanding(previousTask, prior.now) !== detailStanding(task, now)) {
+      main.querySelector('.tp-status')?.replaceChildren(statusMark(task.status), h('span', { class: 'tp-status-text', text: detailStanding(task, now) }))
     }
     if (localeChanged || LIVE.has(previousTask.status) !== LIVE.has(task.status)
       || (previousTask.status === 'interrupted') !== (task.status === 'interrupted')) {

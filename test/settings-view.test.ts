@@ -302,6 +302,8 @@ test('model picker renders vision tag beside .model-option-name without pollutin
     const options = modelMenu.querySelectorAll('.model-option')
     assert.equal(options.length, 2)
     assert.equal(options[0]!.querySelector('.model-option-name')?.textContent, 'glm-4.6v', 'exact model name preserved for smoke tests')
+    assert.equal(options[0]!.querySelector('.model-option-name')?.getAttribute('title'), 'glm-4.6v')
+    assert.equal(options[0]!.querySelector('.model-option-group')?.getAttribute('title'), '主力网关')
     assert.ok(options[0]!.querySelector('.model-option-tag'), 'vision model carries separate .model-option-tag badge')
     assert.equal(options[1]!.querySelector('.model-option-tag'), null, 'text-only model carries no vision badge')
   })
