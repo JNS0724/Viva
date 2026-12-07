@@ -1,3 +1,5 @@
+import { TIMELINE_LINK_RE } from '../shared/message-quote.ts'
+
 /**
  * search_conversations and read_conversation (the viva-history plugin): the assistant looks up what was said in the
  * timeline before (the same search as the 搜索 page, history-db.ts searchMessages, within a time range if asked), then
@@ -6,11 +8,13 @@
  */
 const MAX_QUERY_CHARS = 100
 const MAX_HITS = 10
-/** How much of each message read back the model gets. */
+/** How much of each surrounding message read back the model gets. */
 const MAX_READ_CHARS = 2000
+/** How much of the requested target message (`→`) is returned per read call; longer messages paginate with `offset`. */
+export const MAX_TARGET_READ_CHARS = 4000
 const DAY_MS = 86_400_000
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/
-const LINK = /^viva:\/\/timeline\/([A-Za-z0-9-]{1,64})\/(\d{1,6})(?:\/(\d{1,15}))?$/
+const LINK = TIMELINE_LINK_RE
 
 type Nearby = { role: string, text: string } | null | undefined
 export type HistoryHit = {
@@ -52,14 +56,49 @@ export function historyAnswer(_query: string, hits: readonly HistoryHit[]): stri
     `引用时在那句话后面附上 [跳到原文](viva://timeline/…) 链接，用户点了会回到那条消息。${DATA_ONLY}`].join('\n')
 }
 
-const cut = (text: string) => (text.length > MAX_READ_CHARS ? `${text.slice(0, MAX_READ_CHARS)}…（后面略）` : text)
+const isHighSurrogate = (code: number) => code >= 0xD800 && code <= 0xDBFF
+const isLowSurrogate = (code: number) => code >= 0xDC00 && code <= 0xDFFF
+
+function sliceWindow(text: string, start: number, limit: number): { chunk: string, start: number, end: number } {
+  let from = Math.max(0, Math.min(start, text.length))
+  if (from > 0 && from < text.length && isLowSurrogate(text.charCodeAt(from))) from -= 1
+  let end = Math.min(text.length, from + limit)
+  if (end > from && end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1
+  return { chunk: text.slice(from, end), start: from, end }
+}
+
+const cut = (text: string) => {
+  if (text.length <= MAX_READ_CHARS) return text
+  const { chunk } = sliceWindow(text, 0, MAX_READ_CHARS)
+  return `${chunk}…（后面略）`
+}
+
+function formatTargetBody(text: string, offset: number): string {
+  if (offset === 0 && text.length <= MAX_TARGET_READ_CHARS) return text
+  const { chunk, start, end } = sliceWindow(text, offset, MAX_TARGET_READ_CHARS)
+  const suffix = end < text.length
+    ? `…（原文共 ${text.length} 字，已读 ${start}–${end}，续读可传 offset=${end}）`
+    : `（原文共 ${text.length} 字，已读 ${start}–${end}，已到末尾）`
+  return `${chunk}${suffix}`
+}
 
 /** The messages around one, oldest first, the one asked for marked; or why there are none. */
-export function historyReadAnswer(read: Awaited<ReturnType<HistoryRead>>): string {
+export function historyReadAnswer(read: Awaited<ReturnType<HistoryRead>>, offset = 0): string {
   if (read.status === 'deleted') return '这条记录已经删除了，读不到原文。如实告诉用户。'
+  if (offset > 0) {
+    const target = read.messages.find((message) => message.target)
+    if (!target) return '原文已经不在了（可能被重新生成或撤回），无法继续读取。'
+    if (offset >= target.text.length) return `已到原文末尾（原文共 ${target.text.length} 字），没有更多内容。`
+    return [
+      `话题「${read.title || '（没有提问）'}」中指定原文续读：`,
+      `→ ${when(target.at)} · ${SPEAKERS[target.role] ?? '记录'}：${formatTargetBody(target.text, offset)}`,
+      `   原文：${linkTo(target)}`,
+      DATA_ONLY,
+    ].join('\n')
+  }
   const lead = read.status === 'missing' ? '原文已经不在了（可能被重新生成或撤回），下面是它附近的记录，不能当作原文引用。\n' : ''
   const lines = read.messages.flatMap((message) => [
-    `${message.target ? '→' : ' '} ${when(message.at)} · ${SPEAKERS[message.role] ?? '记录'}：${cut(message.text)}`,
+    `${message.target ? '→' : ' '} ${when(message.at)} · ${SPEAKERS[message.role] ?? '记录'}：${message.target ? formatTargetBody(message.text, 0) : cut(message.text)}`,
     `   原文：${linkTo(message)}`,
   ])
   return [`${lead}话题「${read.title || '（没有提问）'}」里的 ${read.messages.length} 条记录（最早的在前，→ 是要找的那条）：`, ...lines,
@@ -84,9 +123,16 @@ function parseSearch(request: Record<string, unknown>) {
 
 function parseRead(request: Record<string, unknown>) {
   const match = typeof request.link === 'string' ? LINK.exec(request.link.trim()) : null
-  if (!match) throw new Error('要给出 search_conversations 返回的原文链接（viva://timeline/…）')
+  if (!match) throw new Error('要给出有效的原文链接（viva://timeline/…）')
+  let offset = 0
+  if (request.offset !== undefined) {
+    if (typeof request.offset !== 'number' || !Number.isInteger(request.offset) || request.offset < 0) {
+      throw new Error('offset 必须是非负整数')
+    }
+    offset = request.offset
+  }
   const ref = { segmentId: match[1], seq: Number(match[2]), ...(match[3] === undefined ? {} : { messageId: Number(match[3]) }) }
-  return { ref, around: typeof request.around === 'number' ? request.around : undefined }
+  return { ref, around: typeof request.around === 'number' ? request.around : undefined, offset }
 }
 
 export function createHistoryDesk({ send, search, read = null, authorized }: {
@@ -95,8 +141,8 @@ export function createHistoryDesk({ send, search, read = null, authorized }: {
   async function answer(request: Record<string, unknown>, session: string) {
     if (request.action === 'read') {
       if (!read) throw new Error('当前应用读不了聊天记录原文')
-      const { ref, around } = parseRead(request)
-      return historyReadAnswer(await read(ref, around, session))
+      const { ref, around, offset } = parseRead(request)
+      return historyReadAnswer(await read(ref, around, session), offset)
     }
     if (!search) throw new Error('当前应用没有聊天记录可查')
     const { query, range } = parseSearch(request)

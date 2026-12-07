@@ -1,4 +1,5 @@
 import type { Channel } from '../shared/ipc-contract.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import { type AppDb, transaction } from './app-db.ts'
 
 /**
@@ -13,7 +14,7 @@ export type DshTaskEvent = { type: string, taskId: string, [field: string]: unkn
 
 export type Signal =
   /** The user asked something in the conversation (agent:prompt). */
-  | { kind: 'chat.said', text: string, images: readonly unknown[], operation?: string | string[] }
+  | { kind: 'chat.said', text: string, images: readonly unknown[], operation?: string | string[], quote?: MessageQuote }
   /** A turn of the user's ended (acp-bridge turn_end). */
   | { kind: 'agent.turn_ended', stopReason?: string }
   /** A background task's turn ended (task_end), or it began or stopped waiting on the user (a permission or question). */
@@ -54,7 +55,7 @@ function shapeOf(value: unknown): unknown {
 
 /** What of a signal is recorded: its kind and its shape, never what the user said or a model wrote. */
 function signalData(signal: Signal): Record<string, unknown> {
-  if (signal.kind === 'chat.said') return { chars: signal.text.length, images: signal.images.length }
+  if (signal.kind === 'chat.said') return { chars: signal.text.length, images: signal.images.length, ...(signal.quote ? { quoted: true } : {}) }
   if (signal.kind === 'user.command') return { channel: signal.channel, args: signal.args.map(shapeOf) }
   if (signal.kind === 'agent.task_ended' || signal.kind === 'agent.task_waits') return { type: signal.event.type, taskId: signal.event.taskId }
   return {}

@@ -91,7 +91,7 @@ export function rewindActions(newSession: (state: State, payload: PayloadFor<'ne
         historyOffset: offset,
         messages: conversation.messages.map((m, i: number) => ({
           id: m.key ? `stream:${m.key}:text` : `m${offset + i}`, ...(m.key ? { streamKey: m.key } : {}), role: m.role, text: m.text, shown: m.text.length, open: false, receipt: m.receipt ?? null,
-          ...(m.sourceId ? { sourceId: m.sourceId } : {}), ...(m.images ? { images: m.images } : {}),
+          ...(m.sourceId ? { sourceId: m.sourceId } : {}), ...(m.images ? { images: m.images } : {}), ...(m.quote ? { quote: m.quote } : {}),
         })),
         // The task records of the part kept, and, back onto a path, those of that path (main/rewind-ipc.ts).
         records: recordsFrom(conversation.records),

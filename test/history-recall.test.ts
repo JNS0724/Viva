@@ -134,3 +134,35 @@ for (const action of ['search', 'read'] as const) test(`history ${action} does n
   await pending
   assert.deepEqual(results, [{ type: 'history_result', id: 'late-query', ok: false, text: '会话已失效，无法查询聊天记录' }])
 })
+
+test('read_conversation returns up to 4000 chars for the target message and paginates longer originals with offset without cutting surrounding bounds', async (t) => {
+  const database = new DatabaseSync(':memory:')
+  t.after(() => database.close())
+  const db = openHistoryDb({ db: database })
+  const longNeighbour = `邻居开头-${'邻'.repeat(2500)}-邻居结尾`
+  const longTarget = `开头段落-${'前'.repeat(2400)}-MID_TOKEN_7788-${'后'.repeat(2200)}-TAIL_TOKEN_9900`
+  const segment = db.save(db.create({ sessionId: 'main-s' }), [
+    said('user', longNeighbour),
+    { ...said('assistant', longTarget), key: 'reply-long-1' },
+    said('user', '继续看详情'),
+  ])
+  const link = db.messageLink(segment.id, 'stream:reply-long-1:text', 'assistant')
+  assert.ok(link)
+
+  const ask = joined(db)
+  const page1 = await ask({ action: 'read', link, around: 2 })
+  assert.match(page1, /MID_TOKEN_7788/, 'target message gets 4000-char window so middle details past 2000 chars are visible on first read')
+  assert.doesNotMatch(page1, /TAIL_TOKEN_9900/, 'content past 4000 chars waits for next offset page')
+  assert.match(page1, /续读可传 offset=4000/)
+  assert.doesNotMatch(page1, /邻居结尾/, 'surrounding messages stay bounded at 2000 chars')
+
+  const page2 = await ask({ action: 'read', link, offset: 4000 })
+  assert.match(page2, /TAIL_TOKEN_9900/, 'second page reads the rest of the long target reply')
+  assert.match(page2, /已到末尾/)
+  assert.doesNotMatch(page2, /· 你：|继续看详情/, 'offset continuation omits surrounding messages')
+
+  const pastEnd = await ask({ action: 'read', link, offset: 99_999 })
+  assert.match(pastEnd, /已到原文末尾/)
+  await assert.rejects(ask({ action: 'read', link, offset: -1 }), /offset 必须是非负整数/)
+  await assert.rejects(ask({ action: 'read', link, offset: 1.5 }), /offset 必须是非负整数/)
+})

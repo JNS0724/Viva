@@ -120,7 +120,7 @@ export function reviewQueries(db: DatabaseSync, now: () => number) {
             WHERE c.topic_id = t.topic_id AND ${LISTED} AND m.seq >= ${OWN_FROM} AND ${HAS_FILES})))
       ORDER BY t.last_at DESC, t.topic_id DESC LIMIT :limit`),
     place: db.prepare('SELECT topic_id, folded_into, deleted_at FROM conversations WHERE id = ?'),
-    own: db.prepare(`SELECT m.id, m.seq, m.role, m.text, m.receipt, m.images, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    own: db.prepare(`SELECT m.id, m.seq, m.role, m.text, m.receipt, m.images, m.quote, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id
       WHERE m.conversation_id = :id AND (:whole = 1 OR m.seq >= ${OWN_FROM}) ORDER BY m.seq`),
     message: db.prepare('SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.conversation_id = ? AND m.seq = ? AND c.deleted_at IS NULL'),
     star: db.prepare('INSERT OR IGNORE INTO stars (conversation_id, seq, created_at) VALUES (?, ?, ?)'),
@@ -171,7 +171,7 @@ export function reviewQueries(db: DatabaseSync, now: () => number) {
 
   const toReaderMessage = (row: Row) => ({
     id: row.id, seq: row.seq, role: row.role, text: row.text, receipt: row.receipt ? JSON.parse(row.receipt) : null,
-    ...(row.images ? { images: JSON.parse(row.images) } : {}), at: row.created_at,
+    ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: JSON.parse(row.quote) } : {}), at: row.created_at,
   })
 
   /**

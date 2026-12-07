@@ -15,6 +15,7 @@ import { foldKey, foldTall } from './message-fold.ts'
 import { canRewindMessage, foldAfter } from '../rewind-state.ts'
 import { reconcileChildren } from './reconcile.ts'
 import { reportRecord } from './report-record.ts'
+import { messageQuoteView } from './quote.ts'
 import { cardedTasks, restoredTaskAnchors, taskCard, taskCardInputs } from './task-card.ts'
 import { sentPictures } from './pictures.ts'
 import { editorFocus, foldStrip, restoreEditorFocus, rewindBar, rewindEditor } from './rewind.ts'
@@ -35,7 +36,7 @@ const CARD_MAID_PX = 96
  * Whether a message is the answer of the turn in progress or just finished, and, in a view that redraws as an answer is
  * typed out, where each answer being typed was drawn last frame.
  */
-type Look = { latest: boolean, streams?: Map<string, MarkdownStream> }
+type Look = { latest: boolean, streams?: Map<string, MarkdownStream>, canQuote?: boolean }
 /** Per view, the answers being typed out (markdown.ts streamMarkdown): each frame draws only what changed. */
 const containerStreams = new WeakMap<HTMLElement, Map<string, MarkdownStream>>()
 const streamCarets = new WeakMap<HTMLElement, HTMLElement>()
@@ -53,7 +54,25 @@ function withMaid(className: string, label: string, mood: MaidMood, task: string
 /** A restored message links to the trace only once it has been read back from dsh's logs. */
 function receiptButton(message: ThreadMessage & { receipt: Receipt }, handlers: Handlers, traceReady: boolean) {
   if (message.restored && !traceReady) return h('span', { class: 'receipt receipt-static', text: receiptLine(message.receipt) })
-  return h('button', { class: 'receipt', onClick: () => handlers.openDrawer('trace') }, ...receiptParts(message.receipt))
+  return h('button', { class: 'receipt', type: 'button', onClick: () => handlers.openDrawer('trace') }, ...receiptParts(message.receipt))
+}
+
+function quoteButton(message: ThreadMessage, handlers: Handlers) {
+  return h('button', {
+    class: 'msg-quote-btn',
+    type: 'button',
+    'aria-label': t('thread.quote.reply.aria'),
+    text: t('thread.quote.reply'),
+    onClick: () => handlers.quoteMessage?.(message.id),
+  })
+}
+
+function assistantFooter(message: ThreadMessage, handlers: Handlers, traceReady: boolean, canQuote: boolean): View {
+  const receipt = hasReceipt(message) ? receiptButton(message, handlers, traceReady) : null
+  const quote = canQuote && message.text.trim() ? quoteButton(message, handlers) : null
+  if (!receipt && !quote) return null
+  if (!canQuote) return receipt
+  return h('div', { class: 'msg-actions' }, receipt, quote)
 }
 
 /** What the turn took, then 查看过程: two parts with a gap between them, not one line joined by a dot. */
@@ -156,7 +175,7 @@ function assistantView(message: ThreadMessage, handlers: Handlers, traceReady: b
   return h('div', { class: 'msg-agent' },
     h('div', { class: 'msg-body' },
       text,
-      hasReceipt(message) && !typing ? receiptButton(message, handlers, traceReady) : null))
+      !typing ? assistantFooter(message, handlers, traceReady, Boolean(look.canQuote)) : null))
 }
 
 const fileChip = (filePath: string) => h('span', { class: 'msg-file', title: filePath }, h('span', { class: 'doc-ico', 'aria-hidden': 'true' }), fileName(filePath))
@@ -166,11 +185,12 @@ const fileChip = (filePath: string) => h('span', { class: 'msg-file', title: fil
  * below it where it came from (the desktop island), whether it was said while the agent worked, and
  * whether it failed to get through.
  */
-function askedView(message: ThreadMessage): View {
+function askedView(message: ThreadMessage, handlers: Handlers, look: Look): View {
   const { text, files } = splitFiles(message.text)
   const bubble = h('div', { class: 'msg-user' },
     sentPictures(message.images),
     files.length ? h('div', { class: 'msg-files' }, files.map(fileChip)) : null,
+    message.quote ? messageQuoteView(message.quote, handlers, Boolean(look.canQuote)) : null,
     foldTall(h('div', { class: 'msg-user-text' }, text), foldKey(message)))
   const failed = message.failed || message.delivery === 'not-sent'
   const notes = [message.steered && t("thread.sent.during.work"), message.via === 'island' && t("thread.sent.from.viva.island"),
@@ -180,9 +200,9 @@ function askedView(message: ThreadMessage): View {
 }
 
 /** A reply to the agent's question shows what it answers. */
-const userView = (message: ThreadMessage): View => (message.asked
+const userView = (message: ThreadMessage, handlers: Handlers, _traceReady: boolean, look: Look): View => (message.asked
   ? h('div', { class: 'msg-user msg-answer' }, h('div', { class: 'msg-asked', text: message.asked }), h('div', { text: message.text }))
-  : askedView(message))
+  : askedView(message, handlers, look))
 
 const MESSAGE_VIEWS: Readonly<Record<string, (message: ThreadMessage, handlers: Handlers, traceReady: boolean, look: Look) => View>> = {
   user: userView,
@@ -192,7 +212,7 @@ const MESSAGE_VIEWS: Readonly<Record<string, (message: ThreadMessage, handlers: 
     hasReceipt(message) ? receiptButton(message, handlers, traceReady) : null),
 }
 
-const STILL: Look = Object.freeze({ latest: false })
+const STILL: Look = Object.freeze({ latest: false, canQuote: false })
 
 /** A search hit is found by its message's row (timeline-search.js); a view may be several elements, or none. */
 export function markMessage<T extends View>(view: T, id: string): T {
@@ -206,7 +226,7 @@ export function markMessage<T extends View>(view: T, id: string): T {
  * receipt as plain text (its trace belongs to a session no longer on screen).
  */
 export function pastMessageView(message: ThreadMessage, handlers: Handlers): View {
-  if (message.role === 'user') return userView(message)
+  if (message.role === 'user') return userView(message, handlers, false, STILL)
   if (message.role === 'note') return h('div', { class: 'msg-note' }, h('span', { text: message.text }))
   return h('div', { class: 'msg-agent' },
     h('div', { class: 'msg-body' },
@@ -413,7 +433,7 @@ function cachedView(cache: Map<string, CachedView>, key: string, inputs: readonl
 function messageInputs(message: ThreadMessage, traceReady: boolean) {
   return [message.role, message.text, message.shown, message.open, message.receipt, message.images,
     message.asked, message.steered, message.via, message.failed, message.delivery, message.restored,
-    message.role !== 'user' && message.restored && hasReceipt(message) ? traceReady : null]
+    message.role !== 'user' && message.restored && hasReceipt(message) ? traceReady : null, message.quote]
 }
 
 function messageView(message: ThreadMessage, handlers: Handlers, traceReady: boolean, look: Look): View {
@@ -437,6 +457,11 @@ function localizeAssistant(view: View, message: ThreadMessage): boolean {
   if (receipt && message.receipt) {
     if (receipt.tagName === 'BUTTON') receipt.replaceChildren(...receiptParts(message.receipt))
     else receipt.textContent = receiptLine(message.receipt)
+  }
+  const quoteBtn = root.querySelector<HTMLElement>('.msg-quote-btn')
+  if (quoteBtn) {
+    quoteBtn.textContent = t('thread.quote.reply')
+    quoteBtn.setAttribute('aria-label', t('thread.quote.reply.aria'))
   }
   return true
 }
@@ -493,9 +518,9 @@ export function renderThread(container: HTMLElement, state: ThreadView, handlers
   // Only what is drawn is built: the messages before `start` are neither drawn nor kept.
   const plain = state.messages.map((message, i) => {
     if (i < start) return null
-    const look = { latest: message.id === latestAnswer, streams }
+    const look = { latest: message.id === latestAnswer, streams, canQuote: !taskId }
     // Whether it is the latest answer is an input: once it is not, it is built again, and folds if tall (message-fold.ts).
-    return part(`message:${message.id}`, [...messageInputs(message, traceReady), look.latest], () => messageView(message, handlers, traceReady, look),
+    return part(`message:${message.id}`, [...messageInputs(message, traceReady), look.latest, look.canQuote], () => messageView(message, handlers, traceReady, look),
       view => localizeAssistant(view, message), (before, after, view) => typeOn(message, handlers, look, before, after, view))
   })
   // A background task's card goes under the words that started it, or under the message that was last when

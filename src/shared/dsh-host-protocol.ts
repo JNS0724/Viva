@@ -221,6 +221,7 @@ export interface BackendToHostRequests {
       readonly before?: number
       readonly words?: string
       readonly occurrence?: number
+      readonly sourceId?: string
       readonly cwd?: string
     }
     result: HostForkReply

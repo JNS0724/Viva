@@ -1,4 +1,5 @@
 import { objectOf } from '../shared/unknown-value.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import { turnProblem } from '../shared/turn-outcome.ts'
 import { calendarDays, formatDate } from '../shared/i18n/format.ts'
 import { onLocaleChange, localeRevision, getLocale } from '../shared/i18n/locale.ts'
@@ -120,7 +121,7 @@ function timelineDay(ts: number, now: number) {
 export type EarlierRow = { segment: string | null } & (
   | { kind: 'day', label: string }
   | { kind: 'workdir', cwd: string, continues: boolean }
-  | { kind: 'message', id: string, role: string, text: string, receipt: Receipt | null, images?: Array<{ id: string }>, delivery?: 'pending' | 'not-sent' }
+  | { kind: 'message', id: string, role: string, text: string, receipt: Receipt | null, images?: Array<{ id: string }>, quote?: MessageQuote, delivery?: 'pending' | 'not-sent' }
   | { kind: 'record', id: string, record: ReportRecord }
 )
 
@@ -179,6 +180,7 @@ export function earlierRowsBySegment(earlier: State['earlier'], { currentCwd = n
       own.push({
         kind: 'message', id: `${segment.id}-${message.seq}`, role: message.role, text: message.text, receipt: message.receipt,
         segment: segment.id, ...(message.images ? { images: message.images } : {}),
+        ...(message.quote ? { quote: message.quote } : {}),
         ...(message.delivery ? { delivery: message.delivery } : {}),
       })
       before += 1

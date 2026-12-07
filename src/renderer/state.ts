@@ -56,6 +56,8 @@ export const initialState = Object.freeze({
   drawer: null as string | null,
   island: false,
   picker: false,
+  /** Quoted main-conversation reply staged in the composer for the next prompt or steer. */
+  quote: null as import('../shared/message-quote.ts').MessageQuote | null,
   /** Set when the thread opened with saved messages: how many there are and when they were saved. */
   restored: null as Untyped,
   /** Id of the conversation on screen once it is in the history (null for a new, unsaved one). */
@@ -229,7 +231,7 @@ const ACTION_HANDLERS: ActionHandlers = {
   }),
   initialization_snapshot: (state, { snapshot }) => {
     const clean = { ...state, ...initialConversation, historyOffset: 0, info: snapshot.info, conversationId: snapshot.info.conversationId ?? null,
-      restored: null, restoredTrace: null, restoredTraceData: null, records: [], folds: [], topic: initialTopic,
+      restored: null, restoredTrace: null, restoredTraceData: null, records: [], folds: [], topic: initialTopic, quote: null,
       switching: false, newTopicPending: false, stopUnconfirmed: snapshot.stopUnconfirmed === true, stoppedReplayLost: snapshot.stoppedReplayLost === true }
     const saved = snapshot.history
     return saved ? ACTION_HANDLERS.history_loaded!(clean, { conversationId: saved.id, messages: saved.messages, offset: saved.offset ?? 0,
@@ -281,9 +283,9 @@ const ACTION_HANDLERS: ActionHandlers = {
       folds,
       topic: { ...initialTopic, parentId, startedAt: createdAt },
       restoredTrace: total ? 'loading' : null,
-      messages: messages.map((m: { role: string, text: string, receipt?: Receipt | null, images?: ReadonlyArray<{ id: string }>, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }, i: number) => ({
+      messages: messages.map((m: { role: string, text: string, receipt?: Receipt | null, images?: ReadonlyArray<{ id: string }>, quote?: import('../shared/message-quote.ts').MessageQuote, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }, i: number) => ({
         id: m.key ? `stream:${m.key}:text` : `m${base + i}`, ...(m.key ? { streamKey: m.key } : {}), role: m.role, text: m.text, shown: m.text.length, open: false, receipt: m.receipt ?? null, restored: true,
-        ...(m.sourceId ? { sourceId: m.sourceId } : {}), ...(m.images ? { images: m.images } : {}),
+        ...(m.sourceId ? { sourceId: m.sourceId } : {}), ...(m.images ? { images: m.images } : {}), ...(m.quote ? { quote: m.quote } : {}),
         ...(m.delivery ? { delivery: m.delivery, failed: m.delivery === 'not-sent' } : {}),
       })),
       records: recordsFrom(records),
@@ -412,6 +414,8 @@ const ACTION_HANDLERS: ActionHandlers = {
   toggle_drawer: (state) => ({ ...state, drawer: state.drawer ? null : 'trace', traceDetail: null }),
   toggle_island: (state) => ({ ...state, island: !state.island }),
   close_island: (state) => (state.island ? { ...state, island: false } : state),
+  quote_set: (state, { quote }) => ({ ...state, quote }),
+  quote_clear: (state) => (state.quote ? { ...state, quote: null } : state),
   hub_close: (state) => closeHub(state, reduce),
   ...HISTORY_ACTIONS,
   ...REVIEW_ACTIONS,

@@ -26,6 +26,7 @@ import {
   renderWorkList,
   resolveTaskIdPrefix,
   verifyTriageQuote,
+  ZERO_ARTIFACT_COOL_AFTER_MS,
   type WorkListEntry,
 } from '../src/shared/work-list.ts'
 import type { Step } from '../plugins/trace/lib/steps.ts'
@@ -41,12 +42,17 @@ test('effectiveTaskStage transitions deterministically across live, zero-artifac
     )
   }
 
-  // Zero-artifact completed Q&A task: active on immediate report turn, cooling right after, archived/expired after 14d.
+  // Zero-artifact completed task (research, analysis, Q&A): active for 24h (or on a delayed immediate report turn),
+  // cooling for the next 14d, archived/expired after 24h + 14d; explicit triage still cools immediately.
   const qaDone = { status: 'done', startedAt: base, endedAt: base }
   assert.equal(effectiveTaskStage(qaDone, base + 1_000, true), 'active')
-  assert.equal(effectiveTaskStage(qaDone, base + 1_000, false), 'cooling')
-  assert.equal(effectiveTaskStage(qaDone, base + ARCHIVE_AFTER_MS - 1, false), 'cooling')
-  assert.equal(effectiveTaskStage(qaDone, base + ARCHIVE_AFTER_MS, false), 'archived')
+  assert.equal(effectiveTaskStage(qaDone, base + 1_000, false), 'active')
+  assert.equal(effectiveTaskStage(qaDone, base + ZERO_ARTIFACT_COOL_AFTER_MS - 1, false), 'active')
+  assert.equal(effectiveTaskStage(qaDone, base + ZERO_ARTIFACT_COOL_AFTER_MS, false), 'cooling')
+  assert.equal(effectiveTaskStage(qaDone, base + ZERO_ARTIFACT_COOL_AFTER_MS + 60_000, true), 'active', 'delayed report turn stays active')
+  assert.equal(effectiveTaskStage(qaDone, base + ZERO_ARTIFACT_COOL_AFTER_MS + ARCHIVE_AFTER_MS - 1, false), 'cooling')
+  assert.equal(effectiveTaskStage(qaDone, base + ZERO_ARTIFACT_COOL_AFTER_MS + ARCHIVE_AFTER_MS, false), 'archived')
+  assert.equal(effectiveTaskStage({ ...qaDone, explicitStage: 'cooling', stageAt: base + 1_000 }, base + 2_000, false), 'cooling')
 
   // Artifact-bearing task: active < 7d, cooling [7d, 21d), archived >= 21d.
   const codeTask = {
@@ -172,8 +178,8 @@ test('renderWorkList keeps title and goal 100% unshortened, strips noise, enforc
       taskId: `coolqa${String(i).padStart(2, '0')}0-0000-4000-8000-000000000000`,
       title: `纯问答查询 ${i}`,
       status: 'done',
-      startedAt: now - (i + 1) * 60_000,
-      endedAt: now - (i + 1) * 60_000,
+      startedAt: now - (ZERO_ARTIFACT_COOL_AFTER_MS + (i + 1) * 60_000),
+      endedAt: now - (ZERO_ARTIFACT_COOL_AFTER_MS + (i + 1) * 60_000),
       sameCwd: true,
     })
   }
@@ -207,6 +213,31 @@ test('renderWorkList keeps title and goal 100% unshortened, strips noise, enforc
   assert.ok(!yearRendered.includes('390'), 'archived tasks never pollute footer counts')
   assert.match(yearRendered, /另有 9 项已冷却任务未列出/)
   assert.match(yearRendered, /其他目录另有 2 项活跃任务/)
+
+  // Recent zero-artifact research task stays in 活跃任务 even when justReported=false and >= 10 artifact tasks are active.
+  const withRecentResearch: WorkListEntry[] = [
+    ...Array.from({ length: 10 }, (_, i) => ({
+      taskId: `artact${String(i).padStart(2, '0')}-0000-4000-8000-000000000000`,
+      title: `代码任务 ${i}`,
+      status: 'done',
+      startedAt: now - (i + 2) * 3_600_000,
+      endedAt: now - (i + 2) * 3_600_000,
+      hasFileWrites: true,
+      sameCwd: true,
+    })),
+    {
+      taskId: 'res00001-0000-4000-8000-000000000000',
+      title: '路由架构背景调查',
+      goal: '调研路由模块现状与改造点',
+      status: 'done',
+      startedAt: now - 10 * 60_000,
+      endedAt: now - 5 * 60_000,
+      sameCwd: true,
+    },
+  ]
+  const researchRendered = renderWorkList(withRecentResearch, { now })
+  assert.match(researchRendered, /活跃任务（当前目录）：\n- \[res00001\] 路由架构背景调查 — 目标：调研路由模块现状与改造点 \(5m\)/)
+  assert.doesNotMatch(researchRendered, /近期冷却（当前目录）：/)
 
   // Guardrail test: 25 active items with long unshortened goals never exceed MAX_WORK_LIST_CHARS and never truncate kept goals.
   const heavyActive: WorkListEntry[] = Array.from({ length: 25 }, (_, i) => ({
@@ -507,8 +538,8 @@ test('TaskRuntime + RequestRuntime end-to-end: goal persistence, 8-char prefix r
     title: '过期纯问答',
     words: '过期纯问答',
     keep: 0,
-    startedAt: clock - ARCHIVE_AFTER_MS - 5_000,
-    endedAt: clock - ARCHIVE_AFTER_MS - 5_000,
+    startedAt: clock - ZERO_ARTIFACT_COOL_AFTER_MS - ARCHIVE_AFTER_MS - 5_000,
+    endedAt: clock - ZERO_ARTIFACT_COOL_AFTER_MS - ARCHIVE_AFTER_MS - 5_000,
     status: 'done',
   })
   for (let i = 0; i < KEEP_ARCHIVED_ARTIFACTS + 5; i++) {

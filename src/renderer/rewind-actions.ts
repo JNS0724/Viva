@@ -52,7 +52,7 @@ export function createRewindActions({ api, getState, dispatch, showToast, errorM
     // Selection commits schedule the foreground ingress drain. Observe its turn_started before
     // deciding whether these words are a new prompt or an interjection into a report already running.
     await Promise.resolve()
-    return ask(words, { sourceId: result.sourceId, newSource: result.newSource })
+    return ask(words, { sourceId: result.sourceId, newSource: result.newSource, ...(result.quote ? { quote: result.quote } : {}) })
   }
 
   /** Opens a folded path in place to read it, or closes it again. */

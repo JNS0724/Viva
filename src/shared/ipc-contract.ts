@@ -1,5 +1,6 @@
 import { operationId } from '../memory/contracts/memory-contract.ts'
 import { memoryFileIdentity, memoryFileListRequest, memoryFileSetEnabledRequest, memoryFileUndoRequest, memoryFileCreateRequest, memoryFileEditRequest, memoryFileForgetRequest } from '../memory/contracts/file-management.ts'
+import { MAX_QUOTE_ID_CHARS, MAX_QUOTE_TASK_TITLE_CHARS, MAX_QUOTE_TASKS, MAX_QUOTE_TEXT_CHARS, TIMELINE_LINK_RE } from './message-quote.ts'
 import { z } from 'zod'
 
 /**
@@ -21,6 +22,17 @@ const path = z.string().max(MAX_PATH_CHARS)
 const count = z.number().int().nonnegative()
 const record = z.looseObject({})
 const images = z.array(z.looseObject({ id })).max(MAX_IMAGES)
+const quotedTask = z.strictObject({
+  id: z.string().min(1).max(MAX_QUOTE_ID_CHARS),
+  title: z.string().min(1).max(MAX_QUOTE_TASK_TITLE_CHARS),
+})
+const messageQuote = z.strictObject({
+  messageId: z.string().min(1).max(MAX_QUOTE_ID_CHARS).optional(),
+  link: z.string().regex(TIMELINE_LINK_RE).optional(),
+  text: z.string().min(1).max(MAX_QUOTE_TEXT_CHARS),
+  truncated: z.boolean().optional(),
+  tasks: z.array(quotedTask).max(MAX_QUOTE_TASKS).readonly().optional(),
+})
 const bytes = z.union([z.instanceof(Uint8Array), z.instanceof(ArrayBuffer)])
 const none = z.tuple([])
 const memoryReadOptions = z.strictObject({ budgetMs: z.number().positive().max(10_000) }).optional()
@@ -46,8 +58,8 @@ export const IPC_ARGS = Object.freeze({
   'agent:info': read(none),
   'agent:snapshot': read(z.tuple([z.strictObject({ budgetMs: z.number().positive().max(30_000) }).optional()])),
   'agent:waits': read(none),
-  'agent:prompt': z.tuple([text, images.optional(), z.union([operationId, z.array(operationId).max(24)]).optional(), operationId.optional()]),
-  'agent:steer': z.tuple([text, operationId.optional()]),
+  'agent:prompt': z.tuple([text, images.optional(), z.union([operationId, z.array(operationId).max(24)]).optional(), operationId.optional(), messageQuote.optional()]),
+  'agent:steer': z.tuple([text, operationId.optional(), messageQuote.optional()]),
   'agent:cancel': z.tuple([z.strictObject({ conversationId: id.nullable(), sessionId: id.min(1), turnId: operationId })]),
   'agent:recover': none,
   'agent:new-session': none,

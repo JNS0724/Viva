@@ -30,10 +30,11 @@ export function apply(ctx: Context, _config: object, port?: HostPluginPort | Nod
   }))
   ctx.tools.register(defineTool({
     name: 'read_conversation',
-    description: '按 search_conversations 返回的原文链接读取同话题前后文，确认来龙去脉与最终结论（「你」为用户，「Viva」为助手，后续说法可能更新前文）。',
+    description: '按原文链接（viva://timeline/…）读取目标消息原文与同话题前后文，确认来龙去脉与最终结论（「你」为用户，「Viva」为助手，后续说法可能更新前文）。目标消息较长被分段时可传 offset 续读。',
     parameters: {
-      link: { type: 'string', required: true, description: 'search_conversations 返回的原文链接，例如 viva://timeline/…' },
+      link: { type: 'string', required: true, description: '原文链接（来自 search_conversations 或上下文附带的链接），例如 viva://timeline/…' },
       around: { type: 'number', description: '前后各读几条，1–10，默认 4' },
+      offset: { type: 'number', description: '目标消息的字符起点，默认 0；目标原文较长被分段时传上次返回的 offset 续读' },
     },
     output,
     execute: async (args, exec) => ({ text: await channel.request({ ...args, action: 'read' }, String(exec.agent?.session.id ?? ''), exec.signal) }),

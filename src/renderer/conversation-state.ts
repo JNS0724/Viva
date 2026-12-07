@@ -129,11 +129,11 @@ function attachReceipt(
 
 /** The conversation's own actions: what is said, asked and done in it, and how its turns go. */
 export const CONVERSATION_ACTIONS = {
-  user_prompt: (view, { text, at, via = null, images = [], sourceId, turnId }) => {
+  user_prompt: (view, { text, at, via = null, images = [], quote, sourceId, turnId }) => {
     const closed = closeStreams(view)
     const message = {
       id: messageId(closed, closed.messages.length), role: 'user', text, ...(sourceId ? { sourceId } : {}),
-      open: false, receipt: null, ...(via ? { via } : {}), ...(images.length ? { images } : {}),
+      open: false, receipt: null, ...(via ? { via } : {}), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}),
     }
     return { ...closed, phase: 'working', error: null, messages: [...closed.messages, message], turn: { startedAt: at, tools: 0, thoughts: 0, ...(turnId && { id: turnId }) } }
   },
@@ -166,9 +166,9 @@ export const CONVERSATION_ACTIONS = {
    * Said while the agent works (viva-steer): into the thread at once, the turn going on. What the agent was
    * writing closes, so its reply to these words starts below them.
    */
-  user_steer: (view, { text, via = null, sourceId, streamKey }) => {
+  user_steer: (view, { text, via = null, quote, sourceId, streamKey }) => {
     const closed = closeStreams(view)
-    const message = { id: messageId(closed, closed.messages.length), role: 'user', text, ...(sourceId ? { sourceId } : {}), ...(streamKey ? { streamKey } : {}), open: false, receipt: null, steered: true, ...(via ? { via } : {}) }
+    const message = { id: messageId(closed, closed.messages.length), role: 'user', text, ...(sourceId ? { sourceId } : {}), ...(streamKey ? { streamKey } : {}), open: false, receipt: null, steered: true, ...(via ? { via } : {}), ...(quote ? { quote } : {}) }
     return { ...closed, messages: [...closed.messages, message] }
   },
   user_steer_retracted: (view, { streamKey }) => {

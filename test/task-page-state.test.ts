@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hubPage } from '../src/renderer/hub-state.ts'
-import { COOL_AFTER_MS } from '../src/shared/work-list.ts'
+import { COOL_AFTER_MS, ZERO_ARTIFACT_COOL_AFTER_MS } from '../src/shared/work-list.ts'
 import { initialState, reduce } from './fixtures/task-window.ts'
 import { liveTasks, pageGroups, pageTask, taskMessages } from '../src/renderer/tasks-state.ts'
 
@@ -42,7 +42,8 @@ test('the page groups the tasks: waiting on the user, then at work, then active/
       type: 'tasks_restored',
       list: [
         { ...restored('archived-1', '归档的旧方案', now - 30 * 86_400_000), hasFileWrites: true },
-        restored('cool-qa', '查一下周报格式', now - 60_000),
+        restored('cool-qa', '查一下周报格式', now - (ZERO_ARTIFACT_COOL_AFTER_MS + 60_000)),
+        restored('active-research', '调研路由背景', now - 60_000),
         { ...restored('cool-art', '整理 Q3 的发票', now - (COOL_AFTER_MS + 60_000)), hasFileWrites: true },
         { ...restored('active-art', '把周报发给张三', now - 30_000), hasFileWrites: true },
       ],
@@ -55,7 +56,7 @@ test('the page groups the tasks: waiting on the user, then at work, then active/
   assert.deepEqual(pageGroups(state, now).map(({ key, tasks }) => [key, tasks.map((t) => t.id)]), [
     ['waiting', ['s8']],
     ['running', ['s7']],
-    ['active', ['active-art']],
+    ['active', ['active-art', 'active-research']],
     ['cooling', ['cool-qa', 'cool-art']],
     ['archived', ['archived-1']],
   ])

@@ -419,6 +419,44 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .pic-gone { display: grid; place-items: center; width: 120px; height: 72px; font-size: 12px; color: var(--ink-3); border-style: dashed; }
 /* Pictures waiting in the input, above the words (draft-images.js). */
 .draft-pics { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 10px; }
+/* Quoted reply staged above the composer input (view/quote.ts). */
+.draft-quote-row { margin: -4px 0 10px; }
+.draft-quote {
+  display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px 8px 12px;
+  border-radius: 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  background: var(--raised);
+}
+.draft-quote-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.draft-quote-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-3); }
+.draft-quote-label { font-weight: 600; color: var(--ink-2); }
+.draft-quote-task {
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent);
+}
+.draft-quote-text {
+  font-size: 13px; line-height: 1.45; color: var(--ink-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.draft-quote-x {
+  flex: none; width: 24px; height: 24px; padding: 0; border: none; border-radius: 6px;
+  background: none; color: var(--ink-3); display: grid; place-items: center; cursor: pointer;
+}
+.draft-quote-x:hover, .draft-quote-x:focus-visible { background: var(--panel); color: var(--ink); }
+/* Quoted reply inside a sent user bubble (view/quote.ts). */
+.msg-quote {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; box-sizing: border-box;
+  margin-bottom: 8px; padding: 6px 10px; border: none; border-left: 2px solid var(--line-3);
+  border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--panel) 72%, transparent);
+  color: var(--ink-2); font: inherit; text-align: left; white-space: normal;
+}
+.msg-quote-link { cursor: pointer; transition: background .12s, border-color .12s; }
+.msg-quote-link:hover, .msg-quote-link:focus-visible { background: var(--panel); border-left-color: var(--accent); }
+.msg-quote-tasks { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--accent); }
+.msg-quote-task { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-quote-text {
+  font-size: 13px; line-height: 1.45; color: var(--ink-2);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
 .draft-pic { position: relative; width: 72px; height: 72px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line-2); background: var(--raised); }
 .draft-pic-img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .draft-pic-img.pic-gone { width: 100%; height: 100%; border: none; }
@@ -601,6 +639,13 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .receipt:hover { color: var(--ink); }
 .receipt-static { cursor: default; }
 .receipt-static:hover { color: var(--ink-3); }
+/* Footer actions under a main-conversation assistant reply: 查看过程 followed by 引用 (view/thread.ts). */
+.msg-actions { align-self: flex-start; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.msg-quote-btn {
+  display: inline-flex; align-items: center; padding: 4px 0; border: none; background: none;
+  font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer;
+}
+.msg-quote-btn:hover, .msg-quote-btn:focus-visible { color: var(--ink); }
 .history-divider {
   display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--ink-3);
 }

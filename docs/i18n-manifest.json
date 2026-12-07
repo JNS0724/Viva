@@ -23,8 +23,8 @@
     {
       "en": "docs/live-check.md",
       "zh": "docs/live-check.zh-CN.md",
-      "enHash": "b8f9ba2aa3a0d8f3f29053df292e3d283cb0bef02463b5d964d28df4584ee133",
-      "zhHash": "ab25cc5ea205e1ea283ee6ed3d7fbea5b269072efa92a69e27d42a43d0123de0"
+      "enHash": "ebdf72aa81530129f7e3d5a04a54b65c3bebd29489b2412125906b7c0f5acfab",
+      "zhHash": "84933823b262a484afc19b72a6a211c6f40ce8eeb709ef4538a464bb5b06642e"
     },
     {
       "en": "docs/releases/v0.4.0-beta.1.md",
@@ -77,8 +77,8 @@
     {
       "en": "docs/agent-routing-design.md",
       "zh": "docs/agent-routing-design.zh-CN.md",
-      "enHash": "fbe2f2ec02e93dd72d2083120daa504d0507168b508d188d43bc9a2904e52958",
-      "zhHash": "1d05949c0b277cbd88f7a9716ba0d11d25ed9f64ea724536d3c25a753716bd36"
+      "enHash": "80faba5cb6274d9aa57f2b1708d43ba484ad6d7f9ee794b80105c61e81ac416f",
+      "zhHash": "5dd509733bac17a6ab901c7834db4d848ba8a5937e81909c12d7ca82a9cddd56"
     },
     {
       "en": "docs/agent-routing-feasibility.md",

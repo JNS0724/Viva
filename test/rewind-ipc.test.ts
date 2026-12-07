@@ -188,3 +188,19 @@ test('requests are checked before anything else', async () => {
   }
   assert.deepEqual(forks, [])
 })
+
+test('rewinding a message with sourceId forwards sourceId to forkAgent for exact native turn matching', async () => {
+  const { db, rewind, forks, current } = setup()
+  const cid = current()
+  const firstSourceId = '11111111-1111-4111-8111-111111111111'
+  const secondSourceId = '22222222-2222-4222-8222-222222222222'
+  db.save(cid, [
+    { role: 'user', text: '修一下超时问题', receipt: null, sourceId: firstSourceId },
+    answer('关于「修一下超时问题」的分析如下'),
+    { role: 'user', text: '直接改吧', receipt: null, sourceId: secondSourceId, quote: { text: '关于「修一下超时问题」的分析如下' } },
+    answer('已修改'),
+  ])
+  const result = await rewind({ words: '修一下超时问题', occurrence: 0, keep: 0, text: '先只加日志' })
+  assert.ok(result.ok, JSON.stringify(result))
+  assert.deepEqual(forks, [{ words: '修一下超时问题', occurrence: 0, sourceId: firstSourceId }])
+})

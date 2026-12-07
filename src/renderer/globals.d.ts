@@ -50,6 +50,7 @@ interface SegmentMessage {
   receipt?: Receipt | null
   at?: number
   images?: ReadonlyArray<{ id: string }>
+  quote?: import('../shared/message-quote.ts').MessageQuote
   [field: string]: any
 }
 /** A part of the one timeline before the one on screen (history-db.ts segmentsBefore). */
@@ -111,8 +112,9 @@ type IslandAct = (action: { kind: string, [field: string]: unknown }) => void
 type View = Node | string | null | false | undefined | ReadonlyArray<View>
 
 /** The window's state: what state.ts's initialState can become. */
-type State = Omit<Widened<typeof import('./state.ts').initialState>, keyof ConversationView | 'info' | 'diagnostics' | 'memory'> & ConversationView & {
+type State = Omit<Widened<typeof import('./state.ts').initialState>, keyof ConversationView | 'info' | 'diagnostics' | 'memory' | 'quote'> & ConversationView & {
   historyOffset: number
+  quote: import('../shared/message-quote.ts').MessageQuote | null
   memory: Omit<Widened<typeof import('./personal-state.ts').initialMemory>, 'dream'> & { dream: import('../memory/contracts/dream-status.ts').MemoryDreamStatus | null }
   info: AgentInfo, diagnostics: import('./diagnostics-types.ts').DiagnosticsState
 }
@@ -135,7 +137,7 @@ interface ActionDeps {
   errorMessage: (err: unknown) => string
   showToast: (text: string, options?: { action?: ToastAction | null, ms?: number }) => void
   /** Sends words as the user's next question (app.ts ask); false when the agent can't take them now. */
-  ask: (text: string, options?: { sourceId?: string, newSource?: boolean }) => boolean
+  ask: (text: string, options?: { sourceId?: string, newSource?: boolean, quote?: import('../shared/message-quote.ts').MessageQuote }) => boolean
 }
 /** What the views call back (app.ts handlers), by name. */
 type Handlers = Readonly<Record<string, (...args: any[]) => any>>

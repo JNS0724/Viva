@@ -33,8 +33,10 @@ export interface WorkListEntry extends TaskLifecycleFields {
 }
 
 export const COOL_AFTER_DAYS = 7
+export const ZERO_ARTIFACT_COOL_AFTER_HOURS = 24
 export const ARCHIVE_AFTER_DAYS = 14
 export const COOL_AFTER_MS = COOL_AFTER_DAYS * 86_400_000
+export const ZERO_ARTIFACT_COOL_AFTER_MS = ZERO_ARTIFACT_COOL_AFTER_HOURS * 3_600_000
 export const ARCHIVE_AFTER_MS = ARCHIVE_AFTER_DAYS * 86_400_000
 
 export const KEEP_ARCHIVED_ARTIFACTS = 500
@@ -66,8 +68,9 @@ export function taskTouchAt(task: Pick<TaskLifecycleFields, 'lastTouchAt' | 'end
  * - `running | waiting | interrupted` are always `active`.
  * - Explicit `archived` stays `archived` until messaged again.
  * - Explicit `cooling` stays `cooling` for 14 days from `stageAt`, then becomes `archived`.
- * - Zero-artifact `done` tasks (pure Q&A / lookups) stay `active` on their immediate report turn
- *   (`justReported === true`), then enter `cooling` immediately and expire after 14 days.
+ * - Zero-artifact `done` tasks (read-only research, analysis, Q&A) stay `active` for 24 hours
+ *   from `touchAt` (or on a delayed immediate report turn when `justReported === true`), then
+ *   enter `cooling` for 14 days and expire out of storage after that.
  * - Artifact-bearing ended tasks and `stopped | error` tasks stay `active` for 7 days from
  *   `touchAt`, `cooling` for the next 14 days, then `archived`.
  */
@@ -82,13 +85,14 @@ export function effectiveTaskStage(task: TaskLifecycleFields, now: number, justR
     return Math.max(0, now - cooledAt) >= ARCHIVE_AFTER_MS ? 'archived' : 'cooling'
   }
 
+  const idleMs = Math.max(0, now - touchAt)
   const artifacts = hasTaskArtifacts(task)
   if (status === 'done' && !artifacts) {
-    if (justReported) return 'active'
-    return Math.max(0, now - touchAt) >= ARCHIVE_AFTER_MS ? 'archived' : 'cooling'
+    if (justReported || idleMs < ZERO_ARTIFACT_COOL_AFTER_MS) return 'active'
+    if (idleMs < ZERO_ARTIFACT_COOL_AFTER_MS + ARCHIVE_AFTER_MS) return 'cooling'
+    return 'archived'
   }
 
-  const idleMs = Math.max(0, now - touchAt)
   if (idleMs < COOL_AFTER_MS) return 'active'
   if (idleMs < COOL_AFTER_MS + ARCHIVE_AFTER_MS) return 'cooling'
   return 'archived'

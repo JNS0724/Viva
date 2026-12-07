@@ -27,6 +27,8 @@ export function createPageElements(page: Document, platform: string) {
     drawer: byId('drawer'),
     composer: byId('composer'),
     input: fieldById('composer-input'),
+    /** Quoted reply staged above the composer input (view/quote.ts). */
+    draftQuote: byId('draft-quote'),
     /** Pictures pasted or dropped into the input, above the words (draft-images.js). */
     draftPics: byId('draft-pics'),
     sendBtn: buttonById('send-btn'),
