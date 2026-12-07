@@ -163,7 +163,7 @@ const NEXT = {
   asking: '请在下一步把问题问出来，然后结束。',
   acting: '请在下一步按用户独立目标调用已获批的工具（同一提议只执行一次，不重复创建），然后用一句话告诉用户结果。',
   continuing: '已交接，界面会显示任务卡片；继续把仍在进行的回答说完，在结尾用一句话提一下这件事已经交给后台，只说一次。',
-  inboxContinuing: '已交接，界面已显示你的 notice 和任务卡片；下一步请继续处理刚收到的用户补充请求。',
+  inboxContinuing: '已交接，界面会显示任务卡片（notice 尚未发出）；下一步请处理刚收到的用户插话（若插话是补充或变更刚启动任务的要求，直接对其提交 message 原地转向，无需先 stop 重开）。',
   reportContinuing: '已交接，界面会显示任务卡片（notice 尚未发出，与 commit_route 同一步的正文也不会显示）；请在下一步把【后台任务结束】的结果汇报给用户，并在结尾用一句话提一下这件事已经交给后台，只说一次。',
   reportReminder: '（与 commit_route 同一步的正文不会显示；本轮还有【后台任务结束】尚未向用户汇报，请一并转达任务结果。）',
   handed: '已交接，界面已显示你的 notice 和任务卡片；结束本轮，不要等待任务结果。',
@@ -554,7 +554,11 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
               ? `请在下一步按用户独立目标执行已获批的操作（${acceptedAppOps.join('、')}；同一提议只执行一次，不重复创建），再一并回答这个请求。`
               : status === 'answering' || status === 'asking' || status === 'acting' ? NEXT[status]
                 : hasOpenWork(ledger)
-                  ? (ledger.reportPending && !hasSpeakingRequest(ledger) ? NEXT.reportContinuing : NEXT.continuing)
+                  ? (ledger.reportPending && !hasSpeakingRequest(ledger)
+                    ? NEXT.reportContinuing
+                    : !hasSpeakingRequest(ledger)
+                      ? NEXT.inboxContinuing
+                      : NEXT.continuing)
                   : NEXT.handed
         const next = ledger.reportPending && baseNext !== NEXT.reportContinuing ? `${baseNext}${NEXT.reportReminder}` : baseNext
         return { text: JSON.stringify({ accepted: true, requestId, receipts: decided.receipts, next }) }

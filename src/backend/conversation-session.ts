@@ -187,7 +187,7 @@ export function createConversationSession({ history, agent, info, setInfo, isBus
     })
   }
 
-  async function forkBack(request: { words: string, occurrence: number }) {
+  async function forkBack(request: { words: string, occurrence: number, sourceId?: string }) {
     if (uncommitted) throw preparing()
     const runtime = agent(), token = selectionToken
     if (!runtime) return { ok: false as const, reason: 'unavailable' }

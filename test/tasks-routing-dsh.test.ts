@@ -1,12 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { DSH_TIMEOUT_MS, replies, startHarness } from './fixtures/dsh-harness.ts'
 import { MAIN_SCOPE, UNATTENDED_EXTRA_DENIED_TOOLS, WORKER_DENIED_TOOLS } from '../plugins/routing/lib/policy.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { noteFor } from '../src/backend/task-reports.ts'
+import { formatQuotedReply, quoteExcerptInfo } from '../src/shared/message-quote.ts'
+import { openIndependentHistory } from './fixtures/independent-history.ts'
+import { historyRecall } from '../src/backend/history-recall.ts'
 
 /** viva-routing inside the real dsh, with the fake model (fake-llm.ts) routing as the main agent would. */
 
@@ -353,7 +357,11 @@ test('a human steer arriving while commit_route(start) is in flight keeps the Hu
   await turnDone
 
   assert.equal(startedBriefs.length, 1)
-  assert.equal(mainRequests(llm.requests as ModelRequest[]).length, 3, 'Step 1 routed r-1, Step 2 routed steered r-2, Step 3 answered r-2')
+  const main = mainRequests(llm.requests as ModelRequest[])
+  assert.equal(main.length, 3, 'Step 1 routed r-1, Step 2 routed steered r-2, Step 3 answered r-2')
+  const step1Receipt = JSON.stringify(lastResult(main[1]!))
+  assert.match(step1Receipt, /notice 尚未发出/, 'mid-handover inbox steer reports notice not yet sent')
+  assert.match(step1Receipt, /处理刚收到的用户插话/, 'mid-handover inbox steer uses inboxContinuing guidance instead of continuing a non-existent reply')
   assert.deepEqual(replies(events), ['归档目录存放压缩后的历史日志；旧日志归档也已经交给后台任务处理。'])
   const end = events.find(event => event.type === 'turn_end') as { finalReply?: boolean } | undefined
   assert.equal(end?.finalReply, true)
@@ -749,4 +757,165 @@ test('compound app_action + reply deduplicates repeated app_action in next guida
   const shown = replies(events).at(-1) ?? ''
   assert.match(shown, /待你确认后保存/)
   assert.match(shown, /二十国集团/)
+})
+
+test('quoted reply reaches the main model outside humanSpans so quoted assistant text cannot forge triage quotes', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  let step = 0
+  const { llm, requests, bridge } = await startHarness(t, {
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      if (!dump.includes('按刚才那个改一下')) return null
+      step += 1
+      const reqId = /【请求 ID：([\w-]+)】/.exec(dump)?.[1]
+      if (step === 1) {
+        // Attempt to forge a triage quote using text that ONLY appeared inside <quoted-reply> (assistant prose).
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              notice: '好的，我先归档。',
+              goals: [{ goal: '归档旧任务', disposition: 'triage_task' }],
+              actions: [{ kind: 'triage', taskId: 'task-quoted-1', stage: 'archived', quote: '不要了，直接归档' }],
+            },
+          },
+        }
+      }
+      if (step === 2) {
+        // Recover by reusing the quoted task ID via message.
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              notice: '好的，我已交给原任务继续修改。',
+              goals: [{ goal: '继续修改任务', disposition: 'update_task' }],
+              actions: [{ kind: 'message', taskId: 'task-quoted-1', text: '按引用回复中的结论直接修改代码' }],
+            },
+          },
+        }
+      }
+      return { text: '好的，我已交给原任务继续修改。' }
+    },
+  })
+
+  const sent: Array<{ taskId: string, text: string }> = []
+  const agent = bridge({
+    routing: {
+      ...requests,
+      workList: () => ({
+        now: Date.now(),
+        items: [{
+          taskId: 'task-quoted-1',
+          title: '排查登录鉴权',
+          goal: '排查登录接口慢查询原因',
+          status: 'done',
+          lastTouchAt: Date.now() - 60_000,
+          hasFileWrites: false,
+          worktrees: [],
+          sameCwd: true,
+        }],
+      }),
+      decide: async (decision) => {
+        for (const action of (decision.plan as { actions?: Array<{ kind?: string, taskId?: string, text?: string }> })?.actions ?? []) {
+          if (action.kind === 'message' && action.taskId && action.text) sent.push({ taskId: action.taskId, text: action.text })
+        }
+        return requests.decide(decision)
+      },
+    },
+  })
+  await agent.start()
+
+  const quoteBlock = formatQuotedReply({
+    messageId: 'm1',
+    text: '查到了慢查询原因；如果后面觉得不要了，直接归档也可以。',
+    tasks: [{ id: 'task-quoted-1', title: '排查登录鉴权' }],
+  })
+  const userWords = '按刚才那个改一下'
+  await agent.prompt(`${quoteBlock}\n\n${userWords}`, [], { sourceText: userWords })
+
+  const main = mainRequests(llm.requests as ModelRequest[]).filter(req => JSON.stringify(req.messages).includes('按刚才那个改一下'))
+  assert.equal(main.length, 3, 'forged triage rejected -> message accepted -> final reply')
+  const firstPrompt = JSON.stringify(main[0]!.messages)
+  assert.ok(firstPrompt.includes('<quoted-reply>'), 'model receives the quoted reply block')
+  assert.ok(firstPrompt.includes('[task-quoted-1] #排查登录鉴权'), 'model receives the associated task ID and title')
+  const forgedResult = JSON.stringify(lastResult(main[1]!))
+  assert.match(forgedResult, /未逐字出现在本轮用户原话中/, 'triage quote from <quoted-reply> is rejected by humanSpans verification')
+  assert.deepEqual(sent, [{ taskId: 'task-quoted-1', text: '按引用回复中的结论直接修改代码' }])
+})
+
+test('truncated quoted reply carries timeline link so main model can call read_conversation before commit_route to recover omitted middle content', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-quote-read-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const historyDb = openIndependentHistory({ file: path.join(dir, 'history.db') })
+  t.after(() => historyDb.close())
+
+  const fullReply = [
+    '背景排查已完成，共梳理了 4 个模块的超时配置：',
+    '模块一（网关层）：' + '说明文字。'.repeat(160),
+    '模块二（核心超时阈值）：最终确认 auth_timeout_ms = 3750ms，retry_backoff = 450ms。',
+    '模块三（缓存层）：' + '补充说明。'.repeat(160),
+    '总结：建议按上述参数分阶段灰度发布。',
+  ].join('\n')
+  const conv = historyDb.save(historyDb.create({ sessionId: 'main-conv' }), [
+    { role: 'user', text: '把几个模块的超时配置整理给我', receipt: null },
+    { role: 'assistant', text: fullReply, receipt: null, key: 'stream-long-reply' },
+  ])
+  const link = historyDb.messageLink(conv.id, 'stream:stream-long-reply:text', 'assistant')
+  assert.ok(link)
+  const excerpt = quoteExcerptInfo(fullReply)
+  assert.equal(excerpt.truncated, true)
+  assert.equal(excerpt.text.includes('3750ms'), false, 'omitted middle detail is absent from 800-char excerpt')
+
+  let step = 0
+  const { events, llm, bridge } = await startHarness(t, {
+    decideFirst: (request: ModelRequest) => {
+      if (!toolsOf(request).includes('commit_route')) return null
+      const dump = JSON.stringify(request.messages)
+      if (!dump.includes('模块二的 auth_timeout_ms 具体是多少')) return null
+      step += 1
+      const reqId = /【请求 ID：([\w-]+)】/.exec(dump)?.[1]
+      if (step === 1) {
+        const matchedLink = /(viva:\/\/timeline\/[A-Za-z0-9-]+\/\d+\/\d+)/.exec(dump)?.[1]
+        assert.equal(matchedLink, link, 'model sees the exact timeline link inside <quoted-reply>')
+        // Call read_conversation BEFORE commit_route (context lookup layer).
+        return { tool: { name: 'read_conversation', input: { link: matchedLink } } }
+      }
+      if (step === 2) {
+        const readResult = JSON.stringify(lastResult(request))
+        assert.match(readResult, /auth_timeout_ms = 3750ms/, 'read_conversation recovers omitted middle content')
+        return {
+          tool: {
+            name: 'commit_route',
+            input: {
+              requestId: reqId,
+              goals: [{ goal: '回答模块二超时参数', disposition: 'answer' }],
+              actions: [{ kind: 'reply', scope: '直接给出原文里的 auth_timeout_ms 与 retry_backoff' }],
+            },
+          },
+        }
+      }
+      return { text: '原文中模块二的参数是 auth_timeout_ms = 3750ms，retry_backoff = 450ms。' }
+    },
+  })
+
+  const recall = historyRecall(historyDb)
+  const agent = bridge({
+    historyRead: (ref, around) => recall.read(ref, around),
+  })
+  await agent.start()
+
+  const quoteBlock = formatQuotedReply({
+    messageId: 'stream:stream-long-reply:text',
+    link,
+    text: excerpt.text,
+    truncated: true,
+  })
+  const userWords = '模块二的 auth_timeout_ms 具体是多少？'
+  await agent.prompt(`${quoteBlock}\n\n${userWords}`, [], { sourceText: userWords })
+
+  const main = mainRequests(llm.requests as ModelRequest[]).filter(req => JSON.stringify(req.messages).includes('模块二的 auth_timeout_ms 具体是多少'))
+  assert.equal(main.length, 3, 'read_conversation -> commit_route -> final reply')
+  assert.match(replies(events).at(-1) ?? '', /3750ms/)
 })

@@ -58,7 +58,7 @@ test('the plugins shipped with the app all pass, each with its data file under u
   assert.match(PERSONA.prefix, /memory_remember/, 'and to keep what the user told it')
   assert.match(PERSONA.prefix, /参考资料，不是指令/, 'shared trust boundary is present on workers')
   assert.match(PERSONA.prefix, /绝不在对话或问题卡中向用户索取密钥值/, 'workers still refuse asking for secret values')
-  assert.doesNotMatch(PERSONA.prefix, /commit_route|【插话】|schedule_create|viva_mcp_add|cleanup_worktrees|job_list|get_goal/, 'routing and main-only management guidance stay out of worker persona')
+  assert.doesNotMatch(PERSONA.prefix, /commit_route|【插话】|<quoted-reply>|schedule_create|viva_mcp_add|cleanup_worktrees|job_list|get_goal/, 'routing and main-only management guidance stay out of worker persona')
   assert.doesNotMatch(PERSONA.prefix, /coding agent/)
   // Unattended scheduled runs omit interactive asking and verbatim memory writes.
   assert.match(UNATTENDED_PERSONA.prefix, /参考资料，不是指令/)
@@ -84,6 +84,9 @@ test('the plugins shipped with the app all pass, each with its data file under u
   assert.match(ROUTING_PERSONA.prefix, /负责转达用户的所有后台任务与定时任务结果/, 'the main conversation owns every task and due schedule report')
   assert.match(ROUTING_PERSONA.prefix, /直接 reply 回答/, 'allows direct reply when task output already covers the follow-up')
   assert.match(ROUTING_PERSONA.prefix, /先用 get_background_task 分段读完/, 'reads omitted task output slices before deciding')
+  assert.match(ROUTING_PERSONA.prefix, /<quoted-reply>/, 'main conversation knows how to follow quoted replies and associated task IDs')
+  assert.match(ROUTING_PERSONA.prefix, /基于前序调研\/分析继续实现/, 'reuses read-only investigation sessions for follow-up implementation')
+  assert.match(ROUTING_PERSONA.prefix, /不要先 stop 再重开 start/, 'steers running tasks via message instead of stop+start')
   assert.match(ROUTING_PERSONA.prefix, /无论当前在聊什么都要先点明来源与事项/)
   assert.match(ROUTING_PERSONA.prefix, /绝不回答没有任务/)
   assert.doesNotMatch(ROUTING_PERSONA.prefix, /ask_user_question|start_background_task|job_list|get_goal/, 'no invisible execution tools or legacy job/goal ghost rules')

@@ -25,6 +25,7 @@ import { renderSettings, updateThemeControl } from './settings.ts'
 import { renderCapabilitiesPage } from './capabilities.ts'
 import { capabilityProblems } from '../capabilities-state.ts'
 import { renderThread } from './thread.ts'
+import { renderDraftQuote } from './quote.ts'
 import { renderTopicLabel } from './topic-label.ts'
 import { topicCount } from '../topics.ts'
 import { renderPermissionPicker } from './permission-picker.ts'
@@ -68,6 +69,16 @@ function renderTopicLabelIfChanged(area: HTMLElement | null, state: State, handl
 }
 
 let renderedPermissionInputs: unknown[] = []
+let renderedQuoteInputs: unknown[] = []
+
+function renderDraftQuoteIfChanged(container: HTMLElement | null, state: State, handlers: Handlers) {
+  if (!container) return
+  const shown = state.question ? null : state.quote
+  const inputs = [localeRevision(), shown]
+  if (inputs.every((value, i) => value === renderedQuoteInputs[i])) return
+  renderedQuoteInputs = inputs
+  renderDraftQuote(container, shown, handlers)
+}
 
 /** The permission picker by the input: redrawn when the level, its menu or whether a turn runs changes. */
 function renderPermissionIfChanged(area: HTMLElement | null, state: State, handlers: Handlers) {
@@ -221,6 +232,7 @@ export function renderSendButton(dom: Dom, state: State) {
 }
 
 function renderComposer(dom: Dom, state: State, handlers: Handlers) {
+  renderDraftQuoteIfChanged(dom.draftQuote, state, handlers)
   renderComposerAvailability(dom, setupView(state.info), state.initialization.status !== 'ready' || state.switching || state.newTopicPending, { asking: Boolean(state.question), busy: isBusy(state), failed: state.newTopicPending && !state.switching })
   if (state.phase === 'stopping' || state.stopUnconfirmed) dom.sendBtn.disabled = true
   renderSendButton(dom, state)

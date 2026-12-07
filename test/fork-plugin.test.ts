@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DSH_TIMEOUT_MS, eventually, replies, startHarness as setup } from './fixtures/dsh-harness.ts'
+import { formatQuotedReply } from '../src/shared/message-quote.ts'
 
 /**
  * The fork plugin (prototype) inside the real dsh: going back to an earlier point of the conversation, and on
@@ -118,4 +119,25 @@ test('forked with no point given while a turn is under way, the new session leav
   assert.ok(!seen.includes('帮我接入演示服务'), 'the turn under way, not answered yet, is left out')
   agent.respondPermission(card.requestId, 'reject-once')
   await turn.catch(() => {})
+})
+
+test('rewinding an earlier prompt ignores identical words repeated inside a later <quoted-reply>', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const { llm, bridge } = await setup(t)
+  const agent = bridge()
+  await agent.start()
+  await agent.prompt('第一句暗号：紫藤花开', [], { sourceId: 'src-first', sourceText: '第一句暗号：紫藤花开' })
+  const quoted = formatQuotedReply({
+    messageId: 'm1',
+    text: '已收到你的「第一句暗号：紫藤花开」，准备进一步处理。',
+  })
+  await agent.prompt(`${quoted}\n\n第二句：直接按刚才说的改`, [], { sourceId: 'src-second', sourceText: '第二句：直接按刚才说的改' })
+
+  // Rewind Turn 0 even WITHOUT passing sourceId: <quoted-reply> in Turn 1 must not count as an occurrence!
+  const forked = await agent.fork({ words: '第一句暗号：紫藤花开', occurrence: 0 })
+  assert.equal(forked.ok, true, JSON.stringify(forked))
+
+  await agent.prompt('全新起点：蓝色风暴')
+  const seen = requestFor(llm, '全新起点：蓝色风暴')
+  assert.equal(seen.includes('第一句暗号：紫藤花开'), false, 'Turn 0 must be rewound, not kept')
+  assert.equal(seen.includes('第二句：直接按刚才说的改'), false, 'Turn 1 must be rewound too')
 })

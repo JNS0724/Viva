@@ -1081,7 +1081,7 @@ export function createDshBridge({
     }
   }
 
-  async function fork({ before, words, occurrence, cwd: targetCwd }: { before?: number, words?: string, occurrence?: number, cwd?: string } = {}): Promise<
+  async function fork({ before, words, occurrence, sourceId, cwd: targetCwd }: { before?: number, words?: string, occurrence?: number, sourceId?: string, cwd?: string } = {}): Promise<
     { ok: false, reason: string } | { ok: true, info: Awaited<ReturnType<typeof switchSession>> }
   > {
     return preparingSwitch(async () => {
@@ -1092,7 +1092,7 @@ export function createDshBridge({
       try {
         result = await callHost(
           'session.fork',
-          { sessionId, before, words, occurrence, cwd: targetCwd },
+          { sessionId, before, words, occurrence, ...(sourceId ? { sourceId } : {}), cwd: targetCwd },
           { timeoutMs: FORK_TIMEOUT_MS, signal: sessionEpoch.signal },
         )
       } catch {
@@ -1125,6 +1125,7 @@ export function createDshBridge({
     onDispatch?: () => void,
     threadId?: string,
     turnId?: string,
+    sourceText?: string,
   ) {
     const retired = () => ({ ok: false as const, reason: retiredReason(), delivery: 'not-sent' as const })
     if (!held()) return retired()
@@ -1134,7 +1135,7 @@ export function createDshBridge({
     if (asked !== sessionId || isSwitching() || disposed) return { ok: false as const, reason: 'unavailable', delivery: 'not-sent' as const }
     const context = contextFor(asked)
     const effectiveThreadId = threadFor(context?.conversationId, asked, threadId)
-    const request = asRequest(text, asked, 'interjection', sourceId, undefined, undefined, turnId)
+    const request = asRequest(text, asked, 'interjection', sourceId, sourceText ?? text, undefined, turnId)
     const wrapped = interjection(request.text)
     const prefixLength = wrapped.length - request.text.length
     const spans = request.spans.map(({ start, end }) => ({ start: start + prefixLength, end: end + prefixLength }))

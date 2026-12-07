@@ -49,6 +49,7 @@ import { registerFilesIpc } from './files-ipc.ts'
 import { LEGACY_FEED_ARCHIVE_ID, openHistoryDb, type Conversation } from './history-db.ts'
 import { createForegroundHistory, type ForegroundHistory } from './foreground-history.ts'
 import { checkImages, type ImageRef } from '../shared/images.ts'
+import { checkMessageQuote, formatQuotedReply, type MessageQuote } from '../shared/message-quote.ts'
 import { createDroppedFileRegistry, inlineAttachedFiles } from './attached-files.ts'
 import { imagesForPrompt, registerImageIpc } from './image-ipc.ts'
 import type { IpcRegistry } from '../shared/ipc-contract.ts'
@@ -932,10 +933,12 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       emitToRenderer({ type: 'waits', ...(dsh.current?.sessionWaits() ?? { permissions: [], questions: [], secrets: [] }), context })
       return true
     })
-    ipcMain.handle('agent:prompt', (_event, text, images = [], operation, turnId) => {
+    ipcMain.handle('agent:prompt', (_event, text, images = [], operation, turnId, rawQuote) => {
       if (sessions.isChanging()) throw new Error(t("main.main.preparing.a.new.topic.please.wait"))
       // With pictures the words may be left out.
       const question = images?.length && text === '' ? '' : assertText(text, 'prompt', MAX_PROMPT_CHARS)
+      const quote = checkMessageQuote(rawQuote)
+      if (quote === null) throw new Error(t('main.history-schema.invalid.message.quote'))
       const pictures = imagesForPrompt(imageStore, images)
       const imageRefs = checkImages(images) ?? []
       const agent = requireBridge()
@@ -951,11 +954,13 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       // canonical replay arrays still undergo the owner's exact source checks.
       const following = coordinator.busy() && (Array.isArray(operation) || typeof operation === 'string' && historyDb.promptDelivery(operation) === 'not-sent')
       if ((coordinator.turn().active || coordinator.busy()) && !coordinator.deferred() && !retrying && !following) throw new Error(t('main.main.wait.for.this.turn.to.finish.before'))
-      return sendHumanPrompt(question, pictures, operation, turnId, imageRefs)
+      return sendHumanPrompt(question, pictures, operation, turnId, imageRefs, quote)
     })
     /** Words said while a HumanTurn runs steer into it; during a ReportTurn they queue as the next HumanTurn. */
-    ipcMain.handle('agent:steer', async (_event, text, operation) => {
+    ipcMain.handle('agent:steer', async (_event, text, operation, rawQuote) => {
       const words = assertText(text, 'steer', MAX_PROMPT_CHARS)
+      const quote = checkMessageQuote(rawQuote)
+      if (quote === null) throw new Error(t('main.history-schema.invalid.message.quote'))
       const deliveryId = operation ?? randomUUID()
       if (coordinator.turn().stopping || coordinator.stoppedContext() !== null) {
         const existing = historyDb.promptDelivery(deliveryId)
@@ -963,19 +968,21 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         return { ok: false, reason: 'unavailable', delivery: existing ?? 'not-sent' as const }
       }
       if (coordinator.deferred() || pendingHumanPrompts.has(JSON.stringify(deliveryId)) || historyDb.promptDelivery(deliveryId) === 'sent') {
-        const result = await sendHumanPrompt(words, [], deliveryId)
+        const result = await sendHumanPrompt(words, [], deliveryId, undefined, [], quote)
         return result?.accepted === false ? { ok: false, reason: 'unavailable', message: result.message, delivery: !closed ? historyDb.promptDelivery(deliveryId) ?? 'pending' as const
           : result.sourceIds.includes(deliveryId) ? 'not-sent' as const : 'pending' as const }
           : { ok: true, delivery: 'sent' as const }
       }
       if (historyDb.promptPending([deliveryId])) throw new Error(t('main.memory.change.pending'))
       const agent = requireBridge(), origin = sessions.context(), originTopicId = sessions.topicId(), generation = coordinator.lease(), admitted = coordinator.admission(), originalTurn = coordinator.turn()
+      const resolvedQuote = resolveMessageQuote(origin.conversationId, quote)
       historyDb.reservePromptDelivery([deliveryId])
-      foregroundHistory?.userSteer({ text: words, sourceId: deliveryId })
+      foregroundHistory?.userSteer({ text: words, ...(resolvedQuote ? { quote: resolvedQuote } : {}), sourceId: deliveryId })
+      const wireQuote = resolvedQuote && !resolvedQuote.link ? resolveMessageQuote(origin.conversationId, resolvedQuote) : resolvedQuote
       const selected = () => generation() && dsh.current === agent
         && !sessions.isChanging() && !agent.isSwitching() && !coordinator.turn().stopping && coordinator.stoppedContext() === null && sameContext(origin, sessions.context())
       const held = () => selected() && coordinator.canSteerHuman() && coordinator.turn().id === originalTurn.id && (!admitted || admitted.current())
-      return deliverHumanSteer(words, deliveryId, agent, held, selected, undefined, originTopicId, originalTurn.id)
+      return deliverHumanSteer(words, deliveryId, agent, held, selected, undefined, originTopicId, originalTurn.id, wireQuote)
     })
     ipcMain.handle('agent:cancel', async (_event, target) => {
       const agent = dsh.current
@@ -1084,14 +1091,15 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   async function deliverHumanSteer(words: string, deliveryId: string, agent: Bridge,
-    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string, turnId?: string): Promise<IpcResults['agent:steer']> {
+    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string, turnId?: string, quote?: MessageQuote): Promise<IpcResults['agent:steer']> {
     // A normally finished turn asks the renderer to resend as a new question;
     // cancellation or a replacement selection must never do so.
     const retiredReason = (): 'idle' | 'unavailable' => selected() ? 'idle' : 'unavailable'
+    const wireWords = quote ? [formatQuotedReply(quote), words].join('\n\n') : words
     let dispatched = false
     try {
       const result = !held() ? { ok: false, reason: retiredReason(), delivery: 'not-sent' as const }
-        : await agent.steer(words, deliveryId, held, retiredReason, () => { dispatched = true; onDispatch?.() }, threadId, turnId)
+        : await agent.steer(wireWords, deliveryId, held, retiredReason, () => { dispatched = true; onDispatch?.() }, threadId, turnId, words)
       if (!closed && (result.ok || result.reason === 'idle' || result.delivery === 'not-sent')) historyDb.settlePromptDelivery([deliveryId], result.ok)
       return { ...result, delivery: closed ? result.delivery ?? (result.ok ? 'sent' as const : 'pending' as const) : historyDb.promptDelivery(deliveryId) }
     }
@@ -1102,14 +1110,25 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     }
   }
 
+  /** Authoritatively resolves a quoted assistant reply's timeline link in `conversationId`, ignoring client-supplied links. */
+  function resolveMessageQuote(conversationId: string | null | undefined, quote: MessageQuote | undefined): MessageQuote | undefined {
+    if (!quote) return undefined
+    const { link: _clientLink, ...rest } = quote
+    const link = conversationId && quote.messageId
+      ? historyDb.messageLink(conversationId, quote.messageId, 'assistant')
+      : null
+    return link ? { ...rest, link } : rest
+  }
+
   /** A retained prompt keeps its original selection and operation through a report turn, then opens its own HumanTurn. */
-  function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = []): Promise<IpcResults['agent:prompt']> {
+  function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = [], quote?: MessageQuote): Promise<IpcResults['agent:prompt']> {
     let agent = requireBridge()
     let origin = sessions.context()
     let originTopicId = sessions.topicId()
+    const resolvedQuote = resolveMessageQuote(origin.conversationId, quote)
     const retained = coordinator.deferred()
     const key = JSON.stringify(operation)
-    const fingerprint = createHash('sha256').update(JSON.stringify({ origin, question, pictures })).digest('hex')
+    const fingerprint = createHash('sha256').update(JSON.stringify({ origin, question, pictures, quote: resolvedQuote ?? null })).digest('hex')
     const prior = pendingHumanPrompts.get(key)
     if (prior) return prior.fingerprint === fingerprint ? prior.promise
       : Promise.reject(new Error(t('main.memory.context.stale')))
@@ -1132,6 +1151,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         foregroundHistory.userPrompt({
           text: question,
           images: imageRefs,
+          ...(resolvedQuote ? { quote: resolvedQuote } : {}),
           sourceId: operation,
           advanceCheckpoint: !coordinator.turn().active && !coordinator.busy(),
           strict: true,
@@ -1181,7 +1201,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       }, topicId: () => originTopicId }
       coordinator.setAdmission(own)
       try {
-        await signal({ kind: 'chat.said', text: question, images: pictures, operation })
+        await signal({ kind: 'chat.said', text: question, images: pictures, operation, ...(resolvedQuote ? { quote: resolvedQuote } : {}) })
         if (deliveryError) throw deliveryError
       }
       catch (error) {
@@ -1210,7 +1230,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   /** chat.said's route: the question goes to the conversation on screen. */
-  async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID()) {
+  async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), quote?: MessageQuote) {
     let agent = requireBridge()
     const admission = coordinator.admission()
     const assertAdmitted = () => { if (admission && !admission.current()) throw new ForegroundRequestRetired() }
@@ -1258,8 +1278,9 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     emitToRenderer({ type: 'turn_started', turnId: activeTurn.id, by: 'user', context: sessions.context() })
     const carried = sessions.takeCarried()
     const inlined = !replay && question ? inlineAttachedFiles(question, file => droppedFiles.has(file)) : ''
+    const quoted = quote ? formatQuotedReply(quote) : ''
     const held = admission ? () => admission.current() : undefined
-    const words = [carried, inlined, question].filter(Boolean).join('\n\n')
+    const words = [carried, inlined, quoted, question].filter(Boolean).join('\n\n')
     const failed = (error: unknown) => {
       if (admission && !admission.current()) throw error
       finishForegroundTurn(activeTurn.id)
@@ -1281,7 +1302,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   /** Where each kind of signal goes (event-core.ts Routes): a route for every kind, or the type check fails. */
   function routeSignals(events: EventCore) {
     events.route({
-      'chat.said': ({ text, images, operation }) => sayInChat(text, images as ReturnType<typeof imagesForPrompt>, operation),
+      'chat.said': ({ text, images, operation, quote }) => sayInChat(text, images as ReturnType<typeof imagesForPrompt>, operation, quote),
       // A turn of the user's just ended: clear the turn's source bindings.
       'agent.turn_ended': () => {
         finishForegroundTurn()

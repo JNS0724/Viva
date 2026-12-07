@@ -1,5 +1,6 @@
 import type { AgentInfo } from './agent-info.ts'
 import type { ConversationContext } from './conversation-context.ts'
+import type { MessageQuote } from './message-quote.ts'
 
 /**
  * Maximum trailing messages included in a conversation snapshot, tail history load, or rendered `#thread`.
@@ -13,7 +14,7 @@ export interface StreamMark { streamGeneration: string, eventCursor: number }
 export interface ConversationSnapshot {
   id: string, updatedAt: number, createdAt: number, parentId: string | null
   messages: readonly { role: string, text: string, receipt?: { ms: number, tools: number, thoughts: number, stopReason: string } | null,
-    images?: readonly { id: string }[], key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }[]
+    images?: readonly { id: string }[], quote?: MessageQuote, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }[]
   /** Number of persisted messages in this segment before `messages[0]`. */
   offset?: number
   /** Total persisted messages in this segment (`offset + messages.length`). */

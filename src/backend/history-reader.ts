@@ -91,7 +91,7 @@ export function readerQueries(db: DatabaseSync, reviewTopic: (topicId: unknown) 
   function messagesByIds(places: readonly Place[]) {
     if (!places.length) return []
     const named = Object.fromEntries(places.map((place, i) => [`m${i}`, place.id]))
-    const rows = db.prepare(`SELECT id, conversation_id, seq, role, text, receipt, images, source_key, source_id, session_id, created_at, foreground_only,
+    const rows = db.prepare(`SELECT id, conversation_id, seq, role, text, receipt, images, quote, source_key, source_id, session_id, created_at, foreground_only,
       (SELECT state FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages
       WHERE id IN (${Object.keys(named).map((key) => `:${key}`).join(', ')})`).all(named) as Row[]
     const byId = new Map(rows.map((row) => [row.id, row]))
@@ -104,7 +104,7 @@ export function readerQueries(db: DatabaseSync, reviewTopic: (topicId: unknown) 
         ...(row.foreground_only ? { foregroundOnly: true as const } : {}),
         ...(typeof row.session_id === 'string' ? { sessionId: row.session_id } : {}),
         ...delivery,
-        receipt: row.receipt ? JSON.parse(row.receipt) : null, ...(row.images ? { images: JSON.parse(row.images) } : {}), at: row.created_at,
+        receipt: row.receipt ? JSON.parse(row.receipt) : null, ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: JSON.parse(row.quote) } : {}), at: row.created_at,
       }] : []
     })
   }

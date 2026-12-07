@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto'
 const MAX_TEXT_CHARS = 20_000
 type SelectionOps = {
   select: (conversation: Conversation) => void
-  forkAgent: (request: { words: string, occurrence: number }) => Promise<{ ok: true, info: StartedAgent } | { ok: false, reason: string }>
+  forkAgent: (request: { words: string, occurrence: number, sourceId?: string }) => Promise<{ ok: true, info: StartedAgent } | { ok: false, reason: string }>
   switchAgent: (sessionId: string | null, cwd?: string | null) => Promise<StartedAgent>
 }
 type SelectSession = <T>(work: (ops: SelectionOps) => Promise<T>) => Promise<T>
@@ -67,7 +67,7 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
     const isNewSource = !reusedSource
     return selectSession(async ({ forkAgent, switchAgent, select }) => {
       const kept = stored.messages.slice(0, keep)
-      const forked = await forkAgent({ words, occurrence })
+      const forked = await forkAgent({ words, occurrence, ...(original.sourceId ? { sourceId: original.sourceId } : {}) })
       if (!forked.ok && forked.reason !== 'missing') return { ok: false, problem: REWIND_PROBLEMS[forked.reason] ?? t("main.rewind-ipc.could.not.return.there", { reason: forked.reason }) }
       const carry = !forked.ok ? await deps.rebuild?.(previous, kept) : null
       if (!forked.ok && !carry) return { ok: false, problem: REWIND_PROBLEMS[forked.reason] }
@@ -78,7 +78,7 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
         const next = db.save(
           // Going back stays in the topic, even from its first segment (which has no parent to take it from).
           draft,
-          [...kept, { role: 'user', text, receipt: null, sourceId }],
+          [...kept, { role: 'user', text, receipt: null, sourceId, ...(original.quote ? { quote: original.quote } : {}) }],
           { copy: { from: previous.id, count: keep } },
         )
         db.fold(previous.id, { into: next.id, at: keep })
@@ -94,7 +94,7 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
       const messages = db.sliceMessages(next.id, offset, keep)
       return { ok: true, info: { ...started, conversationId: next.id },
         conversation: { id: next.id, messages, ...(offset > 0 ? { offset, total: keep } : {}), ...withRecords(next.id) },
-        folds: db.foldsOf(next.id), sourceId, ...(isNewSource ? { newSource: true } : {}) }
+        folds: db.foldsOf(next.id), sourceId, ...(isNewSource ? { newSource: true } : {}), ...(original.quote ? { quote: original.quote } : {}) }
     })
   }
 

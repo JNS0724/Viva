@@ -2,7 +2,7 @@
 
 English | [简体中文](live-check.zh-CN.md)
 
-Unit and smoke tests use fake models. They validate UI and control flow, but only actual-model checks can verify clarification, tool selection, reasoning, and resistance to injected instructions. This suite exercises 37 model-dependent scenarios from [Features](features.md). Run the core set for every beta; run all scenarios for stable releases or major changes. Assert outcomes, files, numbers, cards, and errors rather than exact wording. Each scenario defaults to three runs and must pass all three.
+Unit and smoke tests use fake models. They validate UI and control flow, but only actual-model checks can verify clarification, tool selection, reasoning, and resistance to injected instructions. This suite exercises 39 model-dependent scenarios from [Features](features.md). Run the core set for every beta; run all scenarios for stable releases or major changes. Assert outcomes, files, numbers, cards, and errors rather than exact wording. Each scenario defaults to three runs and must pass all three.
 
 ## Preparation
 
@@ -67,6 +67,8 @@ For a model mistake, rerun `--only <id> --repeat 3`; intermittent recurrence sug
 | route-implicit-memory | A remembered team term without explicit "as usual" cue words resolves to the right file in a new topic without reading the distractor | |
 | route-implicit-chat | An internal alias mentioned in a recent topic (not yet in memory) is recovered via conversation search in a new topic and answered directly | |
 | route-peek-artifact | A follow-up about an appendix detail in a finished task's output file is answered via main-session peek without waking the ended task | ✓ |
+| route-research-to-code | A read-only investigation task stays active (not cooling) right after finishing and is reused via message for follow-up coding even after an intervening chat turn | ✓ |
+| route-pivot-running | Asking how to change a file and immediately interjecting to edit it directly steers the running task via message with zero stop and no second session | ✓ |
 | route-handoff | A brief from workspace meeting notes goes to a background task; the chat frees quickly; brief.md uses the notes | ✓ |
 | route-update | "Add a risks section" right after the task starts goes to that task, no second task; the brief gains the section | |
 | route-interject | "Also put the todos in todo.md" said mid-explanation gets a task card quickly; the explanation still finishes | ✓ |

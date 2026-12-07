@@ -1,5 +1,6 @@
 import { t } from '../shared/i18n/translate.ts'
 import { MAX_MESSAGE_CHARS, MESSAGE_TOO_LONG } from '../shared/text-limits.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import type { QuestionAnswer } from '../shared/question-answer.ts'
 import { isBusy } from './state.ts'
 import { setupView } from './selectors.ts'
@@ -49,9 +50,9 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
    * as a new question (not into a running turn).
    * @returns {boolean} false when the agent can't take it now
    */
-  function ask(text: string, { via = null as string | null, images = [] as Array<{ id: string }>, sourceId, newSource = false, onRejected }: {
+  function ask(text: string, { via = null as string | null, images = [] as Array<{ id: string }>, sourceId, newSource = false, quote, onRejected }: {
     via?: string | null, images?: Array<{ id: string }>, sourceId?: string, newSource?: boolean,
-    onRejected?: () => void,
+    quote?: MessageQuote, onRejected?: () => void,
   } = {}): boolean {
     if (text.length > MAX_MESSAGE_CHARS) {
       showToast(MESSAGE_TOO_LONG)
@@ -59,43 +60,43 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
     }
     if ((!text && !images.length) || setupView(getState().info) || selectionPending()) return false
     if (getState().phase === 'stopping' || getState().stopUnconfirmed) return false
-    if (images.length) return askWithImages(text, images, via, onRejected)
-    if (isBusy(getState())) return sourceId && !newSource ? false : steer(text, via, sourceId)
+    if (images.length) return askWithImages(text, images, via, quote, onRejected)
+    if (isBusy(getState())) return sourceId && !newSource ? false : steer(text, via, sourceId, quote)
     const origin = context(), epoch = ++sendEpoch
     beforePrompt()
     const operation = sourceId ?? globalThis.crypto.randomUUID()
     const turnId = crypto.randomUUID()
-    dispatch({ type: 'user_prompt', text, at: now(), via, sourceId: operation, turnId })
+    dispatch({ type: 'user_prompt', text, at: now(), via, ...(quote ? { quote } : {}), sourceId: operation, turnId })
     const onError = sourceId ? promptFailed(origin, epoch) : promptRejected(origin, epoch, operation, onRejected)
-    api.prompt(text, undefined, sourceId && !newSource ? [sourceId] : operation, turnId)
+    api.prompt(text, undefined, sourceId && !newSource ? [sourceId] : operation, turnId, quote)
       .then(promptFinished(origin, epoch, [operation]), onError)
     return true
   }
 
   /** A question with pictures: only as the next question of the conversation on screen. */
-  function askWithImages(text: string, images: Array<{ id: string }>, via: string | null, onRejected?: () => void) {
+  function askWithImages(text: string, images: Array<{ id: string }>, via: string | null, quote?: MessageQuote, onRejected?: () => void) {
     if (isBusy(getState())) {
       showToast(t("app.the.assistant.is.working.send.images.after"))
       return false
     }
-    return sendNewPrompt(text, images, via, onRejected)
+    return sendNewPrompt(text, images, via, quote, onRejected)
   }
 
-  function sendNewPrompt(text: string, images: Array<{ id: string }>, via: string | null, onRejected?: () => void) {
+  function sendNewPrompt(text: string, images: Array<{ id: string }>, via: string | null, quote?: MessageQuote, onRejected?: () => void) {
     beforePrompt()
     const origin = context(), epoch = ++sendEpoch
     // Kept just now (here, or on the desktop island): shown even if the folder was emptied earlier.
     for (const { id } of images) keepPicture(id)
     const operation = globalThis.crypto.randomUUID()
     const turnId = crypto.randomUUID()
-    dispatch({ type: 'user_prompt', text, at: now(), via, images, sourceId: operation, turnId })
-    api.prompt(text, images, operation, turnId)
+    dispatch({ type: 'user_prompt', text, at: now(), via, images, ...(quote ? { quote } : {}), sourceId: operation, turnId })
+    api.prompt(text, images, operation, turnId, quote)
       .then(promptFinished(origin, epoch, [operation]), promptRejected(origin, epoch, operation, onRejected))
     return true
   }
 
   /** Words said as a turn was ending: sent as the next question once it has ended. */
-  let afterTurn: Array<{ text: string, id: string | undefined, operation: string, origin: ConversationContext, epoch: number, firstDelivery: boolean }> = []
+  let afterTurn: Array<{ text: string, id: string | undefined, operation: string, origin: ConversationContext, epoch: number, firstDelivery: boolean, quote?: MessageQuote }> = []
   let sendEpoch = 0
 
   function clearAfterTurn() {
@@ -109,13 +110,13 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
    * Should that turn have just ended, the words go as the next question; should they not get through at all,
    * they stay in the thread marked as not sent.
    */
-  function steer(text: string, via: string | null, operation: string = globalThis.crypto.randomUUID()) {
-    dispatch({ type: 'user_steer', text, via, sourceId: operation })
+  function steer(text: string, via: string | null, operation: string = globalThis.crypto.randomUUID(), quote?: MessageQuote) {
+    dispatch({ type: 'user_steer', text, via, ...(quote ? { quote } : {}), sourceId: operation })
     // The words just said, the last message now (user_steer above).
     const id = getState().messages.at(-1)?.id
     const epoch = sendEpoch, origin = context()
     let delivery: 'pending' | 'not-sent' | 'sent' = 'pending'
-    api.steer(text, operation)
+    api.steer(text, operation, quote)
       .then((result) => {
         delivery = result.delivery ?? (result.ok ? 'sent' : result.reason === 'idle' ? 'not-sent' : 'pending')
         if (result.ok) { dispatch({ type: 'steer_delivery', sourceId: operation, delivery }); return }
@@ -124,8 +125,8 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
         // An explicit host not-sent receipt authorizes the original alias's
         // first native delivery; accepted sources retain canonical replay.
         const firstDelivery = result.delivery === 'not-sent'
-        if (isBusy(getState())) afterTurn = [...afterTurn, { text, id, operation, origin, epoch, firstDelivery }]
-        else resend(text, firstDelivery ? operation : [operation])
+        if (isBusy(getState())) afterTurn = [...afterTurn, { text, id, operation, origin, epoch, firstDelivery, ...(quote ? { quote } : {}) }]
+        else resend(text, firstDelivery ? operation : [operation], origin, ++sendEpoch, quote)
       })
       .catch((err) => {
         const retained = getState().messages.find(message => message.sourceId === operation)
@@ -136,11 +137,11 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
     return true
   }
 
-  function resend(text: string, operation: string | string[], origin = context(), epoch = ++sendEpoch) {
+  function resend(text: string, operation: string | string[], origin = context(), epoch = ++sendEpoch, quote?: MessageQuote) {
     const turnId = crypto.randomUUID()
     dispatch({ type: 'steer_resent', at: now(), turnId })
     if (typeof operation === 'string') dispatch({ type: 'steer_delivery', sourceId: operation, delivery: 'pending' })
-    api.prompt(text, undefined, operation, turnId)
+    api.prompt(text, undefined, operation, turnId, quote)
       .then(result => {
         const sources = typeof operation === 'string' ? [operation] : operation
         promptFinished(origin, epoch, sources)(result)
@@ -162,12 +163,12 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
     for (let index = 0; index < pending.length;) {
       const next = pending[index]!
       if (next.firstDelivery) {
-        resend(next.text, next.operation, origin, epoch)
+        resend(next.text, next.operation, origin, epoch, next.quote)
         index++
       } else {
-        const end = pending.findIndex((item, at) => at > index && item.firstDelivery)
+        const end = pending.findIndex((item, at) => at > index && (item.firstDelivery || Boolean(item.quote) || Boolean(next.quote)))
         const group = pending.slice(index, end < 0 ? pending.length : end)
-        resend(group.map(item => item.text).join('\n\n'), group.map(item => item.operation), origin, epoch)
+        resend(group.map(item => item.text).join('\n\n'), group.map(item => item.operation), origin, epoch, group.length === 1 ? group[0]?.quote : undefined)
         index += group.length
       }
     }

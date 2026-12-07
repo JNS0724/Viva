@@ -38,6 +38,7 @@ export function withCurrentKept(state: State, at = Date.now()): State['earlier']
     ...(offset > 0 ? { offset } : {}),
     messages: state.messages.map((message: ThreadMessage, seq: number) => ({
       seq: offset + seq, role: message.role, text: message.text, receipt: message.receipt ?? null, at, ...(message.images ? { images: message.images } : {}),
+      ...(message.quote ? { quote: message.quote } : {}),
       ...(message.streamKey ? { key: message.streamKey } : {}),
     })),
     records: state.records,

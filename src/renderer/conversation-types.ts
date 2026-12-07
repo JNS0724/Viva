@@ -1,4 +1,5 @@
 import type { QuestionAnswer } from '../shared/question-answer.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import type { ModelCallSummary } from '../shared/trace.ts'
 
 export interface StreamBlock { index: number, text: string }
@@ -14,6 +15,7 @@ export interface ConversationMessage extends StreamText {
   receipt?: TurnReceipt | null
   restored?: boolean
   images?: readonly { id: string }[]
+  quote?: MessageQuote
   via?: string | null
   steered?: boolean
   failed?: boolean
@@ -99,10 +101,10 @@ export interface ForegroundWaits {
 
 /** Only conversation payloads. Task identity and stream order belong to separate task actions. */
 export interface ConversationPayloads {
-  user_prompt: { text: string, sourceId?: string, at: number, via?: string | null, images?: readonly { id: string }[], turnId?: string }
+  user_prompt: { text: string, sourceId?: string, at: number, via?: string | null, images?: readonly { id: string }[], quote?: MessageQuote, turnId?: string }
   prompt_persisted: { sourceId: string }
   prompt_retracted: { sourceId: string }
-  user_steer: { text: string, sourceId?: string, streamKey?: string, via?: string | null }
+  user_steer: { text: string, sourceId?: string, streamKey?: string, via?: string | null, quote?: MessageQuote }
   user_steer_retracted: { streamKey: string }
   steer_failed: { id: string | undefined }
   steer_delivery: { sourceId: string, delivery: 'pending' | 'not-sent' | 'sent' }

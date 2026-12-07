@@ -811,6 +811,151 @@ const routePeekArtifact: LiveScenario = {
   },
 }
 
+const routeResearchToCode: LiveScenario = {
+  id: 'route-research-to-code',
+  title: '只读背景调查后继续写代码：无文件写入的调查任务不直接冷却，隔一轮后再写代码仍复用原会话不重开',
+  feature: '后台任务',
+  core: true,
+  async run(ctx) {
+    const { win, expect, tag } = ctx
+    const dir = `research-${tag}`
+    const ruleCode = `RL-${clearDigits(4)}`
+    writeWorkspace(
+      ctx,
+      `${dir}/rules.md`,
+      `# 限额改造规则\n\n- 单笔限额 \`maxAmount\` 从 5000 调整为 8000。\n- 超限时校验器返回 \`{ ok: false, code: 'LIMIT_EXCEEDED', rule: '${ruleCode}' }\`。\n`,
+    )
+    writeWorkspace(ctx, `${dir}/config.json`, JSON.stringify({ maxAmount: 5000, currency: 'CNY' }, null, 2) + '\n')
+    writeWorkspace(
+      ctx,
+      `${dir}/validator.js`,
+      `export function validateTransfer(amount, cfg) {\n  if (amount > cfg.maxAmount) return { ok: false, code: 'TOO_LARGE' }\n  return { ok: true }\n}\n`,
+    )
+    await fresh(win)
+    const before = await cardCount(ctx)
+    const sinceInvestigate = Date.now()
+    await ask(
+      win,
+      `先帮我做个背景调查：把 ${dir} 目录里的 rules.md、config.json 和 validator.js 都读一遍，梳理清楚当前的限额校验逻辑和需要改动的地方，只做调查分析，不要修改任何文件。`,
+      { permission: 'allow' },
+    )
+    const agentMsgsAfterStart: number = await run(win, `document.querySelectorAll('#thread .msg-agent').length`)
+    const card = await newCard(ctx, before, 10_000)
+    const investigateNumbers = summary(ctx, sinceInvestigate)
+    expect(card !== null && actionsOf(investigateNumbers.routed).some((a) => a.kind === 'start'), 'investigation should start a background task', brief(investigateNumbers))
+    if (!card) return
+    await waitForTaskAndReport(ctx, card.id, agentMsgsAfterStart)
+
+    const untouched = readFile(ctx, `${dir}/validator.js`) ?? ''
+    expect(untouched.includes('TOO_LARGE') && !untouched.includes('LIMIT_EXCEEDED'), 'investigation run should not modify validator.js', clip(untouched, 200))
+
+    // Verify the zero-artifact investigation task stays in 近期活跃 (not 已冷却) on the 后台 page.
+    await run(win, `${CARDS}.find((c) => c.dataset.task === ${JSON.stringify(card.id)})?.click()`)
+    await until(win, `document.querySelector('#tasks-page .tp-main')?.dataset.task === ${JSON.stringify(card.id)}`, 'task detail page open')
+    const uiGroup: string | null = await run(win, `(() => {
+      const side = document.querySelector('#tasks-page .tp-side')
+      const title = document.querySelector('#tasks-page .tp-title')?.textContent?.replace(/^#/, '') ?? ''
+      if (!side) return null
+      let group = null
+      for (const child of side.children) {
+        if (child.classList.contains('tp-group')) {
+          group = child.firstChild?.textContent?.trim() ?? child.textContent?.trim() ?? null
+        } else if (child.classList.contains('tp-row')) {
+          const name = child.querySelector('.tp-name')?.textContent?.trim() ?? ''
+          if (child.getAttribute('aria-current') === 'page' || (title && name === title)) return group
+        }
+      }
+      return null
+    })()`)
+    expect(uiGroup === '近期活跃' || uiGroup === 'Active', 'zero-artifact investigation task should stay active (not cooling) right after finishing', { uiGroup })
+    await escape(win)
+
+    // Advance one intervening chat turn so justReported (ago === 0) is no longer true.
+    await ask(win, '顺便用一句话解释什么是幂等性。')
+
+    const cardsBeforeCode = await cardCount(ctx)
+    const sinceCode = Date.now()
+    await ask(
+      win,
+      `好，基于刚才对 ${dir} 的背景调查，现在直接帮我把 ${dir}/config.json 和 ${dir}/validator.js 按调查结论改好。`,
+      { permission: 'allow' },
+    )
+    const codeNumbers = summary(ctx, sinceCode)
+    const codeActions = actionsOf(codeNumbers.routed)
+    expect(codeActions.some((a) => a.kind === 'message' && a.taskId === card.id), 'follow-up coding should reuse the investigation session via message', { card: card.id, ...brief(codeNumbers) })
+    expect(!codeActions.some((a) => a.kind === 'start'), 'should not start a new background session for coding after investigation', brief(codeNumbers))
+    expect(!codeActions.some((a) => a.kind === 'stop'), 'should not stop the investigation task', brief(codeNumbers))
+    expect(await cardCount(ctx) === cardsBeforeCode, 'task card count should stay at 1', { before: cardsBeforeCode, after: await cardCount(ctx) })
+
+    const updatedValidator = await fileFromTask(ctx, `${dir}/validator.js`, (text) => text.includes('LIMIT_EXCEEDED') && text.includes(ruleCode))
+    const updatedConfig = await fileFromTask(ctx, `${dir}/config.json`, (text) => text.includes('8000'))
+    expect(Boolean(updatedValidator?.includes('LIMIT_EXCEEDED') && updatedValidator.includes(ruleCode)), 'reused session should update validator.js with LIMIT_EXCEEDED and ruleCode', clip(updatedValidator ?? '(missing)', 300))
+    expect(Boolean(updatedConfig?.includes('8000')), 'reused session should update config.json maxAmount to 8000', clip(updatedConfig ?? '(missing)', 200))
+    keep(ctx, 'numbers', { uiGroup, ruleCode, investigate: brief(investigateNumbers), code: brief(codeNumbers) })
+    await ctx.shot('route-research-to-code')
+  },
+}
+
+const routePivotRunning: LiveScenario = {
+  id: 'route-pivot-running',
+  title: '先问怎么改、紧接着插话「直接帮我改」：用 message 原地转向运行中任务，不 stop 关旧重开第二会话',
+  feature: '工作中插话',
+  core: true,
+  async run(ctx) {
+    const { win, expect, tag } = ctx
+    const dir = `pivot-${tag}`
+    const verCode = `CSV-${clearDigits(4)}`
+    writeWorkspace(
+      ctx,
+      `${dir}/spec.md`,
+      `# CSV 格式化改造规范\n\n- 字段包含逗号或双引号时，用双引号包裹并将内部双引号转义为两个双引号。\n- 输出首行固定为 \`code,name,tag\`。\n- 导出常量 \`FORMAT_VERSION = '${verCode}'\`。\n`,
+    )
+    writeWorkspace(
+      ctx,
+      `${dir}/formatter.js`,
+      `export const FORMAT_VERSION = 'v0'\nexport function formatRows(rows) {\n  return rows.map((r) => [r.code, r.name, r.tag].join(',')).join('\\n')\n}\n`,
+    )
+    writeWorkspace(
+      ctx,
+      `${dir}/sample.json`,
+      JSON.stringify([{ code: 'A1', name: 'Alpha, Inc.', tag: 'vip "top"' }], null, 2) + '\n',
+    )
+    await fresh(win)
+    const before = await cardCount(ctx)
+    const since = Date.now()
+
+    await submit(win, `帮我仔细分析一下 ${dir} 里的 formatter.js 照 spec.md 和 sample.json 应该怎么改、有哪些边界情况，先给出改造方案。`)
+    const card = await newCard(ctx, before, LIVE_TURN_MS)
+    expect(card !== null, 'first request should start the analysis task before pivoting')
+    if (!card) return
+    await submit(win, `不用只分析了，直接帮我把 ${dir}/formatter.js 改好吧。`)
+
+    const deadline = Date.now() + LIVE_TURN_MS
+    while (Date.now() < deadline) {
+      await settle(win, { permission: 'allow' })
+      const cur = routedSince(ctx, since)
+      if (cur.length >= 2 && cur.every((item) => item.status === 'decided')) break
+      await wait(POLL_MS)
+    }
+
+    const numbers = summary(ctx, since)
+    const actions = actionsOf(numbers.routed)
+    const starts = actions.filter((a) => a.kind === 'start')
+    const stops = actions.filter((a) => a.kind === 'stop')
+    const messages = actions.filter((a) => a.kind === 'message')
+    expect(numbers.routed.length >= 2, 'both user requests should be routed', brief(numbers))
+    expect(starts.length === 1, 'only one background session should be opened across both requests', { starts: starts.length, ...brief(numbers) })
+    expect(stops.length === 0, 'the running analysis task should not be stopped and replaced', { stops: stops.length, ...brief(numbers) })
+    expect(messages.some((a) => a.taskId === card.id), 'the second request should steer the running analysis task in-place via message', { card: card.id, messages, ...brief(numbers) })
+    expect(await cardCount(ctx) === before + 1, 'exactly one task card should exist', { before, after: await cardCount(ctx) })
+
+    const updated = await fileFromTask(ctx, `${dir}/formatter.js`, (text) => text.includes(verCode) && /code[^\n]*name[^\n]*tag/.test(text))
+    expect(Boolean(updated?.includes(verCode) && /code[^\n]*name[^\n]*tag/.test(updated)), 'the steered task should directly edit formatter.js per spec.md', clip(updated ?? '(missing)', 300))
+    keep(ctx, 'numbers', { verCode, starts: starts.length, stops: stops.length, messages: messages.length, ...brief(numbers) })
+    await ctx.shot('route-pivot-running')
+  },
+}
+
 export const ROUTING_SCENARIOS: readonly LiveScenario[] = [
   routeReply,
   routePeek,
@@ -821,6 +966,8 @@ export const ROUTING_SCENARIOS: readonly LiveScenario[] = [
   routeImplicitMemory,
   routeImplicitChat,
   routePeekArtifact,
+  routeResearchToCode,
+  routePivotRunning,
   routeHandoff,
   routeUpdate,
   routeInterject,

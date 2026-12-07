@@ -82,7 +82,7 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   getSnapshot: (options) => ipcRenderer.invoke('agent:snapshot', ...options ? [options] : []),
   waits: () => ipcRenderer.invoke('agent:waits'),
   /** @param {{ id: string }[]} [images] pictures kept by keepImage, sent with the words */
-  prompt: (text, images = [], operation = undefined, turnId = undefined) => ipcRenderer.invoke('agent:prompt', text, images, operation, turnId),
+  prompt: (text, images = [], operation = undefined, turnId = undefined, quote = undefined) => ipcRenderer.invoke('agent:prompt', text, images, operation, turnId, quote),
   /** A pasted or dropped picture into the pictures folder: { id, mimeType, size } (main/image-store.js). */
   keepImage: (bytes) => ipcRenderer.invoke('images:keep', bytes),
   /** Settings' 贴过的图片: its size and place; open, empty or move it. */
@@ -93,7 +93,7 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   clearImages: () => ipcRenderer.invoke('images:clear'),
   moveImages: () => ipcRenderer.invoke('images:move'),
   /** Words for the turn that is running (viva-steer): { ok, reason? }. */
-  steer: (text, operation) => ipcRenderer.invoke('agent:steer', text, operation),
+  steer: (text, operation = undefined, quote = undefined) => ipcRenderer.invoke('agent:steer', text, operation, quote),
   cancel: (target) => ipcRenderer.invoke('agent:cancel', target),
   recover: () => ipcRenderer.invoke('agent:recover'),
   newSession: () => ipcRenderer.invoke('agent:new-session'),

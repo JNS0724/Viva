@@ -60,6 +60,7 @@ export const testLevels = {
     'column-resize',
     'commands',
     'composer-draft',
+    'message-quote',
     'config-actions',
     'config-channel',
     'conversation-actions',

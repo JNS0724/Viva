@@ -6,7 +6,7 @@ import type { ProposalCard, ProposalDraft } from './proposal-types.ts'
 import type { CapabilityTab, ImportKind, ImportScanView, ImportSourceView } from './capability-types.ts'
 
 type Info = AgentInfo
-type SavedMessage = Pick<ThreadMessage, 'role' | 'text' | 'receipt' | 'images' | 'sourceId' | 'delivery'> & { key?: string }
+type SavedMessage = Pick<ThreadMessage, 'role' | 'text' | 'receipt' | 'images' | 'quote' | 'sourceId' | 'delivery'> & { key?: string }
 type ReadConversation = { id: string, messages: readonly SavedMessage[], offset?: number, total?: number, records?: readonly unknown[], updatedAt?: number, parentId?: string | null, createdAt?: number | null }
 type Settings = Partial<State['settings']>
 type Review = State['review']
@@ -80,6 +80,8 @@ export interface ActionPayloads extends ConversationPayloads {
   toggle_drawer: {}
   toggle_island: {}
   close_island: {}
+  quote_set: { quote: import('../shared/message-quote.ts').MessageQuote }
+  quote_clear: {}
   hub_close: {}
   earlier_loading: {}
   earlier_loaded: { segments: readonly Segment[], hasMore: boolean }

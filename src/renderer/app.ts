@@ -6,6 +6,7 @@ import { createThemeActions } from './theme-actions.ts'
 import type { ThemePreference } from '../shared/theme.ts'
 import { icon } from './view/icons.ts'
 import { withFiles } from '../shared/attachments.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import { IMAGE_TYPES } from '../shared/images.ts'
 import { MAX_MESSAGE_CHARS, MESSAGE_TOO_LONG } from '../shared/text-limits.ts'
 import { createDraftImages } from './draft-images.ts'
@@ -53,6 +54,7 @@ import { takeReaderControl } from './view/scroll-follow.ts'
 import { attachTurnRail } from './view/turn-rail.ts'
 import { attachStars } from './view/star-buttons.ts'
 import { openEarlierRow } from './view/earlier.ts'
+import { replyQuoteFor } from './view/quote.ts'
 import { createResumeActions } from './resume-actions.ts'
 import { createReviewActions } from './review-actions.ts'
 import { isStarred, placeOf } from './stars.ts'
@@ -562,6 +564,24 @@ const handlers = {
   resetColumn: () => column.reset(),
   submitTaskAnswer: taskActions.submitTaskAnswer,
   skipTaskQuestion: taskActions.skipTaskQuestion,
+  quoteMessage(messageId: string) {
+    const quote = replyQuoteFor(state, messageId)
+    if (!quote) return
+    dispatch({ type: 'quote_set', quote })
+    dom.input.focus()
+  },
+  quoteReply(quote: MessageQuote) {
+    dispatch({ type: 'quote_set', quote })
+    dom.input.focus()
+  },
+  clearQuote() {
+    dispatch({ type: 'quote_clear' })
+    dom.input.focus()
+  },
+  jumpToQuoted(messageId: string) {
+    const row = dom.thread.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`)
+    if (row) revealRow(row)
+  },
   send() {
     if (state.initialization.status !== 'ready' || state.phase === 'stopping'
       || state.stopUnconfirmed || api && !composerDraft?.ready()) return
@@ -569,10 +589,12 @@ const handlers = {
     if (dom.input.value.trim().length > MAX_MESSAGE_CHARS) return historyActions.showToast(MESSAGE_TOO_LONG)
     const text = dom.input.value.trim()
     const sentDraft = composerDraft?.snapshot()
+    const sentQuote = state.quote
     const clearDraft = () => {
       dom.input.value = ''
       draftImages.clear()
       composerFiles = []; composerError = null; sharedFiles.hidden = true
+      if (state.quote) dispatch({ type: 'quote_clear' })
     }
     if (state.question) {
       if (!text) return
@@ -586,9 +608,10 @@ const handlers = {
         if (sentDraft && (!composerDraft?.ready() || composerDraft.snapshot()?.key !== sentDraft.key)) return
         if (dom.input.value.trim() || draftImages.list().length || composerFiles.length) return
         applyDraftFields({ text: sentText, files: sentFiles, images: sentImages, error: null })
+        if (sentQuote && !state.quote) dispatch({ type: 'quote_set', quote: sentQuote })
         composerDraft?.changed()
       }
-      if (ask(withFiles(text, composerFiles.map(file => file.path)), { images: sentImages, onRejected: restoreDraft })) clearDraft()
+      if (ask(withFiles(text, composerFiles.map(file => file.path)), { images: sentImages, ...(sentQuote ? { quote: sentQuote } : {}), onRejected: restoreDraft })) clearDraft()
     }
     dom.composer.dataset.attachments = String(composerFiles.length + draftImages.list().length)
     composerDraft?.changed()
@@ -903,6 +926,7 @@ function closeTopmost() {
   else if (state.drawer === 'trace' && state.traceDetail) traceActions?.close()
   else if (state.picker) dispatch({ type: 'picker_close' })
   else if (state.drawer && getComputedStyle(dom.drawer).position === 'absolute') dispatch({ type: 'close_drawer' })
+  else if (state.quote) dispatch({ type: 'quote_clear' })
 }
 
 function wireDismissal(target: Document = document) {

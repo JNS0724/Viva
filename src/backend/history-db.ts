@@ -71,6 +71,8 @@ const SCHEMA = `
     created_at INTEGER NOT NULL,
     -- The pictures pasted with a question, as JSON [{ id }] (shared/images.ts); the files are in the pictures folder.
     images TEXT,
+    -- Quoted assistant reply metadata for a user message, as JSON (shared/message-quote.ts).
+    quote TEXT,
     source_id TEXT,
     source_key TEXT,
     foreground_only INTEGER NOT NULL DEFAULT 0,
@@ -191,6 +193,7 @@ const toRecord = (row: Row): ReportRecord => ({ reportId: row.report_id, at: Num
 const toMessage = (row: Row): StoredMessage => ({
   role: row.role, text: row.text, receipt: row.receipt ? JSON.parse(row.receipt) : null,
   ...(row.images ? { images: JSON.parse(row.images) } : {}),
+  ...(row.quote ? { quote: JSON.parse(row.quote) } : {}),
   ...(typeof row.source_id === 'string' ? { sourceId: row.source_id } : {}),
   ...(row.delivery === 'pending' ? { delivery: 'pending' as const } : row.delivery === 'not-sent' ? { delivery: 'not-sent' as const } : {}),
   ...(typeof row.source_key === 'string' ? { key: row.source_key } : {}),
@@ -241,6 +244,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     if (!names.has('source_key')) db.exec('ALTER TABLE messages ADD COLUMN source_key TEXT')
     if (!names.has('foreground_only')) db.exec('ALTER TABLE messages ADD COLUMN foreground_only INTEGER NOT NULL DEFAULT 0')
     if (!names.has('source_id')) db.exec('ALTER TABLE messages ADD COLUMN source_id TEXT')
+    if (!names.has('quote')) db.exec('ALTER TABLE messages ADD COLUMN quote TEXT')
   })
   db.exec(COUNT_MESSAGE_IDS)
   // Prompts still in `'queued'` never began native dispatch before the previous process exited; recover them as retryable not-sent.
@@ -260,13 +264,21 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
       ON CONFLICT (id) DO UPDATE SET title = :title, updated_at = :updatedAt,
         session_id = :sessionId, mode = :mode, model = :model, cwd = :cwd`),
     topicOf: db.prepare('SELECT topic_id FROM conversations WHERE id = ?'),
-    storedMessage: db.prepare('SELECT role, text, images, source_key, source_id, session_id, foreground_only FROM messages WHERE conversation_id = ? AND seq = ?'),
+    storedMessage: db.prepare('SELECT role, text, images, quote, source_key, source_id, session_id, foreground_only FROM messages WHERE conversation_id = ? AND seq = ?'),
     dropMessage: db.prepare('DELETE FROM messages WHERE conversation_id = ? AND seq = ?'),
     dropStar: db.prepare('DELETE FROM stars WHERE conversation_id = ? AND seq = ?'),
     messageById: db.prepare(`SELECT m.id, m.conversation_id, m.seq, c.deleted_at FROM messages m
       JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?`),
     messageAt: db.prepare(`SELECT m.id, m.conversation_id, m.seq, c.deleted_at FROM messages m
       JOIN conversations c ON c.id = m.conversation_id WHERE m.conversation_id = ? AND m.seq = ?`),
+    messageLinkByKey: db.prepare(`SELECT m.id, m.seq, m.role FROM messages m
+      JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.conversation_id = ? AND m.source_key = ? AND c.deleted_at IS NULL
+      ORDER BY m.seq DESC LIMIT 1`),
+    messageLinkBySeq: db.prepare(`SELECT m.id, m.seq, m.role FROM messages m
+      JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.conversation_id = ? AND m.seq = ? AND c.deleted_at IS NULL
+      LIMIT 1`),
     nearest: db.prepare('SELECT seq FROM messages WHERE conversation_id = ? ORDER BY abs(seq - ?), seq LIMIT 1'),
     segmentRow: db.prepare('SELECT id, deleted_at FROM conversations WHERE id = ?'),
     purgedConversation: db.prepare('SELECT 1 FROM deleted_conversations WHERE id = ?'),
@@ -274,19 +286,19 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     segmentsBefore: db.prepare(`SELECT * FROM conversations WHERE deleted_at IS NULL AND folded_into IS NULL AND id != 'legacy-feed-archive'
       AND (created_at < :createdAt OR (created_at = :createdAt AND rowid < :rowid))
       ORDER BY created_at DESC, rowid DESC LIMIT :limit`),
-    timelineMessages: db.prepare(`SELECT id, seq, role, text, receipt, images, source_key, source_id, created_at,
+    timelineMessages: db.prepare(`SELECT id, seq, role, text, receipt, images, quote, source_key, source_id, created_at,
       (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
-    messages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
+    messages: db.prepare(`SELECT role, text, receipt, images, quote, source_key, source_id, session_id,
       (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? ORDER BY seq`),
     messageCount: db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?'),
-    tailMessages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
+    tailMessages: db.prepare(`SELECT role, text, receipt, images, quote, source_key, source_id, session_id,
       (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? ORDER BY seq`),
-    sliceMessages: db.prepare(`SELECT role, text, receipt, images, source_key, source_id, session_id,
+    sliceMessages: db.prepare(`SELECT role, text, receipt, images, quote, source_key, source_id, session_id,
       (SELECT CASE WHEN p.state='queued' THEN 'pending' ELSE p.state END FROM prompt_deliveries p WHERE p.source=messages.source_id) delivery FROM messages WHERE conversation_id = ? AND seq >= ? AND seq < ? ORDER BY seq`),
     keysBefore: db.prepare('SELECT source_key FROM messages WHERE conversation_id = ? AND seq < ? AND source_key IS NOT NULL'),
-    messageBySource: db.prepare('SELECT seq, role, text, receipt, images, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_id = ? ORDER BY seq DESC LIMIT 1'),
-    messageByKey: db.prepare('SELECT seq, role, text, receipt, images, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_key = ? ORDER BY seq DESC LIMIT 1'),
-    lastMessage: db.prepare('SELECT seq, role, text, receipt, images, source_key, source_id, session_id FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT 1'),
+    messageBySource: db.prepare('SELECT seq, role, text, receipt, images, quote, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_id = ? ORDER BY seq DESC LIMIT 1'),
+    messageByKey: db.prepare('SELECT seq, role, text, receipt, images, quote, source_key, source_id, session_id FROM messages WHERE conversation_id = ? AND source_key = ? ORDER BY seq DESC LIMIT 1'),
+    lastMessage: db.prepare('SELECT seq, role, text, receipt, images, quote, source_key, source_id, session_id FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT 1'),
     updateReceipt: db.prepare('UPDATE messages SET receipt = ? WHERE conversation_id = ? AND seq = ?'),
     updateMessageSession: db.prepare('UPDATE messages SET session_id = ? WHERE conversation_id = ? AND source_id = ?'),
     updateTitle: db.prepare('UPDATE conversations SET title = ? WHERE id = ? AND title_custom = 0'),
@@ -328,11 +340,11 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     moveRecordPosition: db.prepare('UPDATE report_records SET after_seq = ? WHERE report_id = ?'),
     sidePositions: db.prepare("SELECT id, folded_at FROM conversations WHERE folded_into = ? AND fold_kind = 'side'"),
     moveSidePosition: db.prepare('UPDATE conversations SET folded_at = ? WHERE id = ?'),
-    update: db.prepare(`UPDATE messages SET role = ?, text = ?, receipt = ?, images = ?,
+    update: db.prepare(`UPDATE messages SET role = ?, text = ?, receipt = ?, images = ?, quote = ?,
       source_key = COALESCE(?, source_key), source_id = COALESCE(?, source_id) WHERE conversation_id = ? AND seq = ?`),
     nextMessageId: db.prepare(`UPDATE id_counters SET value = value + 1 WHERE name = 'messages' RETURNING value`),
-    insert: db.prepare(`INSERT INTO messages (id, conversation_id, seq, role, text, receipt, images, session_id, created_at, source_key, source_id, foreground_only)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO messages (id, conversation_id, seq, role, text, receipt, images, quote, session_id, created_at, source_key, source_id, foreground_only)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     limitToForeground: db.prepare('UPDATE messages SET foreground_only=1 WHERE conversation_id=? AND seq=?'),
     latest: db.prepare("SELECT id FROM conversations WHERE deleted_at IS NULL AND folded_into IS NULL AND id != 'legacy-feed-archive' ORDER BY updated_at DESC, rowid DESC LIMIT 1"),
     fold: db.prepare('UPDATE conversations SET folded_into = ?, folded_at = ?, fold_kind = ? WHERE id = ? AND deleted_at IS NULL'),
@@ -373,6 +385,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
       const old = previous[start], next = messages[start]
       if (old.role !== next.role || old.text !== next.text || old.receipt !== (next.receipt ? JSON.stringify(next.receipt) : null)
         || old.images !== (next.images?.length ? JSON.stringify(next.images) : null)
+        || old.quote !== (next.quote ? JSON.stringify(next.quote) : null)
         || (next.key && old.source_key !== next.key) || (next.sourceId && old.source_id !== next.sourceId)) break
       start += 1
     }
@@ -381,7 +394,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
         && (old.source_key || next.key ? old.source_key === next.key : old.text === next.text)
         && (!next.sourceId || old.source_id === next.sourceId)
         && (!old.source_id || old.text === next.text)
-        && old.images === (next.images?.length ? JSON.stringify(next.images) : null))
+        && old.images === (next.images?.length ? JSON.stringify(next.images) : null)
+        && old.quote === (next.quote ? JSON.stringify(next.quote) : null))
       if (positions) {
         sql.stageMessagePositions.run(id, start)
         sql.stageStarPositions.run(id, start)
@@ -396,15 +410,16 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     sql.trim.run(id, messages.length)
     sql.trimStars.run(id, messages.length)
     for (let seq = start; seq < messages.length; seq += 1) {
-      const { role, text, receipt, images, key, sourceId } = messages[seq]
+      const { role, text, receipt, images, quote, key, sourceId } = messages[seq]
       const json = receipt ? JSON.stringify(receipt) : null
       const pictures = images?.length ? JSON.stringify(images) : null
+      const quoteJson = quote ? JSON.stringify(quote) : null
       const kept = sql.storedMessage.get(id, seq)
       const sameMessage = kept && (!sourceId || !kept.source_id || sourceId === kept.source_id)
-        && (role !== 'user' || !kept.source_id || text === kept.text && pictures === kept.images)
+        && (role !== 'user' || !kept.source_id || text === kept.text && pictures === kept.images && quoteJson === kept.quote)
         && (key && kept.source_key ? kept.source_key === key : text.startsWith(kept.text))
       if (kept && kept.role === role && sameMessage) {
-        sql.update.run(role, text, json, pictures, key ?? null, sourceId ?? null, id, seq)
+        sql.update.run(role, text, json, pictures, quoteJson, key ?? null, sourceId ?? null, id, seq)
         continue
       }
       if (kept) {
@@ -412,9 +427,9 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
         sql.dropMessage.run(id, seq)
       }
       const copied = copy && seq < copy.count ? sql.storedMessage.get(copy.from, seq) : null
-      const origin = copied?.role === role && copied.text === text && copied.images === pictures
+      const origin = copied?.role === role && copied.text === text && copied.images === pictures && copied.quote === quoteJson
         && (!sourceId || !copied.source_id || sourceId === copied.source_id) ? copied : null
-      sql.insert.run(sql.nextMessageId.get().value, id, seq, role, text, json, pictures,
+      sql.insert.run(sql.nextMessageId.get().value, id, seq, role, text, json, pictures, quoteJson,
         origin ? origin.session_id : sessionId ?? null, at, key ?? origin?.source_key ?? null, sourceId ?? origin?.source_id ?? null, origin?.foreground_only ?? 0)
     }
   }
@@ -540,6 +555,26 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     return row ? `viva://timeline/${row.conversation_id}/${row.seq}/${row.id}` : null
   }
 
+  /**
+   * Resolves a foreground thread message id (`stream:<key>:text` or `m<seq>`) in `conversationId` to its canonical
+   * `viva://timeline/<segment>/<seq>/<id>` link, optionally restricted to a specific speaker role.
+   */
+  function messageLink(conversationId: string, messageId: string, role?: StoredMessage['role']): string | null {
+    if (!conversationId || !messageId) return null
+    let cid: string
+    try { cid = assertId(conversationId) } catch { return null }
+    if (cid === LEGACY_FEED_ARCHIVE_ID) return null
+    const stream = /^stream:(.+):text$/.exec(messageId)
+    const seq = stream ? null : /^m(\d{1,6})$/.exec(messageId)
+    const row = stream
+      ? sql.messageLinkByKey.get(cid, stream[1]) as { id: number, seq: number, role: string } | undefined
+      : seq
+        ? sql.messageLinkBySeq.get(cid, Number(seq[1])) as { id: number, seq: number, role: string } | undefined
+        : undefined
+    if (!row || (role && row.role !== role)) return null
+    return `viva://timeline/${cid}/${row.seq}/${row.id}`
+  }
+
   /** keepEmpty retains the identity of a conversation hosting standalone background tasks. */
   function save<C extends Partial<Conversation> & { id: string }>(conversation: C, input: unknown,
     { keepEmpty = false, copy, sourceSession = conversation.sessionId }: { keepEmpty?: boolean, sourceSession?: string | null, copy?: { from: string, count: number } } = {}): C | Conversation {
@@ -606,7 +641,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
       const insertAt = (seq: number, message: StoredMessage, foregroundOnly = false) => {
         const json = message.receipt ? JSON.stringify(message.receipt) : null
         const pictures = message.images?.length ? JSON.stringify(message.images) : null
-        sql.insert.run(sql.nextMessageId.get().value, id, seq, message.role, message.text, json, pictures,
+        const quoteJson = message.quote ? JSON.stringify(message.quote) : null
+        sql.insert.run(sql.nextMessageId.get().value, id, seq, message.role, message.text, json, pictures, quoteJson,
           sourceSession ?? null, at, message.key ?? null, message.sourceId ?? null, Number(foregroundOnly))
       }
       const deleteAt = (seq: number) => {
@@ -639,7 +675,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
           ensureRow()
           const json = normalized.receipt ? JSON.stringify(normalized.receipt) : null
           if (prior) {
-            sql.update.run('assistant', normalized.text, json, null, normalized.key ?? null, null, id, prior.seq)
+            sql.update.run('assistant', normalized.text, json, null, null, normalized.key ?? null, null, id, prior.seq)
             if (op.foregroundOnly) sql.limitToForeground.run(id, prior.seq)
             continue
           }
@@ -883,8 +919,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
         const createdAt = times[index]!
         const refSuffix = item.originRef ? `（${item.originRef}）` : ''
         const head = `【${item.sourceLabel}】${item.title}${refSuffix}`
-        sql.insert.run(sql.nextMessageId.get().value, id, seq++, 'user', head, null, null, null, createdAt, null, null, 1)
-        sql.insert.run(sql.nextMessageId.get().value, id, seq++, 'assistant', item.body || '（没有文字）', null, null, null, createdAt, item.key, null, 1)
+        sql.insert.run(sql.nextMessageId.get().value, id, seq++, 'user', head, null, null, null, null, createdAt, null, null, 1)
+        sql.insert.run(sql.nextMessageId.get().value, id, seq++, 'assistant', item.body || '（没有文字）', null, null, null, null, createdAt, item.key, null, 1)
       })
       return id
     })
@@ -958,7 +994,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     create, save, commit, get, getTail, sliceMessages, streamKeysBefore, workspaceOf: (id: string) => {
       const row = conversationOf(id)
       return row ? { cwd: row.cwd, sessionId: row.session_id } : null
-    }, latest, latestConversation, list, search, rename, setPinned, softDelete, restore, purgeDeleted, sessionIds, topicOf, locate, sourceLink,
+    }, latest, latestConversation, list, search, rename, setPinned, softDelete, restore, purgeDeleted, sessionIds, topicOf, locate, sourceLink, messageLink,
     questionTimes, segmentsBefore, searchMessages, timelineOf, fold, unfold, foldsOf, sideTaskHost, ...reviewing, ...reading,
     // The app database is the backend's to close.
     close: () => { if (!given) db.close() },

@@ -1,5 +1,6 @@
 import { t } from '../shared/i18n/translate.ts'
 import type { ImageRef } from '../shared/images.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
 import { answerText, type AnsweredQuestion, type QuestionAnswer } from '../shared/question-answer.ts'
 import { isSilentReply } from '../shared/task-report.ts'
 import { turnProblem } from '../shared/turn-outcome.ts'
@@ -559,9 +560,10 @@ export function createForegroundHistory({
     return after !== undefined ? { ready: true, after } : { ready: true }
   }
 
-  function userPrompt({ text, images, sourceId, advanceCheckpoint: shouldAdvance = false, strict = false, deferred = false }: {
+  function userPrompt({ text, images, quote, sourceId, advanceCheckpoint: shouldAdvance = false, strict = false, deferred = false }: {
     text: string
     images?: readonly ImageRef[]
+    quote?: MessageQuote
     sourceId?: string
     advanceCheckpoint?: boolean
     strict?: boolean
@@ -578,6 +580,7 @@ export function createForegroundHistory({
         text,
         receipt: null,
         ...(images?.length ? { images: [...images] } : {}),
+        ...(quote ? { quote } : {}),
         ...(sourceId ? { sourceId } : {}),
       },
     }
@@ -611,7 +614,7 @@ export function createForegroundHistory({
     return result.saved
   }
 
-  function userSteer({ text, sourceId }: { text: string, sourceId?: string }) {
+  function userSteer({ text, quote, sourceId }: { text: string, quote?: MessageQuote, sourceId?: string }) {
     const selected = current()
     const plain = active?.conversationId === selected.id ? drainPlainOps(active) : []
     if (active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }
@@ -619,7 +622,7 @@ export function createForegroundHistory({
       ...plain,
       {
         kind: 'append_user',
-        message: { role: 'user', text, receipt: null, ...(sourceId ? { sourceId } : {}) },
+        message: { role: 'user', text, receipt: null, ...(quote ? { quote } : {}), ...(sourceId ? { sourceId } : {}) },
       },
     ]
     return persist(ops, undefined, { plainPersisted: plain.length > 0 }).saved
