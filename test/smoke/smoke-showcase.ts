@@ -66,6 +66,13 @@ async function typeIn(win: SmokeWindow, text: string) {
 const send = (win: SmokeWindow) => run(win, `document.getElementById('send-btn').click()`)
 const closeHub = (win: SmokeWindow) => run(win, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
 
+/** Switches the live interface theme through the real preload IPC and waits for the document root to settle. */
+async function setTheme(win: SmokeWindow, theme: 'dark' | 'light') {
+  await run(win, `window.agent.setTheme(${JSON.stringify(theme)})`)
+  await until(win, `document.documentElement.dataset.theme === ${JSON.stringify(theme)}`, `the ${theme} theme`)
+  await wait(UI_WAIT_MS)
+}
+
 /** A workspace that reads like someone's: the week's notes, a template, drafts with temporary files beside them. */
 async function seedWorkspace(cwd: string) {
   await fs.mkdir(path.join(cwd, 'drafts'), { recursive: true })
@@ -116,17 +123,20 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
   await send(win)
   await finishTurn(win)
   await wait(PAUSE_MS * 2)
-  // This topic alone, from its question down: the demo's conversation stays above, out of the picture.
-  await run(win, `[...document.querySelectorAll('#thread .msg-user-row')].at(-1).scrollIntoView({ block: 'start' })`)
+  // Scroll to the latest turn bottom so the full answer and receipt stay unobstructed (no jump-to-latest button overlap).
+  await run(win, `(() => { const jump = document.getElementById('jump-latest'); if (jump && !jump.hidden) jump.click(); const row = [...document.querySelectorAll('#thread .msg-user-row')].at(-1); const scroller = document.getElementById('thread')?.parentElement; if (row && scroller) { const maxTop = scroller.scrollHeight - scroller.clientHeight; scroller.scrollTop = maxTop; } })()`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'chat')
+  await setTheme(win, 'light')
+  await capture(win, outDir, 'chat-light')
+  await setTheme(win, 'dark')
 
   // Open 查看过程 on the finished turn and inspect its read-only model call prompt detail.
   await run(win, `[...document.querySelectorAll('#thread button.receipt')].at(-1)?.click()`)
   await until(win, `[...document.querySelectorAll('.drawer .trace-node')].some((el) => el.dataset.traceKey?.startsWith('model-'))`, 'the trace model node')
   await run(win, `[...document.querySelectorAll('.drawer .trace-node')].filter((el) => el.dataset.traceKey?.startsWith('model-')).at(-1)?.click()`)
   await until(win, q('.drawer .trace-model-overview'), 'the read-only model prompt detail')
-  await run(win, `[...document.querySelectorAll('#thread .msg-user-row')].at(-1).scrollIntoView({ block: 'start' })`)
+  await run(win, `(() => { const jump = document.getElementById('jump-latest'); if (jump && !jump.hidden) jump.click(); })()`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'agent-activity-detail')
   await run(win, `document.getElementById('toggle-drawer').click()`)
@@ -167,6 +177,9 @@ async function filesScene(win: SmokeWindow, outDir: string) {
   await until(win, q('.file-doc h1, .file-doc h2, .file-doc h3'), 'the Markdown preview')
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'files')
+  await setTheme(win, 'light')
+  await capture(win, outDir, 'files-light')
+  await setTheme(win, 'dark')
 }
 
 /** Every scene, in an order where each leaves what the next needs. */
