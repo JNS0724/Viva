@@ -36,7 +36,6 @@ import { applyMemoryAdapter } from '../plugins/memory/lib/adapter.ts'
 import {
   createSessionIngestion,
   extractHumanMessages,
-  extractRecallQueries,
   readPersistedSessionRange,
   readVerifiedDurableSlice,
 } from '../plugins/memory/lib/ingestion.ts'
@@ -1100,10 +1099,10 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
   assert.equal(db2.prepare('SELECT status FROM memory_note_ranges WHERE session=?').get('sess-human-only-deleted')?.status, 'skipped')
   assert.equal(db2.prepare('SELECT text FROM memory_sources WHERE id=?').get(deletedHumanSrc)?.text, '仅真人口述已删除会话')
 
-  // P1-3: Unattended prompt with empty humanSpans triggers ZERO L3 automaticRecall calls on real agent/pre-step!
+  // P1-3: Unattended prompt with empty humanSpans triggers ZERO human extraction or L3 recall on real agent/pre-step!
   const unattendedWire = wrapRawWithProvenance('定时汇总日报内容', { origin: 'unattended', sourceKind: 'unattended', sessionKind: 'unattended' }, '').text
   const unattendedMsg = createUserMessage({ content: [{ type: 'text', text: unattendedWire }], source: { kind: 'user' } })
-  assert.deepEqual(extractRecallQueries([unattendedMsg], { host: true }), [])
+  assert.deepEqual(extractHumanMessages([unattendedMsg], { host: true }), [])
   const cfg = path.join(dir, 'cordis-p13.yml')
   writeFileSync(cfg, JSON.stringify([
     ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']

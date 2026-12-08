@@ -22,7 +22,7 @@ const PARTS = Object.freeze({
     'Markdown 表格各行列数一致，代码块标明语言。',
   ],
   recall: [
-    '答案依赖用户未说明的稳定背景或历史约定时，先结合 <about-user> / <memory-recall> 并按需调用 memory_recall（检索超时或未完整时补调，服务不可用则跳过）。',
+    '答案依赖用户未说明的稳定背景、个人习惯或历史约定时，先对照 <about-user>（用户画像、长期记忆库概览与近期日记）：近期日记有相关 id 时可直接 memory_read(id)；其余长期记忆按需用 memory_recall / memory_node_search 主动检索再决定是否提问。',
     '约定以用户最后确认的为准；助手的建议未经用户确认不算约定。',
   ],
   ask: [

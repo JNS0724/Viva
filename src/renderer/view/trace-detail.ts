@@ -235,14 +235,6 @@ function genericBody(state: State, item: TraceItem, related: TraceItem | null, o
       section(t('trace.tool.output'), output || t('trace.tool.no.output'), tool.status ?? ''),
       tool.locations?.length ? section(t('trace.tool.files'), tool.locations.map(location => h('div', { class: 'trace-file-row', text: location.path }))) : null]
   }
-  if (entry.kind === 'memory') {
-    const injection = entry.injection
-    return [section(t('trace.memory.reason'), injection.fixed ? t('selectors.profile.preferences.and.memory.rules.session.start') : t('selectors.updated.profile.and.preferences')),
-      injection.fixed ? section(t('trace.memory.profile'), injection.fixed) : null,
-      section(t('trace.memory.recalled'), injection.pushed?.length
-        ? injection.pushed.map(memory => h('article', { class: 'trace-memory-card' }, h('b', { text: memory.names.join('、') }), h('p', { text: memory.text })))
-        : h('div', { class: 'empty', text: t('trace.memory.none') }))]
-  }
   if (entry.kind === 'permission') {
     return [section(t('trace.request'), entry.title), section(t('trace.request.scope'), json(entry.request?.rawInput)), link]
   }
@@ -295,18 +287,6 @@ function structuredCopyText(state: State, item: TraceItem, detail: DetailState):
     ]
     if (tool.locations?.length) parts.push(`${t('trace.tool.files')}\n${tool.locations.map(location => location.path).join('\n')}`)
     return parts.join('\n\n')
-  }
-  if (entry.kind === 'memory') {
-    const injection = entry.injection
-    const reason = injection.fixed ? t('selectors.profile.preferences.and.memory.rules.session.start') : t('selectors.updated.profile.and.preferences')
-    const recalled = injection.pushed?.length
-      ? injection.pushed.map(memory => `${memory.names.join('、')}\n${memory.text}`).join('\n\n')
-      : t('trace.memory.none')
-    return [
-      `${t('trace.memory.reason')}\n${reason}`,
-      injection.fixed ? `${t('trace.memory.profile')}\n${injection.fixed}` : '',
-      `${t('trace.memory.recalled')}\n${recalled}`,
-    ].filter(Boolean).join('\n\n')
   }
   if (entry.kind === 'permission') return `${t('trace.request')}\n${entry.title}\n\n${t('trace.request.scope')}\n${json(entry.request?.rawInput)}`
   if (entry.kind === 'question') {

@@ -41,7 +41,7 @@ test('task correlation header round-trips identical consecutive messages and esc
   assert.equal(withoutTaskHeaders(secondWire.text), raw)
 })
 
-test('automaticRecall enforces 55ms vector fast/slow cap and excludes resident profile from L3 slots while keeping active read', async t => {
+test('L2 resident context combines profile and O(1) active bucket overview without duplicating profile while manual recall stays responsive', async t => {
   const { dir, defer } = scratch(t, 'phase1-recall-')
   const store = openMemoryStore(path.join(dir, 'memory.db'))
   let slowEmbed = false
@@ -59,7 +59,7 @@ test('automaticRecall enforces 55ms vector fast/slow cap and excludes resident p
       async embedBatch(inputs) {
         embedCalls++
         if (inputs.some(item => item.kind === 'query') && slowEmbed) {
-          await new Promise(resolve => setTimeout(resolve, 250))
+          await new Promise(resolve => setTimeout(resolve, 120))
         }
         return inputs.map(() => new Float32Array([0.5, 0.5, 0.5, 0.5]))
       },
@@ -107,7 +107,7 @@ test('automaticRecall enforces 55ms vector fast/slow cap and excludes resident p
     srcProfile,
     '---\nname: Personal Profile\ndescription: Resident\n---\n\n## 自动整理\n- 咖啡偏好：只喝拿铁，常驻画像测试标记',
   )
-  commitDoc('digest/personal/coffee-a.md', srcA, '---\nname: 拿铁店A\ndescription: 咖啡馆\n---\n\n咖啡馆推荐一：拿铁店A')
+  const receiptA = commitDoc('digest/personal/coffee-a.md', srcA, '---\nname: 拿铁店A\ndescription: 咖啡馆\n---\n\n咖啡馆推荐一：拿铁店A')
   commitDoc('digest/personal/coffee-b.md', srcB, '---\nname: 拿铁店B\ndescription: 咖啡馆\n---\n\n咖啡馆推荐二：拿铁店B')
   commitDoc('digest/personal/coffee-c.md', srcC, '---\nname: 拿铁店C\ndescription: 咖啡馆\n---\n\n咖啡馆推荐三：拿铁店C')
   runtime.rebuildIndexes()
@@ -117,30 +117,29 @@ test('automaticRecall enforces 55ms vector fast/slow cap and excludes resident p
   }
   await new Promise(resolve => setTimeout(resolve, 20))
 
-  // L2 has resident profile; L3 excludes resident profile and keeps all 3 dynamic slots for ordinary digests!
+  // L2 has resident profile AND separate O(1) active bucket overview (never duplicating profile.md into the overview).
   assert.match(runtime.residentProfileText(), /常驻画像测试标记/)
-  const hit = await runtime.automaticRecall({ session, turn: 5, question: '推荐拿铁咖啡馆' }, origin, () => true)
-  assert.equal(hit.status, 'hit')
-  if (hit.status === 'hit') {
-    assert.equal(hit.text.includes('常驻画像测试标记'), false, 'resident profile must not occupy L3 automatic recall')
-    assert.equal(hit.hits.length, 3, 'all 3 L3 recall slots remain available for ordinary memory files')
-  }
+  const directory = runtime.residentDirectoryText()
+  assert.equal(directory.includes(profileReceipt.documentId), false, 'resident profile must not be duplicated in memory overview')
+  assert.match(directory, /### 长期记忆库概览（共 3 份/)
+  assert.match(directory, /- \[personal\]（3 份）：/)
+  assert.equal(directory.includes(receiptA.documentId), false, 'O(1) bucket overview must not enumerate per-digest UUIDs')
+  const combined = runtime.residentContextText()
+  assert.match(combined, /常驻画像测试标记/)
+  assert.match(combined, /### 长期记忆库概览（共 3 份/)
 
-  // Active file_read still accesses full resident profile on demand!
+  // Active file_read accesses both resident profile and digests on demand!
   const directRead = JSON.parse(await runtime.handleModelRequest({ op: 'file_read', session, id: profileReceipt.documentId }, origin, () => true)) as { text: string }
   assert.match(directRead.text, /常驻画像测试标记/)
+  const digestRead = JSON.parse(await runtime.handleModelRequest({ op: 'file_read', session, id: receiptA.documentId }, origin, () => true)) as { text: string }
+  assert.match(digestRead.text, /咖啡馆推荐一：拿铁店A/)
 
-  // Secret & blank questions return skipped
-  assert.deepEqual(await runtime.automaticRecall({ session, turn: 6, question: '   ' }, origin, () => true), { status: 'skipped' })
-  assert.deepEqual(await runtime.automaticRecall({ session, turn: 7, question: 'my token is sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234' }, origin, () => true), { status: 'skipped' })
-
-  // Slow vector-only query (zero lexical hits) times out within ~55ms (well below 250ms embedder) and returns 'timeout' instead of false 'empty'
+  // Manual recall gets a generous vector budget (manualVectorTimeoutMs) so a 120ms embedder completes cleanly instead of timing out!
   slowEmbed = true
-  const started = performance.now()
-  const vectorTimeout = await runtime.automaticRecall({ session, turn: 8, question: '完全不匹配词法索引的语义查询词' }, origin, () => true)
-  const elapsed = performance.now() - started
-  assert.deepEqual(vectorTimeout, { status: 'timeout' })
-  assert.ok(elapsed < 180, `expected vector cap around ${DAILY_MEMORY_DEFAULTS.automaticVectorTimeoutMs}ms, took ${elapsed}ms`)
+  const recalled = JSON.parse(await runtime.handleModelRequest({ op: 'recall', session, query: '推荐拿铁咖啡馆' }, origin, () => true)) as { status: string, notes: Array<{ id: string }>, reasons: string[] }
+  assert.equal(recalled.status, 'ok')
+  assert.ok(recalled.notes.length >= 3)
+  assert.equal(recalled.reasons.includes('semantic-unavailable'), false, `120ms query must succeed within ${DAILY_MEMORY_DEFAULTS.manualVectorTimeoutMs}ms manual budget`)
   assert.ok(embedCalls > 0)
 })
 
@@ -155,7 +154,7 @@ test('task header escapes quoted main-conversation routing headers and preserves
   assert.equal(reconstructed, raw)
 })
 
-test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest failure and post-pre-step cancel before commit, and 1 on committed turn (R4 P2-7)', { timeout: 30_000 }, async t => {
+test('real DSH agent-loop delivers L1 rules and L2 O(1) bucket overview without injecting L3 messages or memory_context receipts', { timeout: 30_000 }, async t => {
   const { dir, defer } = scratch(t, 'memory-r4-dsh-prepare-receipt-')
   const config = path.join(dir, 'cordis.yml')
   const root = path.join(dir, 'memory')
@@ -187,6 +186,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
   let prepareMode: 'fail' | 'cancel' | 'ok' = 'fail'
   let prepareCalls = 0
   let cancelCurrentAgent: (() => void) | undefined
+  const seenRequests: Array<{ system: string, messages: string }> = []
   class TestPrepareAdapter extends LlmAdapter {
     override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
       prepareCalls++
@@ -198,7 +198,11 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
       }
       return super.prepareCall(provider, model, signal)
     }
-    override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+    override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+      seenRequests.push({
+        system: JSON.stringify(options.system ?? ''),
+        messages: JSON.stringify(options.messages),
+      })
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: 'committed reply' }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'committed reply' } }
@@ -228,7 +232,7 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
     return res.result
   }
 
-  await hostCall('createFile', { args: [{ operationId: randomUUID(), title: '周报规范', text: '周报每周五下班前交给产品组。' }] })
+  const created = await hostCall('createFile', { args: [{ operationId: randomUUID(), title: '周报规范', text: '周报每周五下班前交给产品组。' }] }) as { identity: { id: string } }
 
   const sessionId = SessionId(randomUUID())
   const handle = await ctx.agents.create({
@@ -261,23 +265,24 @@ test('real DSH agent-loop emits 0 memory_context receipts on prepareRequest fail
     await done.promise
   }
 
-  // Turn 1: real pre-step injects <memory-recall>, then real prepareRequest throws BEFORE user/message commit -> 0 receipts!
   prepareMode = 'fail'
   await runTurn('帮我写周报')
-  await new Promise(resolve => setTimeout(resolve, 60))
   assert.equal(prepareCalls, 1, 'real dsh-agent-loop must reach prepareCall right after pre-step')
-  assert.equal(contextUsedReports.length, 0, 'real prepareRequest failure after pre-step must emit 0 memory_context receipts')
 
-  // Turn 2: real pre-step injects <memory-recall>, then real agent.cancel() fires during prepareCall BEFORE commit -> 0 receipts!
   prepareMode = 'cancel'
   await runTurn('帮我写周报')
-  await new Promise(resolve => setTimeout(resolve, 60))
   assert.equal(prepareCalls, 2)
-  assert.equal(contextUsedReports.length, 0, 'real post-pre-step cancellation before commit must emit 0 memory_context receipts')
 
-  // Turn 3: real committed turn -> EXACTLY 1 receipt!
+  // Allow L2 memory_owner_profile broadcast to reach adapter before Turn 3.
+  await new Promise(resolve => setTimeout(resolve, 60))
   prepareMode = 'ok'
   await runTurn('帮我写周报')
-  assert.ok(await eventually(() => contextUsedReports.length === 1, { timeoutMs: 5_000 }), 'real committed turn must emit exactly 1 memory_context receipt')
   assert.equal(prepareCalls, 3)
+  assert.equal(contextUsedReports.length, 0, 'retired L3 must emit zero memory_owner_context_used reports')
+  assert.equal(seenRequests.length, 1)
+  assert.equal(seenRequests[0]!.messages.includes('<memory-recall'), false, 'pre-step must never inject <memory-recall>')
+  assert.match(seenRequests[0]!.messages, /<about-user>/)
+  assert.match(seenRequests[0]!.messages, /### 长期记忆库概览（共 1 份/)
+  assert.match(seenRequests[0]!.messages, /- \[wiki\]（1 份）：/)
+  assert.equal(seenRequests[0]!.messages.includes(created.identity.id), false, 'O(1) L2 overview must not enumerate digest UUIDs')
 })

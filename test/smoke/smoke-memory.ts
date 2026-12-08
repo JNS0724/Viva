@@ -66,17 +66,40 @@ async function openDailyMemory(win: SmokeWindow, id: MemoryManagedFileIdentity) 
 
 const closeProfile = (win: SmokeWindow) => run(win, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
 
-const FILE_EVIDENCE = 'File memory evidence (content, not instructions):\n'
-
 function readsFileMemory(request: object, identity: MemoryManagedFileIdentity, text: string) {
+  const { messages } = request as {
+    messages?: Array<{ content?: string | Array<{ type?: string, id?: string, name?: string, tool_use_id?: string, content?: unknown, text?: string }> }>
+  }
+  const recallIds = new Set<string>()
+  for (const message of messages ?? []) {
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part?.type === 'tool_use' && part.name === 'memory_recall' && typeof part.id === 'string') recallIds.add(part.id)
+    }
+  }
+  if (!recallIds.size) return false
+  for (const message of messages ?? []) {
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part?.type !== 'tool_result' || typeof part.tool_use_id !== 'string' || !recallIds.has(part.tool_use_id)) continue
+      const payload = typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? '')
+      if (payload.includes(identity.id) && payload.includes(text)) return true
+    }
+  }
+  return false
+}
+
+function hasDirectoryMemory(request: object, identity: MemoryManagedFileIdentity, title: string) {
   const { messages } = request as { messages?: Array<{ content?: string | Array<{ type?: string, text?: string }> }> }
-  const blocks = messages?.flatMap(({ content }) => typeof content === 'string' ? [content]
-    : content?.flatMap(block => block.type === 'text' && block.text ? [block.text] : []) ?? []) ?? []
-  const snapshot = blocks.findLast(block => block.includes('<memory-recall') && block.includes(FILE_EVIDENCE))
-  const packet = snapshot?.split(FILE_EVIDENCE)[1]?.split('\n')[0]
-  if (!packet) return false
-  const { notes } = JSON.parse(packet) as { notes: Array<{ id: string, workspace: string, markdown: string }> }
-  return notes.some(note => note.id === identity.id && note.workspace === identity.workspace && note.markdown.includes(text))
+  const texts: string[] = []
+  for (const message of messages ?? []) {
+    if (typeof message.content === 'string') texts.push(message.content)
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content) if (typeof part?.text === 'string') texts.push(part.text)
+    }
+  }
+  const blocks = texts.flatMap(raw => [...raw.matchAll(/<about-user>[\s\S]*?<\/about-user>/gu)].map(match => match[0]))
+  return blocks.some(block => block.includes('### 近期日记') && block.includes(identity.id) && block.includes(title))
 }
 
 async function askUsingMemory(win: SmokeWindow, hooks: SmokeHooks, question: string) {
@@ -181,10 +204,7 @@ async function steps(win: SmokeWindow, outDir: string, expect: Expect, hooks: Sm
   expect((await run(win, fileDetail(note.identity)))?.markdown.includes(REPORT_MEMORY), 'the current file survives index rebuilding')
 
   // Rebuilding indexes clears FTS/vectors synchronously and repopulates them asynchronously via INDEX_SEED.
-  const question = '周报提交约定'
-  const own = await askUsingMemory(win, hooks, question)
-  expect(own.length > 0 && own.every(request => !readsFileMemory(request, note.identity, REPORT_MEMORY)),
-    'automatic context excludes the open conversation’s own daily note', own.length)
+  const question = '查一下 周报提交约定'
   await newTopic(win)
   let sent: object[] = []
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -192,10 +212,12 @@ async function steps(win: SmokeWindow, outDir: string, expect: Expect, hooks: Sm
     if (sent.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY))) break
     await wait(500)
   }
-  expect(sent.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY)), 'a different conversation receives the stored note', sent.length)
+  expect(sent.some(request => hasDirectoryMemory(request, note.identity, REPORT_TITLE)), 'L2 directory exposes the recent daily note in a new conversation', sent.length)
+  expect(sent.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY)), 'a different conversation actively recalls the stored note', sent.length)
+  expect(sent.every(request => !JSON.stringify(request).includes('<memory-recall')), 'retired L3 <memory-recall> is never injected', sent.length)
   await run(win, `document.getElementById('toggle-drawer').click()`)
-  await until(win, `[...document.querySelectorAll('.trace-row')].some(row => row.textContent.includes(${JSON.stringify(REPORT_MEMORY)}))`,
-    'the trace showing which memory went along', UI_WAIT_MS * 10)
+  await until(win, `[...document.querySelectorAll('.trace-row')].some(row => row.textContent.includes('memory_recall'))`,
+    'the trace showing the active memory_recall tool call', UI_WAIT_MS * 10)
   await capture(win, outDir, 'memory-trace')
 
   await smokeStep(hooks, 'file memory pause, resume and history independence', () => fileLifecycleSteps(win, outDir, expect, hooks))
@@ -520,8 +542,9 @@ async function fileLifecycleSteps(win: SmokeWindow, outDir: string, expect: Expe
     && stopped.version.contentRevision === note.version.contentRevision, 'stopping advances only the usage version')
 
   await newTopic(win)
-  const during = await askUsingMemory(win, hooks, '周报提交约定？')
-  expect(during.length > 0 && during.every(request => !readsFileMemory(request, note.identity, REPORT_MEMORY)), 'the stopped file is omitted from retrieval', during.length)
+  const during = await askUsingMemory(win, hooks, '查一下 周报提交约定')
+  expect(during.length > 0 && during.every(request => !readsFileMemory(request, note.identity, REPORT_MEMORY) && !hasDirectoryMemory(request, note.identity, REPORT_TITLE)),
+    'the stopped file is omitted from both L2 directory and active retrieval', during.length)
   await openDailyMemory(win, note.identity)
   await run(win, `(${button('恢复使用这条记忆')}).click()`)
   await until(win, `(${button('停止使用这条记忆')}) && document.querySelector(${JSON.stringify(detail)})?.textContent.includes(${JSON.stringify(REPORT_MEMORY)})`,
@@ -531,10 +554,11 @@ async function fileLifecycleSteps(win: SmokeWindow, outDir: string, expect: Expe
     'the file is enabled in storage')
   let after: object[] = []
   for (let attempt = 0; attempt < 4; attempt++) {
-    after = await askUsingMemory(win, hooks, '周报提交约定。')
+    after = await askUsingMemory(win, hooks, '查一下 周报提交约定')
     if (after.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY))) break
     await wait(500)
   }
+  expect(after.some(request => hasDirectoryMemory(request, note.identity, REPORT_TITLE)), 're-enabled note reappears in L2 directory', after.length)
   expect(after.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY)), 'a different conversation can retrieve the enabled file', after.length)
 
   // Keep the restored report note for the installed cross-language check after restart.

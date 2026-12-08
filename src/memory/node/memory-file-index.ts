@@ -7,7 +7,7 @@ import { transaction, truncateMemoryJournal } from './sqlite.ts'
 
 const same = (a: MemoryFileVersion, b: MemoryFileVersion) => a.revision === b.revision && a.usageVersion === b.usageVersion && a.policyToken === b.policyToken
 const key = (ref: MemoryFileChunkRef) => JSON.stringify([ref.workspace, ref.fileId, ref.ordinal, ref.revision, ref.usageVersion, ref.policyToken])
-const identity = ({ name: _name, description: _description, ...file }: MemoryFileNode): MemoryFileIdentity => file
+const identity = ({ name: _name, description: _description, projectionVersion: _projectionVersion, ...file }: MemoryFileNode): MemoryFileIdentity => file
 const node = (file: MemoryFileSnapshot): MemoryFileNode => {
   const { chunks: _chunks, ...meta } = file
   return { ...meta }
@@ -430,10 +430,9 @@ ${file.description}`))
             const kept = [...bestByFile.values()].sort(rank).slice(0, limit)
             bestByFile.clear()
             for (const item of kept) bestByFile.set(JSON.stringify([item.ref.workspace, item.ref.fileId]), item)
-            incomplete = true
           }
         } else if (matches.length > limit) {
-          matches.sort(rank); matches.length = limit; incomplete = true
+          matches.sort(rank); matches.length = limit
         }
         if (rows.length < 32) break
         if (performance.now() >= yieldAt) {

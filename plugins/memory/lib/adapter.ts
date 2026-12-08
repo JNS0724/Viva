@@ -1,12 +1,11 @@
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, freezeMessage, isAgentLoopRequest, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { freezeMessage, isAgentLoopRequest, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-session-log-deepseek'
-import type { AutomaticRecallResult } from '../../../src/memory/contracts/memory-contract.ts'
 import { isDailyMemoryStage } from '../../../src/memory/contracts/memory-contract.ts'
 import { DAILY_MEMORY_DEFAULTS } from '../../../src/memory/contracts/memory-daily-defaults.ts'
 import { MemoryComputeError } from '../../../src/memory/contracts/compute.ts'
@@ -20,13 +19,11 @@ declare module '@deepseek-ai/cordis' {
 }
 import {
   memoryOwnerChange,
-  memoryOwnerContextUsed,
   memoryOwnerProfile,
   memoryOwnerState,
   type MemoryProfileSnapshot,
 } from '../../../src/memory/contracts/host.ts'
-import { dateLine, formatAutomaticRecallMessage, formatMemoryRulesSection, formatProfileContext } from '../../../src/memory/core/memory-context.ts'
-import { looksSecret } from '../../../src/memory/core/memory-sensitive.ts'
+import { dateLine, formatMemoryRulesSection, formatProfileContext } from '../../../src/memory/core/memory-context.ts'
 import { resolveMemoryProject } from '../../../src/memory/node/project-scope.ts'
 import { createRequestBudget, APP_WRITE_TIMEOUT_MS, MEMORY_READ_BUDGET_MS } from '../../../src/shared/request-budget.ts'
 import { liftProvenanceDraft } from '../../../src/shared/request-routing/provenance.ts'
@@ -37,7 +34,7 @@ import type { MemoryPluginConfig } from './config.ts'
 import { attachHostMemoryRelay, type HostRelayPort } from './host-relay.ts'
 import { openPluginOwner } from './standalone-owner.ts'
 import { createRemoteMemoryOwner } from './remote-owner.ts'
-import { createSessionIngestion, extractRecallQueries, readPersistedSessionRange } from './ingestion.ts'
+import { createSessionIngestion, readPersistedSessionRange } from './ingestion.ts'
 import { completeMemoryModel, memoryProviderFailure, type MemoryAlternateOutcome, type MemoryModelRoute } from './model.ts'
 import { registerMemoryTools } from './tools.ts'
 import { registerMemoryFileCommands } from './file-commands.ts'
@@ -189,16 +186,8 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   }
   const ambientPool = (): AmbientPool | undefined => (ctx as unknown as { get?: (key: string) => AmbientPool | undefined }).get?.('vivaModelPool')
 
-  const configuredContextBudgetMs = typeof config.automaticContextBudgetMs === 'number' && config.automaticContextBudgetMs > 0
-    ? config.automaticContextBudgetMs
-    : undefined
-  const configuredSearchBudgetMs = configuredContextBudgetMs !== undefined
-    ? Math.max(1, configuredContextBudgetMs - (DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs - DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs))
-    : undefined
-
   let sessionPersistence: Context['sessionPersistence'] | undefined
   const connection = openPluginOwner({ root, hostNamespace: config.host ? 'viva' : undefined, embedding, dailyNotes: config.dailyNotes ?? true,
-    ...(configuredSearchBudgetMs !== undefined ? { automaticSearchBudgetMs: configuredSearchBudgetMs } : {}),
     callbacks: {
       async compute({ job, tools }, signal) {
         if (activeForegroundStreams > 0 && job.manual !== true && !yieldExempt) {
@@ -237,10 +226,8 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   const available = () => !lifetime.signal.aborted && owner.ready()
   const intake = createSessionIngestion(owner, ctx.sessions, () => sessionPersistence, { host: Boolean(config.host), onError: report })
   let cachedProfile: MemoryProfileSnapshot | undefined
-  let currentRevision: number | undefined
   let currentProfileDeletionGen: number | null = null
   let observedEpoch: string | undefined
-  const pendingContextConfirmations = new Map<string, { session: string, turn: number, pushed: Array<{ text: string, names: string[] }> }>()
   let route: { provider: string, model: string } | null = null
   let published: { epoch: string | undefined, provider: string, model: string } | undefined
 
@@ -263,11 +250,6 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     if (!owner.ready() || !cachedProfile) return ''
     if (cachedProfile.epoch !== owner.epoch) return ''
     return cachedProfile.text
-  }
-  function clearPendingForSession(sessionId: string) {
-    for (const [messageId, entry] of pendingContextConfirmations) {
-      if (entry.session === sessionId) pendingContextConfirmations.delete(messageId)
-    }
   }
 
   function publishRoute() {
@@ -298,23 +280,14 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
       acceptProfile({ epoch: profileMsg.data.epoch, revision: profileMsg.data.revision, text: profileMsg.data.text })
       return
     }
-    const contextUsedMsg = memoryOwnerContextUsed.safeParse(raw)
-    if (contextUsedMsg.success) {
-      sendParent(contextUsedMsg.data)
-      return
-    }
     const changeMsg = memoryOwnerChange.safeParse(raw)
     if (changeMsg.success) {
-      if (owner.epoch && changeMsg.data.epoch === owner.epoch
-        && (currentRevision === undefined || changeMsg.data.revision > currentRevision)) {
-        currentRevision = changeMsg.data.revision
-      }
       sendParent(changeMsg.data)
       return
     }
     const message = memoryOwnerState.safeParse(raw)
     if (!message.success) return
-    const { epoch, state, revision, profileDeletionGen } = message.data
+    const { epoch, state, profileDeletionGen } = message.data
     if (observedEpoch !== epoch) {
       observedEpoch = epoch
       cachedProfile = undefined
@@ -331,10 +304,8 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     sendParent(message.data)
     if (state !== 'ready') {
       readyEpoch = undefined
-      currentRevision = undefined
       return
     }
-    currentRevision = revision
     if (epoch === readyEpoch) return
     readyEpoch = epoch
     publishRoute()
@@ -349,8 +320,6 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     return undefined
   })
   ctx.on('session/disposed', session => {
-    const id = String(session.id)
-    clearPendingForSession(id)
     intake.release(session)
   })
   if (config.host) {
@@ -367,15 +336,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
       route = { provider: event.data.provider, model: event.data.model }
       publishRoute()
     }
-    if (event.type === 'user/message' && event.data.source.kind === 'viva-memory') {
-      const pending = pendingContextConfirmations.get(String(event.data.id))
-      if (pending) {
-        pendingContextConfirmations.delete(String(event.data.id))
-        if (available()) void owner.call('reportContextUsed', [pending]).catch(report)
-      }
-    }
     if (event.type === 'turn/end') {
-      clearPendingForSession(String(session.id))
       observe(session)
     }
   })
@@ -391,7 +352,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     })
   })
 
-  // L1 static rules (0ms, KV-cache stable per role) and L2 cached resident profile (0ms, independent of L3).
+  // L1 static rules (0ms, KV-cache stable per role) and L2 cached resident profile + O(1) memory overview (0ms).
   ctx.inject(['systemPrompt'], scoped => {
     scoped.systemPrompt.section({
       name: 'viva-memory-rules',
@@ -409,91 +370,6 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     })
   })
 
-  type RecallQueryMessage = { id: string, text: string, requestId?: string }
-  type RecallAttempt = {
-    msg: RecallQueryMessage
-    requestId: string | undefined
-    result: AutomaticRecallResult
-    epoch?: string
-    revision?: number
-    stale?: boolean
-  }
-
-  async function querySingleHop(
-    sessionId: string,
-    cwd: string | null | undefined,
-    turn: number,
-    msg: RecallQueryMessage,
-    requestId: string | undefined,
-    stepDeadlineAt: number,
-    signal: AbortSignal,
-  ): Promise<RecallAttempt> {
-    if (!available()) return { msg, requestId, result: { status: 'unavailable' } }
-    const cleanQuery = msg.text.slice(0, 20_000)
-    if (!cleanQuery.trim() || looksSecret(cleanQuery)) {
-      return { msg, requestId, result: { status: 'skipped' } }
-    }
-    const left = Math.max(0, stepDeadlineAt - Date.now())
-    if (left <= 0) return { msg, requestId, result: { status: 'timeout' } }
-    const budget = createRequestBudget(left, signal)
-    try {
-      const reply = await budget.run(() => owner.call('automaticRecall', [
-        { session: sessionId, turn, question: cleanQuery },
-        cwd,
-      ], { signal: budget.signal, budgetMs: budget.remainingMs() }))
-      return { msg, requestId, result: reply.result, epoch: reply.epoch, revision: reply.revision, stale: reply.stale }
-    } catch (error) {
-      if (signal.aborted) return { msg, requestId, result: { status: 'timeout' } }
-      if (!available()) return { msg, requestId, result: { status: 'unavailable' } }
-      if (!budget.signal.aborted) report(error)
-      return { msg, requestId, result: { status: 'timeout' } }
-    } finally { budget.close() }
-  }
-
-  async function resolveRecallForMessages(
-    sessionId: string,
-    cwd: string | null | undefined,
-    turn: number,
-    messages: ReadonlyArray<RecallQueryMessage>,
-    stepDeadlineAt: number,
-    signal: AbortSignal,
-  ): Promise<Array<{ msg: RecallQueryMessage, requestId: string | undefined, result: AutomaticRecallResult }>> {
-    const items = messages.map(msg => ({ msg, requestId: msg.requestId }))
-    const initial = await Promise.all(items.map(({ msg, requestId }) =>
-      querySingleHop(sessionId, cwd, turn, msg, requestId, stepDeadlineAt, signal),
-    ))
-
-    // Single-layer at-most-once refresh within stepDeadlineAt if worker flagged stale or revision advanced.
-    const refreshed = await Promise.all(initial.map(async (item): Promise<RecallAttempt> => {
-      if (item.result.status !== 'hit') return item
-      if (!available()) return { ...item, result: { status: 'unavailable' } }
-      const liveRev = currentRevision ?? 0
-      const needsRefresh = item.stale === true
-        || (owner.epoch !== undefined && item.epoch !== owner.epoch)
-        || (item.revision !== undefined && item.revision < liveRev)
-      if (!needsRefresh) return item
-      if (signal.aborted || stepDeadlineAt - Date.now() <= 0) {
-        return { ...item, result: { status: 'timeout' } }
-      }
-      return querySingleHop(sessionId, cwd, turn, item.msg, item.requestId, stepDeadlineAt, signal)
-    }))
-
-    // Final synchronous adoption guard preserving original message order.
-    const liveEpoch = owner.epoch
-    const liveRev = currentRevision ?? 0
-    return refreshed.map(({ msg, requestId, result, epoch, revision, stale }) => {
-      if (signal.aborted) return { msg, requestId, result: { status: 'timeout' as const } }
-      if (result.status === 'hit') {
-        if (!available()) return { msg, requestId, result: { status: 'unavailable' as const } }
-        if (stale === true || (liveEpoch !== undefined && epoch !== liveEpoch)
-          || (revision !== undefined && revision < liveRev)) {
-          return { msg, requestId, result: { status: 'timeout' as const } }
-        }
-      }
-      return { msg, requestId, result }
-    })
-  }
-
   function liftHostMessage(message: UserMessage): UserMessage {
     const lifted = liftProvenanceDraft(message.content, message.source as Readonly<Record<string, unknown>>)
     if (!lifted) return message
@@ -505,7 +381,6 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
   }
 
   ctx.on('agent/pre-step', async ({ agent, turn, signal, modelSelection }, next) => {
-    const sessionId = String(agent.session.id)
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
     let baseDecision = decision
@@ -525,30 +400,7 @@ export function applyMemoryAdapter(ctx: Context, config: MemoryPluginConfig = {}
     if (available() && baseDecision.messages.length > 0) {
       void intake.beginTurn(agent.session, turn, baseDecision.messages).catch(report)
     }
-    const messages = extractRecallQueries(baseDecision.messages, { host: Boolean(config.host), sessionId })
-    // Ordinary tool continuation steps keep the adopted snapshot frozen (no re-query, no deletion).
-    if (!messages.length) return baseDecision
-    if (process.env.VIVA_MEMORY_BENCHMARK_BYPASS_AUTO === '1') return baseDecision
-
-    const stepDeadlineAt = Date.now() + (configuredContextBudgetMs ?? DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
-    const resolved = await resolveRecallForMessages(sessionId, agent.session.header.cwd, turn, messages, stepDeadlineAt, signal)
-    if (signal.aborted) return baseDecision
-
-    // Append L3 recall messages in original message order [A, B, ...] without modifying prior turns' nodes.
-    const appended = [...baseDecision.messages]
-    for (const { msg, requestId, result } of resolved) {
-      const recallText = formatAutomaticRecallMessage({ turn, ref: requestId ?? msg.id, result })
-      if (!recallText) continue
-      const recallMessage = createUserMessage({
-        content: [{ type: 'text', text: recallText }],
-        source: { kind: 'viva-memory', form: 'recall' },
-      })
-      appended.push(recallMessage)
-      if (result.status === 'hit' && result.hits.length > 0) {
-        pendingContextConfirmations.set(String(recallMessage.id), { session: sessionId, turn, pushed: result.hits })
-      }
-    }
-    return appended.length === baseDecision.messages.length ? baseDecision : { ...baseDecision, messages: appended }
+    return baseDecision
   })
 
   registerMemoryTools(ctx, async (request, agent, signal) => {

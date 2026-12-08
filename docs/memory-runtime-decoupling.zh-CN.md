@@ -27,7 +27,14 @@ PR #175 已经移除同步发送屏障、宿主级联擦除和原生会话重写
 
 ---
 
-## 2. 阶段一：自动记忆注入重构（三层拆分 + 前置短竞速 + 5 态结果）
+## 2. 阶段一：自动记忆注入重构（已演进为 L1 + L2 记忆库概览 + 主动工具检索）
+
+> **当前架构**：每轮同步 L3 自动召回（`<memory-recall>`、`automaticRecall`、`memory_owner_context_used` 与前端 `memory_context`）已退役，以消除 `agent/pre-step` 首轮等待、超时与跨轮上下文噪音，改为：
+> - **L1（`viva-memory-rules`）**：继续以 0ms 静态规则段注入，与所有会话角色共享的只读记忆工具（`memory_read`、`memory_recall`、`memory_node_search`）严格对齐。
+> - **L2（`viva-profile` / `<about-user>`）**：沿用既有 `memory_owner_profile` 0ms 推送通道，同时携带常驻用户画像（`MAX_PROFILE_L2_CHARS = 1,200`，优先沉淀高风险个人硬约束与跨任务常驻规则）与 O(1)、stat 缓存的记忆库概览（`MAX_DIRECTORY_L2_CHARS = 1,200`：按桶均衡有界扫描最多 `MAX_DIRECTORY_BUCKET_SCAN = 200` 份 `userWorkspace` 活跃 `digest/` 并输出非空桶计数与通用用途说明，以及最多 8 条近 48 小时或未整理 `daily/` 的日期、标题与 `id`）。
+> - **主动检索（`memory_read` / `memory_recall` / `memory_node_search`）**：负责按需深查，收紧分块为 3,000 字节（检索文本同步索引 frontmatter `name`、`description`、标题路径与正文）、增加 `readBatch` 按 revision 缓存与单次正文凭据扫描、放宽手动向量查询超时至 2,500ms、对已返回完整正文的命中标注 `complete: true` 以避免重复 `memory_read`、在 `output-budget` 受限时返回命中窗口截断片段（`truncated: true`）或定位指针而不整条丢弃，并向只读子代理同步开放全部 3 个只读记忆工具。
+>
+> 下文保留原阶段一设计记录作历史参考。
 
 ### 2.1 现状时间账与核心问题
 

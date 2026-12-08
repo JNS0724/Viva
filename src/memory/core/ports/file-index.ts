@@ -23,6 +23,7 @@ export interface MemoryFileChunk {
 export interface MemoryFileSnapshot extends MemoryFileIdentity {
   name: string
   description: string
+  projectionVersion?: number
   chunks: MemoryFileChunk[]
 }
 export interface MemoryFileChunkRef extends MemoryFileVersion { workspace: string, fileId: string, ordinal: number }
@@ -42,6 +43,7 @@ export interface MemoryFilePage<T> { rows: T[], incomplete: boolean }
 export interface MemoryFileNode extends MemoryFileIdentity {
   name: string
   description: string
+  projectionVersion?: number
 }
 export interface MemoryFileIndex {
   accept(snapshot: MemoryFileSnapshot, expected: MemoryFileVersion | null): boolean

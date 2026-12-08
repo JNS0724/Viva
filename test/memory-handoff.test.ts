@@ -935,17 +935,15 @@ test('global memory crosses work folders while native session and schedule bound
     await step(`${label}:recall`, () => app.ask(recall))
     const beforeHistory = app.model.requests.length
     await step(`${label}:search-history`, () => app.ask(history))
-    const scopedMessages = app.model.requests.slice(count, beforeHistory).map(raw => (raw as Request).messages)
+    const scopedRequests = app.model.requests.slice(count, beforeHistory) as Request[]
+    const scopedMessages = scopedRequests.map(raw => raw.messages)
     const historyMessages = app.model.requests.slice(beforeHistory).map(raw => (raw as Request).messages)
-    const trailingUsers = (rows: Request['messages']) => {
-      let start = rows.length
-      while (start > 0 && rows[start - 1]?.role === 'user') start -= 1
-      return JSON.stringify(rows.slice(start))
-    }
-    assert.ok(scopedMessages.some(rows => {
-      const last = trailingUsers(rows)
-      return last.includes('<memory-recall') && last.includes('File memory evidence') && last.includes(present)
-    }), JSON.stringify({ label, present, tails: scopedMessages.map(rows => rows.slice(-2)) }))
+    assert.ok(scopedRequests.some(req => {
+      const text = JSON.stringify(req.messages)
+      return text.includes('<about-user>') && text.includes('长期记忆库概览') && text.includes('[personal]（')
+    }), JSON.stringify({ label, present, messages: scopedMessages }))
+    assert.ok(scopedMessages.every(rows => !JSON.stringify(rows).includes('<memory-recall')),
+      'retired L3 <memory-recall> must not be injected into messages')
     assert.ok(scopedMessages.some(rows =>
       modelToolResults({ messages: rows }, 'memory_recall').some(result => JSON.stringify(result).includes(present))),
     JSON.stringify({ name: 'memory_recall', results: scopedMessages.flatMap(rows => modelToolResults({ messages: rows }, 'memory_recall')) }))
@@ -981,8 +979,9 @@ test('global memory crosses work folders while native session and schedule bound
   assert.ok(await step('project-a:background-end', () => eventually(() => app.tasks().some(task => task.endedAt && task.task.title === backgroundBrief))))
   assert.ok(app.model.requests.slice(taskOffset).some(raw => {
     const request = raw as Request
-    return questionOf(request.messages) === backgroundBrief && JSON.stringify(request.messages).includes(firstMarker)
-  }), JSON.stringify({ tasks: app.tasks(), requests: app.model.requests.slice(taskOffset).map(raw => ({ question: questionOf((raw as Request).messages), messages: (raw as Request).messages.at(-1) })), errors: app.events.filter(event => event.type === 'error' || event.type === 'task_end') }))
+    const text = JSON.stringify(request.messages)
+    return questionOf(request.messages) === backgroundBrief && text.includes('<about-user>') && text.includes('[personal]（1 份）')
+  }), JSON.stringify({ tasks: app.tasks(), requests: app.model.requests.slice(taskOffset).map(raw => ({ question: questionOf((raw as Request).messages), messages: (raw as Request).messages })), errors: app.events.filter(event => event.type === 'error' || event.type === 'task_end') }))
   await step('project-a:create-schedule', () => app.schedule(scheduleTitle))
   const schedules = () => app.call<{ id: string, title: string }[]>('schedules:list')
   scheduleId = schedules().find(item => item.title === scheduleTitle)?.id
@@ -1014,11 +1013,9 @@ test('global memory crosses work folders while native session and schedule bound
   const afterSwitchBeforeHistory = app.model.requests.slice(beforeSwitch, beforeProjectBHistory) as Request[]
   assert.ok(afterSwitchBeforeHistory.some(request => questionOf(request.messages) === secondFact && JSON.stringify(request.system).includes('个人工作助手')))
   assert.ok(afterSwitchBeforeHistory.some(request => {
-    let start = request.messages.length
-    while (start > 0 && request.messages[start - 1]?.role === 'user') start -= 1
-    const last = JSON.stringify(request.messages.slice(start))
-    return last.includes('<memory-recall') && last.includes('File memory evidence') && last.includes(firstMarker)
-  }), 'memory from the other folder is automatically available')
+    const text = JSON.stringify(request.messages)
+    return text.includes('<about-user>') && text.includes('长期记忆库概览') && text.includes('[personal]（')
+  }), 'memory from the other folder is reflected in the global L2 bucket overview')
 
   // A picture-only conversation still has a native history boundary.
   assert.ok(sessionA.conversationId)
@@ -1097,13 +1094,13 @@ test('an explicit save completes in a foreground session that already received f
   assert.ok((await app.files()).some(item => item.markdown.includes(oldValue)), 'a natural remembered original belongs to the managed memory files')
   await app.newTopic()
   const offset = app.model.requests.length
-  const recalledInSession = () => (app.model.requests.slice(offset) as Request[]).some(request =>
-    JSON.stringify(request.messages).includes('memory-recall')
-      && JSON.stringify(request.messages).includes(oldValue))
-  for (let attempt = 0; attempt < 3 && !recalledInSession(); attempt += 1) {
-    await app.ask('核对下周报提交邮箱背景资料')
-  }
-  assert.ok(recalledInSession(), JSON.stringify(app.model.requests.slice(offset)))
+  await app.ask('核对下周报提交邮箱背景资料')
+  assert.ok((app.model.requests.slice(offset) as Request[]).some(request => {
+    const text = JSON.stringify(request.messages)
+    return text.includes('<about-user>') && text.includes('长期记忆库概览') && text.includes('[personal]（1 份）')
+  }), JSON.stringify(app.model.requests.slice(offset)))
+  assert.ok((app.model.requests.slice(offset) as Request[]).every(request =>
+    !JSON.stringify(request.messages).includes('<memory-recall')))
   const preference = '我以后使用紫罗兰色图标'
   const count = app.model.requests.length
   const seen = app.events.length
@@ -1367,35 +1364,9 @@ test('a due schedule delivers its result directly to the main conversation witho
   finally { memoryDb.close() }
 })
 
-test('consecutive identical task prompts run distinct single-hop L3 retrievals with unique refs (P2-7)', { timeout: 45_000 }, async t => {
+test('consecutive identical task prompts share L2 O(1) bucket overview without injecting retired L3 recall messages', { timeout: 45_000 }, async t => {
   const sameText = '重复检查发布清单'
   const uniqueMarker = 'TASK_REPEAT_MARKER_P27'
-  let contextUsedCount = 0
-  const socketBuffers = new WeakMap<Socket, string>()
-  const emit = Socket.prototype.emit
-  t.mock.method(Socket.prototype, 'emit', function(this: Socket, event: string | symbol, ...args: unknown[]) {
-    if (event === 'data') {
-      const chunk = args[0]
-      const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : ''
-      if (text) {
-        const combined = (socketBuffers.get(this) ?? '') + text
-        const lines = combined.split('\n')
-        socketBuffers.set(this, lines.pop() ?? '')
-        for (const line of lines) {
-          if (!line.includes('memory_owner_context_used')) continue
-          try {
-            const frame = JSON.parse(line) as { method?: string, params?: { type?: string, pushed?: Array<{ text?: string }> } }
-            const msg = frame.method === 'plugin.message' ? frame.params : undefined
-            if (msg?.type === 'memory_owner_context_used' && Array.isArray(msg.pushed)
-              && msg.pushed.some(hit => typeof hit.text === 'string' && hit.text.includes(uniqueMarker))) {
-              contextUsedCount++
-            }
-          } catch { /* ignore non-JSON frames */ }
-        }
-      }
-    }
-    return Reflect.apply(emit, this, [event, ...args]) as boolean
-  })
   let taskIdToMessage: string | undefined
   const app = await setup(t, request => {
     const question = questionOf(request.messages)
@@ -1409,11 +1380,13 @@ test('consecutive identical task prompts run distinct single-hop L3 retrievals w
     if (question === sameText) return { text: '已核对发布清单' }
     return null
   })
-  await app.call('memory:create-file', {
+  const created = await app.call<{ status: string, receipt?: { identity: { id: string } } }>('memory:create-file', {
     operationId: randomUUID(),
     title: '发布清单规范',
     text: `重复检查发布清单时务必核对 ${uniqueMarker}`,
   })
+  assert.equal(created.status, 'applied')
+  await new Promise(resolve => setTimeout(resolve, 60))
   await app.ask('启动重复任务')
   const firstDone = await eventually(() => app.tasks().find(task => task.endedAt && task.task.title === '重复任务'), { timeoutMs: 8_000 })
   assert.ok(firstDone)
@@ -1428,19 +1401,14 @@ test('consecutive identical task prompts run distinct single-hop L3 retrievals w
   const taskRequests = (app.model.requests as Request[]).filter(request =>
     questionOf(request.messages) === sameText && !JSON.stringify(request.messages).includes('"tool_result"'))
   assert.equal(taskRequests.length, 2, 'expected two distinct first-step task requests for the two identical deliveries')
-  const refs = taskRequests.map((request, idx) => {
-    const raw = JSON.stringify(request.messages)
-    const matches = [...raw.matchAll(/<memory-recall turn=\\"(\d+)\\" ref=\\"([A-Za-z0-9-]+)\\">/g)]
-    assert.equal(matches.length, idx + 1, `request ${idx + 1} should retain prior turns and append its own L3 recall`)
-    const currentRef = matches.at(-1)![2]!
-    const currentRecallMsg = request.messages.find(msg => JSON.stringify(msg.content).includes(`ref=\\"${currentRef}\\"`) || JSON.stringify(msg.content).includes(`ref="${currentRef}"`))
-    assert.ok(currentRecallMsg, `expected dedicated L3 message for ref ${currentRef}`)
-    const currentRecallText = JSON.stringify(currentRecallMsg.content)
-    assert.ok(currentRecallText.includes(uniqueMarker), `delivery ${idx + 1} L3 message itself (ref=${currentRef}) must contain unique memory marker`)
-    return currentRef
-  })
-  assert.notEqual(refs[0], refs[1], 'consecutive identical task deliveries must carry distinct requestId refs')
-  assert.ok(await eventually(() => contextUsedCount === 2, { timeoutMs: 5_000 }), `expected 2 context_used notices with ${uniqueMarker}, got ${contextUsedCount}`)
+  for (const request of taskRequests) {
+    const text = JSON.stringify(request.messages)
+    assert.ok(text.includes('<about-user>'), 'task request must include L2 <about-user> context')
+    assert.ok(text.includes('长期记忆库概览（共 1 份'), 'task request L2 overview must include active digest count')
+    assert.ok(text.includes('[wiki]（1 份）'), 'task request L2 overview must include non-empty wiki bucket')
+    assert.equal(text.includes(created.receipt!.identity.id), false, 'O(1) L2 overview must not enumerate digest UUIDs')
+    assert.equal(text.includes('<memory-recall'), false, 'task request must never include retired L3 <memory-recall>')
+  }
 })
 
 

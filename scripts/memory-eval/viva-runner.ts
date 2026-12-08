@@ -364,7 +364,7 @@ export async function runVivaScaleBench(
           }
           for (const q of queries) {
             const qs = performance.now()
-            const autoRes = await retrieval.search({ query: q, limit: 3, automatic: true, allows: () => true })
+            const autoRes = await retrieval.search({ query: q, limit: 3, allows: () => true })
             autoTimes.push(performance.now() - qs)
             if (autoRes.reasons.includes('semantic-unavailable')) autoTimeouts++
           }
@@ -492,13 +492,8 @@ export async function runVivaAgenticAnswer(
   const origin = owner.sessionContext(readerSessionId)
   let userText = question
   if (opts.includeAutoContext) {
-    const autoCtx = await owner.runtime.handleModelRequest(
-      { op: 'context', session: readerSessionId, turn: 1, question },
-      origin,
-      () => true,
-      AbortSignal.timeout(15_000),
-    )
-    if (autoCtx) userText = `${autoCtx}\n\nQuestion: ${question}`
+    const l2Context = owner.runtime.residentContextText?.() ?? ''
+    if (l2Context) userText = `<about-user>\n${l2Context}\n</about-user>\n\nQuestion: ${question}`
   }
   const system = queryTimeIso ? `${VIVA_AGENTIC_ANSWER_SYSTEM}\nCurrent time context: ${queryTimeIso}` : VIVA_AGENTIC_ANSWER_SYSTEM
   const messages: Message[] = [createUserMessage({ content: [{ type: 'text', text: userText }], source: memorySource })]

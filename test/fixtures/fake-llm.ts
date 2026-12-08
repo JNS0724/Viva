@@ -76,8 +76,7 @@ export const CITY_QUESTION = Object.freeze({
   id: 'city', question: '你想看哪个城市的天气？', header: '城市', options: [{ label: '上海' }, { label: '北京' }],
 })
 const CONTEXT_OPEN = '<about-user>'
-const RECALL_OPEN = '<memory-recall'
-const isMemoryBlock = (text: string) => text.startsWith(CONTEXT_OPEN) || text.startsWith(RECALL_OPEN)
+const isMemoryBlock = (text: string) => text.startsWith(CONTEXT_OPEN)
 const CARRY_CLOSE = '</以前的记录>\n\n用户现在说：'
 /** 「发邮件…」 / 「存草稿…」 call the MCP tool whose name ends so; dsh prefixes it with the hashed server name. */
 const MAIL = [[/^发邮件/, '__send_email'], [/^存草稿/, '__create_draft']] as const
@@ -88,14 +87,13 @@ const rawTexts = (message: Message) => partsOf(message).flatMap(part => part.typ
 /** The texts of a message, the app's request headers left out: the rules read the user's words. */
 const textParts = (message: Message) => rawTexts(message).map(text => withoutTaskHeaders(withoutHeaders(text)))
 
-/** Says what background came with the question: the fixed layer, and how many pushed memories. */
+/** Says what background came with the question from `<about-user>` context. */
 function backgroundOf(texts: readonly string[]) {
   const block = texts.find(text => text.includes(CONTEXT_OPEN))
-  const recall = texts.find(text => text.includes(RECALL_OPEN))
-  if (!block && !recall) return ''
-  const fixed = block?.includes('常驻用户画像') || block?.includes('【记忆规则】') ? '画像' : ''
-  const pushed = (recall ?? block ?? '').split('\n').filter((line) => line.startsWith('- ') && line.endsWith('〕')).length
-  const parts = [fixed, pushed ? `${pushed} 条相关记忆` : ''].filter(Boolean)
+  if (!block) return ''
+  const fixed = block.includes('常驻用户画像') || block.includes('【记忆规则】') ? '画像' : ''
+  const entries = block.split('\n').filter(line => line.startsWith('- [')).length
+  const parts = [fixed, entries ? `${entries} 条目录记忆` : ''].filter(Boolean)
   return parts.length ? `我已经了解你的背景（${parts.join('、')}）。` : ''
 }
 

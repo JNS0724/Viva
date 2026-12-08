@@ -111,8 +111,8 @@ The plugin does not import the app's composition root; contracts shared by the h
 
 The main agent keeps the history still visible in its session and relies on DSH's compaction. Context beyond that is searched for in chat history and memory:
 
-1. Compare the message with the visible history, `<about-user>`, `<memory-recall>`, and task snapshots. When the route and actions are clear, call `commit_route` in the first step, including for ordinary questions and file tasks whose paths are known.
-2. Search topics, messages, memory, or tasks when missing context could change the route, the target, the applicable agreement, or the deliverable, or when `<memory-recall>` reports a timeout or partial search on a request that may depend on past agreements; use `glob` at most once before routing when a workspace file reference is ambiguous. Use different keywords if needed.
+1. Compare the message with the visible history, `<about-user>` (resident profile, long-term memory bucket overview, and recent daily notes), and task snapshots. When the route and actions are clear, call `commit_route` in the first step, including for ordinary questions and file tasks whose paths are known.
+2. Search topics, messages, memory (`memory_read` / `memory_recall` / `memory_node_search`), or tasks when missing context could change the route, the target, the applicable agreement, or the deliverable (including when the request may be affected by conventions or preferences stored in the `<about-user>` long-term memory buckets); use `glob` at most once before routing when a workspace file reference is ambiguous. Use different keywords if needed.
 3. Read the matching original and check later evidence for a correction, replacement, or withdrawal. Use the version valid for the requested time and scope.
 4. When several candidates are equally plausible and picking the wrong one changes the outcome, ask the user. Don't default to the newest task or the one with the same name.
 5. A handover brief names the agreement it applies and where that agreement came from.

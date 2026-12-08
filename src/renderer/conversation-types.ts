@@ -34,7 +34,6 @@ export interface ConversationTool {
   at?: number
 }
 export type DoneNotice = 'fresh' | 'still' | 'seen'
-export interface MemoryInjection { at: number, fixed?: string | null, pushed?: readonly { names: string[], text: string }[] }
 interface TraceBase { ref: string, at: number }
 export type ConversationTrace = TraceBase & (
   | { kind: 'thought' } | { kind: 'tool' } | { kind: 'model' }
@@ -42,7 +41,6 @@ export type ConversationTrace = TraceBase & (
   | { kind: 'decision', title: string, allowed: boolean, choice: string }
   | { kind: 'answer', title: string, answered: boolean }
   | { kind: 'secret_answer', title: string, provided: boolean }
-  | { kind: 'memory', injection: MemoryInjection }
 )
 export interface AskedQuestion { questionId: string, questions: readonly QuestionItem[], picks: Readonly<Record<string, readonly string[]>>, custom?: Readonly<Record<string, string | undefined>> }
 export interface AskedPermission { requestId: string, title: string, kind: string, toolCallId: string | null, rawInput: unknown, options: readonly PermissionOption[] }
@@ -130,7 +128,6 @@ export interface ConversationPayloads {
   done_shown: {}
   done_seen: {}
   error: { message: string }
-  memory_context: { injected: readonly MemoryInjection[] }
   report_delivered: { conversationId: string | null, sessionId: string | null, reportId: string, text: string, at: number, beforeSource?: string }
 }
 export type ConversationAction = { [K in keyof ConversationPayloads]: { type: K } & ConversationPayloads[K] }[keyof ConversationPayloads]

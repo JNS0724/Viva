@@ -15,7 +15,7 @@ import type { DocumentSourceRef } from '../core/ports/documents.ts'
 import { MemoryDomainError } from '../core/presentation.ts'
 import { looksSecret } from '../core/memory-sensitive.ts'
 import { parseHostMemoryCommand } from '../contracts/host.ts'
-import type { HostMemoryCommand, MemoryOwnerContextUsed, MemoryProject } from '../contracts/host.ts'
+import type { HostMemoryCommand, MemoryProject } from '../contracts/host.ts'
 import type { MemoryOperationOutcome } from '../contracts/service.ts'
 import type { MemoryFileMutationResult, MemoryFileCreateRequest, MemoryFileEditRequest } from '../contracts/file-management.ts'
 import { memoryFileCreateRequest, memoryFileForgetRequest } from '../contracts/file-management.ts'
@@ -144,10 +144,8 @@ type Options = Pick<NodeMemoryRuntimeOptions, 'compute' | 'route' | 'readSession
   root: string
   hostNamespace?: string
   dailyNotes?: NodeMemoryRuntimeOptions['dailyNotes']
-  automaticSearchBudgetMs?: number
   embedding?: { modelRoot: string, runtimeRoot?: string }
   onChange?: NodeMemoryRuntimeOptions['changed']
-  onContextUsed?: (notice: Omit<MemoryOwnerContextUsed, 'type' | 'protocol' | 'epoch'>) => void
 }
 type SessionRow = { conversation: string, context: string | null, project: string | null }
 type CursorRow = { session: string, next_seq: number, inherited_seq: number, session_kind: string, conversation: string | null, thread: string | null, created_at: number, updated_at: number }
@@ -246,14 +244,9 @@ function assembleOwner(options: Options, lock: ReturnType<typeof lockMemoryRoot>
       : undefined,
     diagnostics: options.diagnostics,
     ...(options.now ? { now: options.now } : {}),
-    ...(options.automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs: options.automaticSearchBudgetMs } : {}),
     dailyNotes: options.dailyNotes ?? true,
     ...(options.embedding ? { embedder: createMemoryEmbedder(options.embedding) } : {}),
     changed: change => { options.onChange?.(change) },
-    injected: (session, turn, pushed) => options.onContextUsed?.({
-      session, turn, pushed, revision: store.revision(),
-      conversation: sessionContext(session).conversation ?? null, at: Date.now(),
-    }),
     canCommit: source => state === 'ready' && (!source.session || !db.prepare('SELECT 1 FROM owner_open_turn_sources WHERE session=? AND source_id=? LIMIT 1').get(source.session, source.id)),
   })
 
@@ -1050,19 +1043,8 @@ function assembleOwner(options: Options, lock: ReturnType<typeof lockMemoryRoot>
     }
     throw new Error('Unsupported host operation')
   }
-  function reportContextUsed(input: { session: string, turn: number, pushed: Array<{ text: string, names: string[] }> }) {
-    if (closed || !input.pushed.length) return
-    options.onContextUsed?.({
-      session: input.session,
-      turn: input.turn,
-      pushed: input.pushed,
-      revision: store.revision(),
-      conversation: sessionContext(input.session).conversation ?? null,
-      at: Date.now(),
-    })
-  }
   function profileSnapshot() {
-    return { epoch, revision: store.revision(), text: runtime.residentProfileText() }
+    return { epoch, revision: store.revision(), text: runtime.residentContextText() }
   }
   const tempCleanup = new AbortController()
   void removeAbandonedMemoryTemps(store.fileRoot, tempCleanup.signal)
@@ -1082,7 +1064,6 @@ function assembleOwner(options: Options, lock: ReturnType<typeof lockMemoryRoot>
     epoch,
     ready: () => state === 'ready' && !replayingWrites,
     status: () => state === 'ready' && replayingWrites ? 'recovering' as const : state,
-    reportContextUsed,
     profileSnapshot,
     recover: (preserveActiveTurns = false) => observeDiagnosticAsync(options.diagnostics, 'memory.recover', () => recover(preserveActiveTurns), { stage: 'recovering', identities: { ownerEpoch: epoch } }),
     settleTurn: (input: SettleTurnInput, signal?: AbortSignal) => observeDiagnosticAsync(options.diagnostics, 'memory.daily', async () => settleTurn(input, signal), {

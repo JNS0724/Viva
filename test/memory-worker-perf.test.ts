@@ -178,7 +178,7 @@ test('residentProfileText skips disk when absent, reuses cached stat+projection 
   assert.equal(fullRegistryScans, 0, 'residentProfileText must use indexed point lookup instead of scanning full fileRegistry')
 })
 
-test('owner-worker deduplicates memory_owner_profile across unrelated memory changes while pushing real profile updates', async t => {
+test('owner-worker updates L2 directory on digest create/disable, deduplicates body-only edits, and pushes real profile updates', async t => {
   const { dir, defer } = scratch(t, 'mem-perf-worker-dedup-')
   const root = path.join(dir, 'owner')
   const profileEvents: MemoryOwnerProfile[] = []
@@ -186,8 +186,18 @@ test('owner-worker deduplicates memory_owner_profile across unrelated memory cha
   let channel!: ReturnType<typeof createRemoteMemoryChannel>
   const supervisor = createMemoryOwnerSupervisor({
     root,
+    hostNamespace: 'viva',
     dailyNotes: true,
-    callbacks: { compute: async () => '' },
+    callbacks: {
+      compute: async ({ job }) => job.stage === 'note'
+        ? JSON.stringify({
+            status: 'write',
+            title: '线上发布复盘记录',
+            state: '已完成线上发布复盘。',
+            events: ['完成了线上发布复盘并记录结论。'],
+          })
+        : '',
+    },
     onEvent: event => {
       if (event.type === 'memory_owner_state') {
         channel.receive(event)
@@ -212,22 +222,34 @@ test('owner-worker deduplicates memory_owner_profile across unrelated memory cha
     }
   }
   await waitUntil(() => profileEvents.length >= 1)
-  assert.equal(profileEvents.length, 1, 'boot publishes exactly one initial profile snapshot')
+  assert.equal(profileEvents.length, 1, 'boot publishes exactly one initial L2 snapshot')
   assert.equal(profileEvents[0]!.text, '')
 
   const client = createVivaMemoryClient(channel.call, channel.readBatch)
 
-  // Perform multiple unrelated file mutations (create, edit, disable, enable): revision advances each time,
-  // but profile text & profileDeletionGen are unchanged -> ZERO extra memory_owner_profile broadcasts!
-  const created1 = await client.createFile({ operationId: randomUUID(), title: 'Note A', text: 'Unrelated wiki note alpha.\n' })
+  // Creating an active userWorkspace digest adds its bucket count to the O(1) L2 memory overview.
+  const created1 = await client.createFile({ operationId: randomUUID(), title: 'Note A', text: 'First summary line.\nDetail line v1.\n' })
+  await waitUntil(() => profileEvents.length >= 2)
+  assert.match(profileEvents.at(-1)!.text, /### 长期记忆库概览（共 1 份/)
+  assert.match(profileEvents.at(-1)!.text, /- \[wiki\]（1 份）：/)
+  assert.equal(profileEvents.at(-1)!.text.includes('Note A'), false, 'O(1) L2 overview must not leak per-digest titles')
+  assert.equal(profileEvents.at(-1)!.text.includes(created1.identity.id), false, 'O(1) L2 overview must not enumerate per-digest UUIDs')
+
+  // Editing trailing body lines leaves the bucket overview unchanged and must NOT re-broadcast memory_owner_profile!
+  const beforeBodyEditEvents = profileEvents.length
+  const changesBeforeEdit = changeEvents
   const detail1 = (await client.readFile(created1.identity))!
-  await client.editFile({ operationId: randomUUID(), identity: created1.identity, version: detail1.version, title: 'Note A', text: 'Unrelated wiki note alpha v2.\n' })
+  await client.editFile({ operationId: randomUUID(), identity: created1.identity, version: detail1.version, title: 'Note A', text: 'First summary line.\nDetail line v2.\n' })
+  await waitUntil(() => changeEvents > changesBeforeEdit)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(profileEvents.length, beforeBodyEditEvents, 'body-only edit that leaves L2 text identical must be deduplicated')
+
+  // Disabling the digest immediately removes it from L2 directory.
+  const beforeDisableEvents = profileEvents.length
   const detail2 = (await client.readFile(created1.identity))!
   await client.setFileEnabled({ operationId: randomUUID(), identity: created1.identity, version: detail2.version, enabled: false })
-  await waitUntil(() => changeEvents >= 3)
-  // Allow any trailing worker notifications to flush.
-  await new Promise(resolve => setTimeout(resolve, 50))
-  assert.equal(profileEvents.length, 1, 'unrelated memory changes must NOT re-broadcast memory_owner_profile')
+  await waitUntil(() => profileEvents.length > beforeDisableEvents)
+  assert.equal(profileEvents.at(-1)!.text, '', 'disabling the sole digest must return L2 snapshot to empty')
 
   // Now create a real resident profile and verify worker broadcasts the updated text with monotonic revision.
   const store = openMemoryStore(path.join(root, 'memory.db'))
@@ -260,7 +282,8 @@ test('owner-worker deduplicates memory_owner_profile across unrelated memory cha
     reads: [],
   })
   const profileIdentity = { kind: 'digest' as const, workspace: userWs, id: prof.documentId }
-  // Trigger a managed edit on the resident profile via IPC so worker observes & publishes the new profile text.
+  const beforeProfileEditEvents = profileEvents.length
+  const prevRev = profileEvents.at(-1)!.revision
   const profDetail = (await client.readFile(profileIdentity))!
   await client.editFile({
     operationId: randomUUID(),
@@ -269,26 +292,52 @@ test('owner-worker deduplicates memory_owner_profile across unrelated memory cha
     title: 'Personal Profile',
     text: '## 用户确认\n- 始终使用中文回复\n\n## 自动整理\n- 习惯晚上写代码\n',
   })
-  await waitUntil(() => profileEvents.length >= 2)
-  assert.equal(profileEvents.length, 2)
-  assert.match(profileEvents[1]!.text, /始终使用中文回复/)
-  assert.ok(profileEvents[1]!.revision > profileEvents[0]!.revision)
-
-  // Another unrelated file creation must still emit zero extra profile broadcasts.
-  const changesBefore = changeEvents
-  await client.createFile({ operationId: randomUUID(), title: 'Note B', text: 'Another unrelated note.\n' })
-  await waitUntil(() => changeEvents > changesBefore)
-  await new Promise(resolve => setTimeout(resolve, 50))
-  assert.equal(profileEvents.length, 2, 'unrelated change after profile exists must still be deduplicated')
+  await waitUntil(() => profileEvents.length > beforeProfileEditEvents)
+  assert.match(profileEvents.at(-1)!.text, /始终使用中文回复/)
+  assert.ok(profileEvents.at(-1)!.revision > prevRev)
 
   // Deleting the resident profile must broadcast empty text + incremented profileDeletionGen + higher revision.
+  const beforeForgetEvents = profileEvents.length
+  const revBeforeForget = profileEvents.at(-1)!.revision
   const latestProf = (await client.readFile(profileIdentity))!
   await client.forgetFile({ operationId: randomUUID(), identity: profileIdentity, version: latestProf.version })
-  await waitUntil(() => profileEvents.length >= 3)
-  assert.equal(profileEvents.length, 3)
-  assert.equal(profileEvents[2]!.text, '')
-  assert.ok(profileEvents[2]!.revision > profileEvents[1]!.revision)
-  assert.ok((profileEvents[2]!.profileDeletionGen ?? 0) >= 1)
+  await waitUntil(() => profileEvents.length > beforeForgetEvents)
+  assert.equal(profileEvents.at(-1)!.text, '')
+  assert.ok(profileEvents.at(-1)!.revision > revBeforeForget)
+  assert.ok((profileEvents.at(-1)!.profileDeletionGen ?? 0) >= 1)
+
+  // Committing a background daily note must automatically push the updated L2 directory snapshot (no manual profileSnapshot call).
+  const beforeDailyPushEvents = profileEvents.length
+  const nowMs = Date.now()
+  await supervisor.callAdapter('setRoute', [{ provider: 'mock', model: 'test-model' }])
+  const settled = await supervisor.callAdapter('settleTurn', [{
+    sessionId: 's-daily-push',
+    sessionKind: 'main',
+    conversation: 'c-daily-push',
+    inheritedSeq: 0,
+    expectedNextSeq: null,
+    fromSeq: 0,
+    toSeq: 2,
+    turn: 1,
+    reasonKind: 'completed',
+    sources: [{
+      sourceId: randomUUID(),
+      author: 'user',
+      sourceKind: 'main-human',
+      profileEligible: true,
+      text: '今天完成了线上发布复盘。',
+      at: nowMs,
+      timezone: 'UTC',
+    }],
+    assistantText: '已记录本次复盘。',
+    at: nowMs,
+    timezone: 'UTC',
+    flushNotes: true,
+  }])
+  assert.equal((settled as { status?: string }).status, 'ok')
+  await waitUntil(() => profileEvents.length > beforeDailyPushEvents && profileEvents.at(-1)!.text.includes('线上发布复盘记录'), 5_000)
+  assert.match(profileEvents.at(-1)!.text, /### 近期日记/)
+  assert.match(profileEvents.at(-1)!.text, /线上发布复盘记录 \(id: daily:/)
 })
 
 test('Dream commit and multi-target checkpoint reuse stat-cached snapshots and deduplicate shared observed checks', async t => {

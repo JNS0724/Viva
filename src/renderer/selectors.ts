@@ -302,23 +302,8 @@ export function receiptLine(receipt: Receipt): string {
   ].filter(Boolean).join(' · ')
 }
 
-let FIXED_REASONS: Readonly<Record<string, string>> = {
-  first: t("selectors.profile.preferences.and.memory.rules.session.start"),
-  changed: t("selectors.updated.profile.and.preferences"),
-  compacted: t("selectors.profile.preferences.and.memory.rules.restored.after"),
-}
-
 /** A trace row: a title, what it was about, and its tone. */
 export type TraceRow = { title: string, detail: string, tone: string }
-
-/** One trace row for what the memory plugin sent: why the profile went along, and which memories and why. */
-export function memoryTrace(injection: { fixed?: string | null, pushed?: ReadonlyArray<{ names: string[], text: string }> }): TraceRow {
-  const lines = [
-    injection.fixed ? FIXED_REASONS[injection.fixed] ?? t("selectors.profile.and.preferences") : '',
-    ...(injection.pushed ?? []).map((item) => t("selectors.mentioned", { value1: item.names.join('、'), text: item.text })),
-  ].filter(Boolean)
-  return { title: t("selectors.recall.memories"), detail: truncate(lines.join('\n'), DETAIL_LIMIT), tone: 'done' }
-}
 
 /** The app's own tools that say something to the user, said plainly in the trace. */
 const NAMED_TOOLS: Readonly<Record<string, (tool: ToolCall) => { title: string, detail: string }>> = {
@@ -351,7 +336,6 @@ function thoughtOf(state: TraceSource, id: string) {
   return index.get(id)
 }
 const TRACE_BUILDERS: { [K in TimelineEntry['kind']]: (state: TraceSource, entry: Extract<TimelineEntry, { kind: K }> extends never ? TimelineEntry & { kind: K } : Extract<TimelineEntry, { kind: K }>) => TraceRow | null | undefined } = {
-  memory: (_state, entry) => memoryTrace(entry.injection),
   model: (state, entry) => {
     const call = state.modelCalls[entry.ref]
     return call ? modelTrace(call) : null
@@ -486,11 +470,6 @@ export function usageLabel(usage: { used: number, size: number } | null | undefi
 onLocaleChange(() => {
   DEFAULT_DIR_NAME = t("selectors.viva.files")
   PROMPT_HEADS = Object.freeze({ permission: t("selectors.needs.your.approval"), question: t("selectors.needs.your.answer"), secret: t("selectors.needs.your.input") })
-  FIXED_REASONS = {
-  first: t("selectors.profile.preferences.and.memory.rules.session.start"),
-  changed: t("selectors.updated.profile.and.preferences"),
-  compacted: t("selectors.profile.preferences.and.memory.rules.restored.after"),
-}
   SETUP_COPY = {
   'no-key': {
     title: t("selectors.connect.a.model"),

@@ -39,7 +39,7 @@ function encoder() {
   return {embedder,calls}
 }
 
-test('automatic context returns lexical evidence before cold passage encoding and gates weak hot candidates', async t => {
+test('active search returns lexical evidence before cold passage encoding and hits semantically once hot', async t => {
   let unblock!: () => void, complete!: () => void
   const gate = new Promise<void>(resolve => { unblock = resolve })
   const published = new Promise<void>(resolve => { complete = resolve })
@@ -47,27 +47,22 @@ test('automatic context returns lexical evidence before cold passage encoding an
   const run = embedder.embedBatch
   embedder.embedBatch = async (inputs, signal) => {
     if (inputs[0]?.kind === 'passage') await gate
-    if (inputs[0]?.kind === 'query' && inputs[0].text === '今天天气怎么样') return [unit(1)]
     return run(inputs, signal)
   }
   const { retrieval, index } = setup(t, [view('weekly', '今天已提交周报 needle')], embedder)
   t.after(unblock)
   const finish = index.finishVectors
   index.finishVectors = (...args) => { const result = finish(...args); complete(); return result }
-  const search = (query: string) => retrieval.search({ query, limit: 1, automatic: true, allows })
+  const search = (query: string) => retrieval.search({ query, limit: 1, allows })
   const cold = await search('周报')
   assert.equal(cold.hits.length, 1)
-  assert.equal(retrieval.searchCached({ query: '帮我写周报', automatic: true, allows }).hits[0]?.id, 'weekly')
+  assert.equal(retrieval.searchCached({ query: '周报', allows }).hits[0]?.id, 'weekly')
   assert.equal(calls.length, 0)
   unblock()
   // A referenced turn lets the deferred index preparation run in the test process.
   await new Promise(resolve => setTimeout(resolve, 0))
   await published
   assert.equal(index.vectorState().active, true)
-  const unrelated = await search('今天天气怎么样')
-  assert.equal(unrelated.status, 'empty')
-  assert.deepEqual(unrelated.files, [])
-  assert.deepEqual(unrelated.sourceIds, [])
   const strong = await search('needle-equivalent')
   assert.equal(strong.hits[0]?.id, 'weekly')
 })
@@ -82,8 +77,7 @@ test('explicit recall returns lexical results without starting a cold embedding 
   assert.equal(calls.length, 0)
 })
 
-for (const mode of [{ automatic: true }, {}]) test(
-  `slow query falls back to lexical evidence for ${Object.keys(mode)[0] ?? 'explicit'} reads`, async t => {
+test('slow query falls back to lexical evidence for explicit reads', async t => {
   const { embedder } = encoder()
   const run = embedder.embedBatch
   let finish!: () => void, querySignal: AbortSignal | undefined
@@ -96,9 +90,9 @@ for (const mode of [{ automatic: true }, {}]) test(
   assert.ok(await retrieval.prepareVectors())
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    const pending = retrieval.search({ query: 'needle', ...mode, allows })
+    const pending = retrieval.search({ query: 'needle', allows })
     assert.ok(querySignal)
-    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.automaticQueryTimeoutMs)
+    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.manualVectorTimeoutMs)
     const result = await pending
     assert.deepEqual(result.hits.map(hit => hit.id), ['a'])
     assert.equal(querySignal.aborted, false)
@@ -125,8 +119,8 @@ test('a new file in a hot index is embedded after the timed-out query releases t
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
     retrieval.sync()
-    const pending = retrieval.search({ automatic: true, query: 'needle', allows })
-    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.automaticQueryTimeoutMs)
+    const pending = retrieval.search({ query: 'needle', allows })
+    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.manualVectorTimeoutMs)
     assert.equal((await pending).hits[0]?.id, 'new')
     assert.equal(collisions, 0)
     release()
@@ -399,56 +393,68 @@ test('indexedScores never enables missing, rebuilt or foreign vector spaces', as
 })
 
 
-test('output budget omits an oversized hit without consuming its context result', t => {
-  const { retrieval } = setup(t, [view('a', 'needle '.repeat(1100))])
+test('output budget returns a truncated matched snippet without consuming the full chunk in context dedup', t => {
+  const { retrieval } = setup(t, [view('a', 'needle '.repeat(400))])
   const request = { query: 'needle', allows, contextKey: 'budget-context', maxChars: 800 }
   const small = retrieval.searchCached(request)
   const publicJson = ({ files: _files, sourceIds: _sources, ...result }: typeof small) => JSON.stringify(result)
   assert.ok(publicJson(small).length <= request.maxChars)
   assert.equal(small.status, 'ok')
-  assert.equal(small.hits.length, 0)
+  assert.equal(small.hits.length, 1)
+  assert.equal(small.hits[0]!.id, 'a')
+  assert.equal(small.hits[0]!.truncated, true)
+  assert.ok(small.hits[0]!.text.includes('needle'))
   assert.equal(small.partial, true)
   assert.ok(small.reasons.includes('output-budget'))
   const full = retrieval.searchCached({ ...request, maxChars: 12_000 })
+  assert.equal(full.hits[0]!.truncated, undefined)
   assert.ok(full.hits[0]!.text.includes('needle'))
   assert.equal(retrieval.searchCached({ ...request, maxChars: 12_000 }).status, 'exhausted')
 })
 
-test('output budget skips an oversized leading hit to deliver shorter matches and preserves retry behavior', t => {
-  const oversized = view('oversized', 'needle '.repeat(1100))
+test('output budget truncates an oversized leading hit while still delivering shorter matches and preserving full retry', t => {
+  const oversized = view('oversized', 'needle '.repeat(350))
   const concise = view('concise', 'needle on one line')
   const { retrieval } = setup(t, [oversized, concise])
   assert.deepEqual(retrieval.searchCached({ query: 'needle', allows }).hits.map(hit => hit.id), ['oversized', 'concise'])
-  const request = { query: 'needle', allows, contextKey: 'mixed-budget-context', maxChars: 5872 }
+  const request = { query: 'needle', allows, contextKey: 'mixed-budget-context', maxChars: 1400 }
   const first = retrieval.searchCached(request)
   const publicJson = ({ files: _files, sourceIds: _sources, ...result }: typeof first) => JSON.stringify(result)
   assert.ok(publicJson(first).length <= request.maxChars)
   assert.equal(first.status, 'ok')
-  assert.deepEqual(first.hits.map(hit => hit.id), ['concise'])
+  assert.deepEqual(first.hits.map(hit => hit.id), ['oversized', 'concise'])
+  assert.equal(first.hits[0]!.truncated, true)
+  assert.equal(first.hits[1]!.truncated, undefined)
   assert.equal(first.partial, true)
   assert.ok(first.reasons.includes('output-budget'))
 
   const retrySameBudget = retrieval.searchCached(request)
   assert.equal(retrySameBudget.status, 'ok')
-  assert.deepEqual(retrySameBudget.hits, [])
+  assert.deepEqual(retrySameBudget.hits.map(hit => hit.id), ['oversized'])
+  assert.equal(retrySameBudget.hits[0]!.truncated, true)
   assert.equal(retrySameBudget.partial, true)
   assert.ok(retrySameBudget.reasons.includes('output-budget'))
 
   const retryLargerBudget = retrieval.searchCached({ ...request, maxChars: 12_000 })
   assert.equal(retryLargerBudget.status, 'ok')
   assert.deepEqual(retryLargerBudget.hits.map(hit => hit.id), ['oversized'])
+  assert.equal(retryLargerBudget.hits[0]!.truncated, undefined)
   assert.equal(retrieval.searchCached({ ...request, maxChars: 12_000 }).status, 'exhausted')
 })
 
-test('budget includes escaped JSON and marks only complete hits seen', t => {
+test('budget includes escaped JSON, returns a truncated pointer/snippet when tight, and marks only complete hits seen', t => {
   const root = view('a', 'needle "with escapes" '.repeat(25))
   const { retrieval } = setup(t, [root])
-  const result = retrieval.searchCached({ query: 'needle', allows, maxChars: 400, contextKey: 'escaped-budget' })
+  const result = retrieval.searchCached({ query: 'needle', allows, maxChars: 420, contextKey: 'escaped-budget' })
   const { files: _files, sourceIds: _sources, ...publicResult } = result
-  assert.ok(JSON.stringify(publicResult).length <= 400)
+  assert.ok(JSON.stringify(publicResult).length <= 420)
   assert.ok(result.reasons.includes('output-budget'))
-  assert.equal(result.hits.length, 0)
-  assert.equal(retrieval.searchCached({ query: 'needle', allows, maxChars: 20_000, contextKey: 'escaped-budget' }).hits.length, 1)
+  assert.equal(result.hits.length, 1)
+  assert.equal(result.hits[0]!.id, 'a')
+  assert.equal(result.hits[0]!.truncated, true)
+  const full = retrieval.searchCached({ query: 'needle', allows, maxChars: 20_000, contextKey: 'escaped-budget' })
+  assert.equal(full.hits.length, 1)
+  assert.equal(full.hits[0]!.truncated, undefined)
   assert.throws(() => retrieval.searchCached({ query: 'needle', allows, maxChars: 10 }), /invalid-memory-file-output-budget/u)
 })
 
@@ -585,7 +591,7 @@ test('published lexical refill stops once the verified candidate cap is full and
   assert.ok(!complete.reasons.includes('candidate-limit'))
 })
 
-test('the automatic context deadline leaves a cold query worker warming until its own inference deadline', async t => {
+test('a request timeout leaves a cold query worker warming until its own inference deadline', async t => {
   const { embedder } = encoder()
   const { retrieval } = setup(t, [view('a', 'needle')], embedder)
   assert.ok(await retrieval.prepareVectors())
@@ -593,11 +599,11 @@ test('the automatic context deadline leaves a cold query worker warming until it
   let signal: AbortSignal | undefined, release!: () => void
   embedder.embedBatch = async (_inputs, infer) => { signal = infer; await new Promise<void>(resolve => { release = resolve }); return [unit(0)] }
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pending = retrieval.search({ query: 'needle', automatic: true, allows, signal: caller.signal })
+  const pending = retrieval.search({ query: 'needle', allows, signal: caller.signal })
   try {
     assert.ok(signal)
     caller.abort(new RequestTimeout())
-    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
+    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.manualVectorTimeoutMs)
     await pending
     assert.equal(signal.aborted, false)
     retrieval.close()
@@ -613,7 +619,7 @@ test('a stalled keep-warm embedder is still bounded by the core warm-up deadline
   let signal: AbortSignal | undefined, release!: () => void
   embedder.embedBatch = async (_inputs, infer) => { signal = infer; await new Promise<void>(resolve => { release = resolve }); return [unit(0)] }
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const pending = retrieval.search({ query: 'needle', automatic: true, allows, signal: caller.signal })
+  const pending = retrieval.search({ query: 'needle', allows, signal: caller.signal })
   try {
     assert.ok(signal)
     caller.abort(new RequestTimeout())
@@ -808,4 +814,43 @@ test('nodeSearchAsync degrades to complete lexical search when vectorCandidates 
   const res = await retrieval.nodeSearchAsync({ query: 'deadline-unique-token', limit: 5, allows })
   assert.deepEqual(res.nodes.map(n => n.id), ['deadline-digest'])
   assert.equal(res.partial, false)
+})
+
+test('search indexes frontmatter description and sets complete=true only on untruncated full-body hits', async t => {
+  const descOnlyMarkdown = '---\nname: 女儿兴趣记录\ndescription: 六岁生日礼物偏好与毛绒玩具过敏提醒\n---\n\n喜欢恐龙模型和磁力片，严禁购买毛绒公仔。\n'
+  const shortDoc = view('child-gift', '', {
+    path: 'digest/personal/child-gift.md',
+    markdown: descOnlyMarkdown,
+    revision: hash(descOnlyMarkdown),
+    policyToken: hash(descOnlyMarkdown),
+  })
+  const multiChunkBody = `# Part 1\n${'alpha '.repeat(260)}\n\n# Part 2\n${'beta-needle '.repeat(40)}\n`
+  const multiChunkDoc = view('multi-chunk', multiChunkBody, { path: 'digest/wiki/multi-chunk.md' })
+  const { retrieval } = setup(t, [shortDoc, multiChunkDoc])
+
+  // Query term ("生日礼物") exists ONLY in frontmatter description, never in name or body.
+  const descHit = await retrieval.search({ query: '生日礼物', allows })
+  assert.equal(descHit.status, 'ok')
+  assert.deepEqual(descHit.hits.map(hit => hit.id), ['child-gift'])
+  assert.equal(descHit.hits[0]!.complete, true, 'single-chunk full-body hit must set complete=true')
+
+  // Multi-chunk hit covers only one chunk, so complete must be omitted.
+  const partialChunkHit = await retrieval.search({ query: 'beta-needle', allows })
+  assert.equal(partialChunkHit.status, 'ok')
+  assert.equal(partialChunkHit.hits[0]!.id, 'multi-chunk')
+  assert.equal(partialChunkHit.hits[0]!.complete, undefined, 'partial multi-chunk hit must not claim complete')
+
+  // Truncated hit under tight output budget must omit complete.
+  const longSingleMarkdown = `---\nname: 长单块\ndescription: 预算截断测试\n---\n${'budget-needle '.repeat(140)}\n`
+  const longSingle = view('long-single', '', {
+    path: 'digest/wiki/long-single.md',
+    markdown: longSingleMarkdown,
+    revision: hash(longSingleMarkdown),
+    policyToken: hash(longSingleMarkdown),
+  })
+  const { retrieval: budgetRetrieval } = setup(t, [longSingle])
+  const truncated = budgetRetrieval.searchCached({ query: 'budget-needle', allows, maxChars: 650 })
+  assert.equal(truncated.status, 'ok')
+  assert.equal(truncated.hits[0]!.truncated, true)
+  assert.equal(truncated.hits[0]!.complete, undefined, 'budget-truncated hit must not claim complete')
 })

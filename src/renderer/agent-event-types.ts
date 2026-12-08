@@ -22,7 +22,6 @@ export type AgentEvent =
   | ({ type: 'secret_request' } & Scoped & Payload<'secret_request'>)
   | ({ type: 'secret_closed' } & Scoped & Payload<'secret_closed'>)
   | ({ type: 'waits' } & Scoped & ForegroundWaits)
-  | ({ type: 'memory_context' } & Scoped & Payload<'memory_context'>)
   | ({ type: 'report_delivered' } & Scoped & ConversationPayloads['report_delivered'])
   | ({ type: 'prompt_persisted' } & Scoped & Payload<'prompt_persisted'>)
   | ({ type: 'error', message: string, context?: ConversationContext })

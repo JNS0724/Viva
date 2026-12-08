@@ -214,9 +214,9 @@ export async function checkRuntime(embedder: MemoryEmbedder) {
     for (const [index, item] of queries.entries()) {
       const started = performance.now()
       const turn = index + 1
-      const context = await memory.handleModelRequest({ op: 'context', session: origin.session, turn, question: item.text },
+      const recalled = await memory.handleModelRequest({ op: 'recall', session: origin.session, query: item.text, limit: 3 },
         { ...origin, foregroundTurn: String(turn) }, () => true)
-      const automatic = { hits: facts.filter(fact => context.includes(fact.text)).map(fact => fact.id), elapsedMs: performance.now() - started }
+      const automatic = { hits: facts.filter(fact => recalled.includes(fact.text)).map(fact => fact.id), elapsedMs: performance.now() - started }
       cases.push({ ...item, automatic, keyword: await query(item.text, 'keyword'), semantic: await query(item.text, 'semantic') })
     }
     const scopeCases = []

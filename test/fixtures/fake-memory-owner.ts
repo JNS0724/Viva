@@ -5,7 +5,7 @@ import { attachHostMemoryRelay, type HostRelayPort } from '../../plugins/memory/
 import { openPluginOwner } from '../../plugins/memory/lib/standalone-owner.ts'
 import { createRemoteMemoryOwner } from '../../plugins/memory/lib/remote-owner.ts'
 import { objectOf } from '../../src/memory/contracts/unknown-value.ts'
-import { memoryOwnerChange, memoryOwnerContextUsed, memoryOwnerState } from '../../src/memory/contracts/host.ts'
+import { memoryOwnerChange, memoryOwnerState } from '../../src/memory/contracts/host.ts'
 
 /** Core-window smoke uses a scripted host driver, paired with the real Viva memory owner/RPC over the single channel. */
 export async function startFakeMemoryOwner(port: HostRelayPort = process) {
@@ -36,8 +36,6 @@ export async function startFakeMemoryOwner(port: HostRelayPort = process) {
     if (state.success) { relay.sendParent(state.data); return }
     const change = memoryOwnerChange.safeParse(event)
     if (change.success) { relay.sendParent(change.data); return }
-    const used = memoryOwnerContextUsed.safeParse(event)
-    if (used.success) { relay.sendParent(used.data); return }
   })
   await connection.start()
   process.channel?.unref()

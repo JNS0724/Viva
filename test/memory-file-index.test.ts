@@ -165,8 +165,10 @@ test('semantic candidates include an older match outside the recent and lexical 
   assert.equal(index.finishVectors(generation, refs), true)
   const scope = { workspaces: [workspace] }
   const result = await index.vectorCandidates(new Float32Array([1, 0]), space, scope, 1)
-  assert.equal(result?.incomplete, true)
+  assert.equal(result?.incomplete, false, 'completing a full corpus scan over >limit vectors must not falsely report incomplete')
   assert.deepEqual(result?.rows.map(hit => hit.file.id), ['older'])
+  const interrupted = await index.vectorCandidates(new Float32Array([1, 0]), space, scope, 1, () => true, performance.now() - 1)
+  assert.equal(interrupted?.incomplete, true, 'deadline-interrupted scan must report incomplete')
 })
 
 test('persisted multi-chunk passages store only file identity without repeating chunks', t => {

@@ -3,7 +3,7 @@ import { objectOf } from '../shared/unknown-value.ts'
 import { checkImages } from '../shared/images.ts'
 import { contextOf } from '../shared/conversation-context.ts'
 import type { WindowSnapshot, TaskOpening, TaskSummary } from '../shared/ipc-results.ts'
-import type { ConversationUpdate, ForegroundWaits, PermissionRequest, AskedSecret, MemoryInjection } from './conversation-types.ts'
+import type { ConversationUpdate, ForegroundWaits, PermissionRequest, AskedSecret } from './conversation-types.ts'
 import type { AgentEvent } from './agent-event-types.ts'
 
 type ObjectValue = Record<string, unknown>
@@ -192,12 +192,6 @@ function snapshot(value: unknown): WindowSnapshot | null {
     ...(worktrees === undefined ? {} : { worktrees }),
   }
 }
-const memoryInjection = (value: unknown): MemoryInjection | null => {
-  const item = objectOf(value)
-  if (!item || !number(item.at) || !optional(item.fixed, nullableText)) return null
-  const pushed = item.pushed === undefined ? [] : list(item.pushed, value => { const row = objectOf(value), names = texts(row?.names); return row && names && string(row.text) ? { names, text: row.text } : null })
-  return pushed ? { at: item.at, fixed: item.fixed, pushed } : null
-}
 /** A rule's time zone, kept when it is one: the card's form edits in it (proposal-draft.ts). */
 const zoned = (input: ObjectValue) => (string(input.time_zone) && input.time_zone ? { time_zone: input.time_zone } : {})
 function scheduleRule(value: unknown): ScheduleRuleView | null {
@@ -264,7 +258,6 @@ function eventOf(item: ObjectValue): AgentEvent | null {
   if (type === 'secret_request') { const parsed = secret(item); return parsed ? { type, context, ...parsed } : null }
   if (type === 'secret_closed') return string(item.requestId) ? { type, context, requestId: item.requestId } : null
   if (type === 'waits') { const parsed = decodeWaits(item); return parsed ? { type, context, ...parsed } : null }
-  if (type === 'memory_context') { const injected = list(item.injected, memoryInjection); return injected ? { type, context, injected } : null }
   if (type === 'report_delivered') return nullableText(item.conversationId) && nullableText(item.sessionId) && string(item.reportId) && string(item.text) && number(item.at) ? { type, context, conversationId: item.conversationId, sessionId: item.sessionId, reportId: item.reportId, text: item.text, at: item.at, ...(string(item.beforeSource) && { beforeSource: item.beforeSource }) } : null
   if (type === 'prompt_persisted') return string(item.sourceId) ? { type, context, sourceId: item.sourceId } : null
   if (type === 'schedule_propose') {
@@ -274,7 +267,7 @@ function eventOf(item: ObjectValue): AgentEvent | null {
   return null
 }
 export const EVENT_TAGS = {
-  ready: true, workdir: true, config: true, mcp_status: true, update: true, turn_started: true, turn_stopping: true, turn_end: true, permission: true, question: true, question_answered: true, question_closed: true, secret_request: true, secret_closed: true, waits: true, memory_context: true, report_delivered: true, prompt_persisted: true, error: true, schedule_propose: true, memory_changed: true, files_changed: true, schedules_changed: true, task_closed: true, task_snapshot: true, task_update: true, task_permission_closed: true, task_question: true, task_question_closed: true, task_steered: true, task_steer_retracted: true, task_end: true
+  ready: true, workdir: true, config: true, mcp_status: true, update: true, turn_started: true, turn_stopping: true, turn_end: true, permission: true, question: true, question_answered: true, question_closed: true, secret_request: true, secret_closed: true, waits: true, report_delivered: true, prompt_persisted: true, error: true, schedule_propose: true, memory_changed: true, files_changed: true, schedules_changed: true, task_closed: true, task_snapshot: true, task_update: true, task_permission_closed: true, task_question: true, task_question_closed: true, task_steered: true, task_steer_retracted: true, task_end: true
 } satisfies Record<AgentEvent['type'], true>
 
 export interface EventIssue { reason: 'unknown-event' | 'malformed-event', tag: string }

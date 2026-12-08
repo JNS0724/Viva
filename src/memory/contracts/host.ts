@@ -72,8 +72,3 @@ export type MemoryOwnerProfile = z.infer<typeof memoryOwnerProfile>
 export const memoryOwnerChange = z.strictObject({ type: z.literal('memory_owner_change'), protocol: z.literal(MEMORY_HOST_PROTOCOL),
   epoch: key, revision: integer })
 export type MemoryOwnerChange = z.infer<typeof memoryOwnerChange>
-
-export const memoryOwnerContextUsed = z.strictObject({ type: z.literal('memory_owner_context_used'), protocol: z.literal(MEMORY_HOST_PROTOCOL),
-  epoch: key, revision: integer, session: key, conversation: key.nullable(), turn: integer, at: integer,
-  pushed: z.array(z.strictObject({ text, names: z.array(text) })) })
-export type MemoryOwnerContextUsed = z.infer<typeof memoryOwnerContextUsed>

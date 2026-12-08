@@ -13,14 +13,12 @@ import { memorySourceToken, memorySourceWorkspace } from './source-identity.ts'
 
 export type NodeMemoryRuntimeOptions = Omit<Parameters<typeof createCoreMemoryRuntime>[0], 'store' | 'resources'> & {
   store: MemoryStore
-  automaticSearchBudgetMs?: number
 }
 
 /** Open the platform resources consumed through explicit core ports. */
-export function openMemoryRuntimeResources({ store, now, automaticSearchBudgetMs }: {
+export function openMemoryRuntimeResources({ store, now }: {
   store: MemoryStore
   now?: () => number
-  automaticSearchBudgetMs?: number
 }): MemoryRuntimeResources {
   // Both runners use the same durable rows and generation checks. A pending model
   // request cannot occupy the runner that publishes or cleans committed indexes.
@@ -52,7 +50,6 @@ export function openMemoryRuntimeResources({ store, now, automaticSearchBudgetMs
     readFileRevisionAtCommit: (workspace, path) => readMemoryFileAtCommit(store.fileRoot, workspace, path)?.revision,
     readFileAtCommit: (workspace, path, cached) => readMemoryFileAtCommit(store.fileRoot, workspace, path, cached),
     readPhysicalFile,
-    ...(automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs } : {}),
     openNotes: (readable, currentJob, options) => openMemoryNotes(store, readable, undefined, currentJob, options),
     openDocuments: (readable, onCommitted, policy) => openMemoryDocuments({ db: store.db, root: store.fileRoot, now, onCommitted,
       managementCurrent: policy?.managementCurrent, index: policy?.index, deferRecovery: policy?.deferRecovery,

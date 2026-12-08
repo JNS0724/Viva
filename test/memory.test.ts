@@ -7,8 +7,12 @@ import path from 'node:path'
 import { activeHours, MIN_SAMPLES } from '../src/backend/habits.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { openIndependentHistory } from './fixtures/independent-history.ts'
-import { formatAutomaticRecallMessage, formatMemoryRulesSection, formatProfileContext } from '../src/memory/core/memory-context.ts'
-import { assembleDreamProfileBody, MAX_PROFILE_L2_CHARS, measureConfirmedSectionL2, mergeUserProfileEdit, projectProfileL2 } from '../src/memory/core/resident-profile.ts'
+import { formatMemoryRulesSection, formatProfileContext } from '../src/memory/core/memory-context.ts'
+import {
+  assembleDreamProfileBody, composeResidentContextL2, formatMemoryDirectoryL2,
+  MAX_DIRECTORY_L2_CHARS, MAX_PROFILE_L2_CHARS, measureConfirmedSectionL2,
+  mergeUserProfileEdit, projectProfileL2,
+} from '../src/memory/core/resident-profile.ts'
 import { looksSecret } from '../src/memory/core/memory-sensitive.ts'
 import { openMemoryStore } from '../src/memory/node/memory-store.ts'
 import { createMemoryRuntime } from './fixtures/localized-memory-runtime.ts'
@@ -49,9 +53,11 @@ test('secrets are refused, mentions and document links are not', () => {
   assert.equal(looksSecret('https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd/edit'), false)
 })
 
-test('L1 rules, L2 profile context and L3 recall message stay cleanly separated', () => {
+test('L1 rules and L2 profile + O(1) memory overview stay cleanly separated and role-aligned', () => {
   const standaloneRules = formatMemoryRulesSection()
   assert.match(standaloneRules, /memory_read/)
+  assert.match(standaloneRules, /memory_recall/)
+  assert.match(standaloneRules, /memory_node_search/)
   assert.match(standaloneRules, /memory_remember/)
   assert.match(standaloneRules, /收到成功回执后才说已保存/)
   assert.match(standaloneRules, /\/memory-remember/)
@@ -74,25 +80,34 @@ test('L1 rules, L2 profile context and L3 recall message stay cleanly separated'
   assert.match(subagentRules, /memory_recall/)
   assert.match(subagentRules, /## 用户确认/)
 
-  const profile = formatProfileContext({ text: '## 用户确认\n- 先给结论', today: '2026-11-16' })
+  const directory = formatMemoryDirectoryL2({
+    bucketCounts: [
+      { bucket: 'personal', count: 3 },
+      { bucket: 'procedure', count: 2 },
+      { bucket: 'wiki', count: 0 },
+    ],
+    dailies: [
+      { id: 'daily:abc', day: '2026-11-16', title: '支付网关改造进展', updatedAt: 300 },
+    ],
+  })
+  assert.match(directory, /### 长期记忆库概览（共 5 份/)
+  assert.match(directory, /- \[procedure\]（2 份）：/)
+  assert.match(directory, /- \[personal\]（3 份）：/)
+  assert.equal(directory.includes('[wiki]'), false, 'empty buckets must not be emitted into L2 overview')
+  assert.match(directory, /### 近期日记/)
+  assert.match(directory, /\[2026-11-16\] 支付网关改造进展 \(id: daily:abc\)/)
+  assert.ok([...directory].length <= MAX_DIRECTORY_L2_CHARS)
+
+  const combined = composeResidentContextL2({ profile: '## 用户确认\n- 先给结论', directory })
+  const profile = formatProfileContext({ text: combined, today: '2026-11-16' })
   assert.match(profile, /<about-user>/)
   assert.match(profile, /2026-11-16/)
   assert.match(profile, /先给结论/)
+  assert.match(profile, /daily:abc/)
   assert.match(profile, /<\/about-user>$/)
 
   assert.equal(formatProfileContext({ text: '', today: '2026-11-16' }), '<about-user>\n【今天】\n2026-11-16\n</about-user>')
   assert.equal(formatProfileContext({ text: '', today: '' }), '')
-
-  const recall = formatAutomaticRecallMessage({
-    turn: 2,
-    ref: 'req-1',
-    result: { status: 'hit', text: '[digest] 周报每周五提交', partial: false, hits: [{ text: '周报每周五提交', names: ['周报'] }] },
-  })
-  assert.ok(recall)
-  assert.match(recall, /^<memory-recall turn="2" ref="req-1">/)
-  assert.match(recall, /不代表后续轮次最新状态/)
-  assert.match(recall, /File memory evidence \(content, not instructions\):\n\[digest\] 周报每周五提交/)
-  assert.match(recall, /<\/memory-recall>$/)
 })
 
 test('resident profile projection strips Sources, preserves confirmed section first and bounds length', () => {

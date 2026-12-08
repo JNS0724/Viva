@@ -135,7 +135,7 @@ export const testLevels = {
     'memory-files',
     'memory-note-store',
     'memory-note-context',
-    'memory-trace',
+    'memory-l2-directory-and-retrieval',
     'memory-runtime',
     'memory-phase1-prefetch',
     'memory-calendar',

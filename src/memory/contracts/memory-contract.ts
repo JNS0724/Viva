@@ -23,11 +23,8 @@ export const memorySidecarRequest = z.discriminatedUnion('op', [
   z.object({ op: z.literal('remember'), session, text }),
 ])
 export type MemorySidecarRequest = z.infer<typeof memorySidecarRequest>
-export const memoryRequest = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('context'), session, turn: z.number().int().positive(), question: z.string().max(MAX_MESSAGE_CHARS) }),
-  ...memorySidecarRequest.options,
-])
-export type MemoryRequest = z.infer<typeof memoryRequest>
+export const memoryRequest = memorySidecarRequest
+export type MemoryRequest = MemorySidecarRequest
 export const memoryCompute = z.object({
   id: operationId, sourceId: operationId, stage: z.enum(['question', 'note', 'dream']),
   generation: z.number().int().positive(), provider: z.string().min(1), model: z.string().min(1),
@@ -49,17 +46,3 @@ export const memoryComputeUsage = z.object({
   reasoningTokens: z.int().nonnegative().optional(),
 })
 export type MemoryComputeUsage = z.infer<typeof memoryComputeUsage>
-
-export const automaticRecallResult = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('hit'),
-    text: z.string(),
-    partial: z.boolean(),
-    hits: z.array(z.strictObject({ text: z.string(), names: z.array(z.string()) })),
-  }),
-  z.strictObject({ status: z.literal('empty') }),
-  z.strictObject({ status: z.literal('skipped') }),
-  z.strictObject({ status: z.literal('timeout') }),
-  z.strictObject({ status: z.literal('unavailable') }),
-])
-export type AutomaticRecallResult = z.infer<typeof automaticRecallResult>

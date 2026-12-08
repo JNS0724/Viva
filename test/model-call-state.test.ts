@@ -579,7 +579,7 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     const fgBack = (drawer as unknown as FakeElement).querySelector('.trace-back')!
     const fgStructured = (drawer as unknown as FakeElement).querySelector('.trace-structured')!
 
-    fgState = reduce(fgState, { type: 'memory_context', injected: [{ at: 900, pushed: [{ names: ['偏好'], text: '简洁' }] }] })
+    fgState = reduce(fgState, { type: 'acp_update', at: 900, update: { sessionUpdate: 'tool_call', toolCallId: 'pre-tool-1', title: '搜索记忆', kind: 'search', status: 'completed' } })
     fgState = reduce(fgState, { type: 'acp_update', at: 1100, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在慢速推理…' } } })
     fgState = reduce(fgState, { type: 'acp_update', at: 2500, update: {
       sessionUpdate: 'viva_model_call',

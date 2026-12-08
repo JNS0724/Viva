@@ -132,16 +132,14 @@ test('file mode shares digest recall, original line reads, node search, injectio
   const nodes = JSON.parse(await f.memory.handleModelRequest({ op: 'node_search', session: origin.session, query: '青岚' }, origin, () => true))
   assert.equal(nodes.status, 'ok')
   assert(JSON.stringify(nodes).includes(receipt.documentId))
-  const unrelated = { op: 'context' as const, session: origin.session, turn: 1, question: '今天天气怎么样' }
-  for (const empty of [f.memory.handle(unrelated, origin), await f.memory.handleModelRequest(unrelated, origin, () => true)]) {
-    assert.doesNotMatch(empty, /File memory evidence|账单核对/u)
-  }
-  const context = await f.memory.handleModelRequest({ op: 'context', session: origin.session, turn: 1, question: '账单核对' }, origin, () => true)
-  assert(context.includes('账单核对'))
+  const beforeDisable = f.memory.residentContextText()
+  assert.match(beforeDisable, /### 长期记忆库概览（共 1 份/)
+  assert.match(beforeDisable, /- \[wiki\]（1 份）：/)
   await f.memory.setDocumentEnabled({ operationId: 'disable-release', workspace, documentId: receipt.documentId,
     expectedRevision: receipt.revision!, expectedUsageVersion: receipt.usageVersion, enabled: false })
   assert.equal(JSON.parse(f.memory.handle({ op: 'file_read', session: origin.session, id: receipt.documentId }, origin)).status, 'unavailable')
-  const after = await f.memory.handleModelRequest({ op: 'context', session: origin.session, turn: 2, question: '账单核对' }, origin, () => true)
+  assert.equal(f.memory.residentContextText().includes('[wiki]'), false, 'disabled digest must disappear from L2 overview')
+  const after = await f.memory.handleModelRequest({ op: 'recall', session: origin.session, query: '账单核对' }, origin, () => true)
   assert(!after.includes('青岚发布需要先完成账单核对'))
 })
 
@@ -211,9 +209,6 @@ test('a stalled verification leaves independent recall, injection and direct rea
   assert(recalled.partial)
   assert.match(JSON.stringify(recalled.notes), /blue approval stamp/u)
   assert.doesNotMatch(JSON.stringify(recalled.notes), /red invoice seal/u)
-  const context = await request({ op: 'context', session, turn: 1, question: 'Invoice' })
-  assert.match(context, /blue approval stamp/u)
-  assert.doesNotMatch(context, /red invoice seal/u)
   const nodes = JSON.parse(await request({ op: 'node_search', session, query: 'Invoice' }))
   assert.equal(nodes.partial, true)
   assert.deepEqual(nodes.nodes.map((node: { id: string }) => node.id), [quick.documentId])
@@ -377,8 +372,10 @@ test('model lookups omit changed, missing and unreadable files while unrelated v
   assert.doesNotMatch(result, /changed evidence|missing evidence|timeout evidence|untrusted external|moved\.md/u)
   const nodes = JSON.parse(await request({ op: 'node_search', session: origin.session, query: 'Invoice ledger' })).nodes as { id: string }[]
   assert.deepEqual(nodes.map(node => node.id), [healthy.documentId])
-  const context = await request({ op: 'context', session: origin.session, turn: 1, question: 'Invoice ledger' })
-  assert.doesNotMatch(context, /changed evidence|missing evidence|timeout evidence|untrusted external/u)
+  const directory = f.memory.residentContextText()
+  assert.match(directory, /### 长期记忆库概览（共 2 份/)
+  assert.match(directory, /- \[wiki\]（2 份）：/)
+  assert.doesNotMatch(directory, /changed evidence|missing evidence|timeout evidence|untrusted external/u)
   for (const row of [changed, missing, timeout]) {
     assert.equal(JSON.parse(await request({ op: 'file_read', session: origin.session, id: row.documentId })).status, 'unavailable')
   }
@@ -386,7 +383,7 @@ test('model lookups omit changed, missing and unreadable files while unrelated v
   assert.equal(f.documents.registered(workspace).find(row => row.id === missing.documentId)?.path, missing.path)
 })
 
-test('a stalled automatic file read returns timeout within the outer context budget', async t => {
+test('a stalled recall file read returns within the file verification budget without aborting the outer caller', async t => {
   const f = fixture(t), id = randomUUID()
   f.memory.accept('Archive invoices', origin, id)
   const { workspace, reference } = f.ref(id)
@@ -401,12 +398,14 @@ test('a stalled automatic file read returns timeout within the outer context bud
   })
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const outer = new AbortController()
-  const timer = setTimeout(() => outer.abort(), DAILY_MEMORY_DEFAULTS.automaticContextBudgetMs)
+  const timer = setTimeout(() => outer.abort(), DAILY_MEMORY_DEFAULTS.fileVerificationBudgetMs + 500)
   try {
-    const response = f.memory.automaticRecall({ session: origin.session, turn: 1, question: 'Archive invoices' }, origin, () => !outer.signal.aborted, outer.signal)
+    const response = f.memory.handleModelRequest({ op: 'recall', session: origin.session, query: 'Archive invoices' }, origin, () => !outer.signal.aborted, outer.signal)
     await reading
-    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs)
-    assert.deepEqual(await response, { status: 'timeout' })
+    t.mock.timers.tick(DAILY_MEMORY_DEFAULTS.fileVerificationBudgetMs)
+    const parsed = JSON.parse(await response) as { status: string, reasons?: string[] }
+    assert.equal(parsed.status, 'unavailable')
+    assert.ok(parsed.reasons?.includes('file-changed'))
     assert.equal(outer.signal.aborted, false)
   } finally { clearTimeout(timer); t.mock.timers.reset() }
 })

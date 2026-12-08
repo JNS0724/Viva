@@ -578,16 +578,16 @@ test('MCP servers go to viva-mcp over the single host channel (with child.send u
   await bridge.dispose()
 })
 
-test('dsh bridge tracks memoryOwnerPid and context_used notices over the single host channel and resets PID on unavailable/exit', async t => {
+test('dsh bridge tracks memoryOwnerPid and change notices over the single host channel and resets PID on unavailable/exit', async t => {
   const states: string[] = []
-  const contexts: Array<{ session: string, turn: number }> = []
+  const changes: Array<{ epoch: string, revision: number }> = []
   const { bridge, hostPeer, child } = createScriptedBridge({
     routing: testRequests(),
     dshBin: '/fake/dsh',
     cwd: '/work',
     emit: () => {},
     memoryStateChanged: state => states.push(`${state.state}:${state.pid ?? 'none'}`),
-    memoryContextUsed: notice => contexts.push({ session: notice.session, turn: notice.turn }),
+    memoryNotice: notice => changes.push({ epoch: notice.epoch, revision: notice.revision }),
     hostFactory: scriptedAgent([]),
   })
   t.after(async () => { child()?.exit(0); await bridge.dispose() })
@@ -608,25 +608,20 @@ test('dsh bridge tracks memoryOwnerPid and context_used notices over the single 
   assert.equal(bridge.memory.ready(), true)
 
   hostPeer.notify('plugin.message', {
-    type: 'memory_owner_context_used',
+    type: 'memory_owner_change',
     protocol: MEMORY_HOST_PROTOCOL,
     epoch: 'e-1',
-    revision: 3,
-    session: SESSION,
-    conversation: SESSION,
-    turn: 1,
-    at: Date.now(),
-    pushed: [{ text: 'evidence', names: ['note'] }],
+    revision: 4,
   })
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(contexts, [{ session: SESSION, turn: 1 }])
+  assert.deepEqual(changes, [{ epoch: 'e-1', revision: 4 }])
 
   hostPeer.notify('plugin.message', {
     type: 'memory_owner_state',
     protocol: MEMORY_HOST_PROTOCOL,
     epoch: 'e-1',
     state: 'unavailable',
-    revision: 3,
+    revision: 4,
     coreEpoch: 1,
   })
   await new Promise(resolve => setImmediate(resolve))

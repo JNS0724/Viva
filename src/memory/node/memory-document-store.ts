@@ -407,10 +407,55 @@ export function openMemoryDocuments({ db, root, source, now = Date.now, checkpoi
     registered: scope => (db.prepare('SELECT * FROM memory_documents WHERE workspace=? ORDER BY id').all(scope) as Row[])
       .map(row => ({ id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
         usageVersion: row.usage_version, sources: refsOf(row), state: row.forgotten ? 'forgotten' : row.enabled ? 'active' : 'disabled' })),
-    fileRegistry: scope => (db.prepare(`SELECT d.id,d.workspace,d.path,d.revision,d.usage_version,d.enabled,d.forgotten
-      FROM memory_documents d WHERE d.workspace=? AND d.forgotten=0`).all(scope) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'>>)
+    registeredPaths: scope => (db.prepare('SELECT path FROM memory_documents WHERE workspace=?').all(scope) as Array<{ path: string }>)
+      .map(row => row.path),
+    fileRegistry: scope => (db.prepare(`SELECT d.id,d.workspace,d.path,d.revision,d.usage_version,d.enabled,d.forgotten,
+      COALESCE((SELECT MAX(r.at) FROM memory_document_revisions r WHERE r.document=d.id), 0) AS updated_at
+      FROM memory_documents d WHERE d.workspace=? AND d.forgotten=0`).all(scope) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'> & { updated_at: number }>)
       .map(row => ({ id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
-        usageVersion: row.usage_version, state: row.forgotten ? 'forgotten' : row.enabled ? 'active' : 'disabled' })),
+        usageVersion: row.usage_version, state: row.forgotten ? 'forgotten' : row.enabled ? 'active' : 'disabled',
+        updatedAt: Number(row.updated_at ?? 0) })),
+    activeDirectorySample(scope, limit) {
+      const cap = Math.max(1, limit)
+      const fetched = db.prepare(`WITH active AS (
+          SELECT id,workspace,path,revision,usage_version,
+            CASE
+              WHEN path LIKE 'digest/%/%' THEN substr(path, 8, instr(substr(path, 8), '/') - 1)
+              ELSE 'digest'
+            END AS bucket
+          FROM memory_documents
+          WHERE workspace=? AND forgotten=0 AND enabled=1 AND LOWER(path) <> 'digest/personal/profile.md'
+        ),
+        ranked AS (
+          SELECT id,workspace,path,revision,usage_version,bucket,
+            ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY path ASC) AS rn,
+            COUNT(*) OVER (PARTITION BY bucket) AS bucket_total
+          FROM active
+        )
+        SELECT id,workspace,path,revision,usage_version,bucket,bucket_total
+        FROM ranked
+        ORDER BY rn ASC, bucket ASC
+        LIMIT ?`).all(scope, cap + 1) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version'> & { bucket: string, bucket_total: number }>
+      const capped = fetched.length > cap
+      const slice = capped ? fetched.slice(0, cap) : fetched
+      const sampledByBucket = new Map<string, number>()
+      const totalByBucket = new Map<string, number>()
+      for (const row of slice) {
+        sampledByBucket.set(row.bucket, (sampledByBucket.get(row.bucket) ?? 0) + 1)
+        totalByBucket.set(row.bucket, Number(row.bucket_total))
+      }
+      const cappedBuckets = [...totalByBucket.entries()]
+        .filter(([bucket, total]) => total > (sampledByBucket.get(bucket) ?? 0))
+        .map(([bucket]) => bucket)
+      return {
+        rows: slice.map(row => ({
+          id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
+          usageVersion: row.usage_version, state: 'active' as const, updatedAt: 0,
+        })),
+        capped,
+        cappedBuckets,
+      }
+    },
     fileRegistration(scope, path) {
       const row = db.prepare(`SELECT id,workspace,path,revision,usage_version,enabled,forgotten
         FROM memory_documents WHERE workspace=? AND path=? AND forgotten=0`).get(scope, path) as Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'> | undefined

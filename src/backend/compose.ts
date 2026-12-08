@@ -513,13 +513,6 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         if (!lifetime.isCurrent()) return
         emitToRenderer({ type: 'memory_changed' })
       },
-      memoryContextUsed: notice => {
-        if (!lifetime.isCurrent()) return
-        const context = sessions.context()
-        if (notice.session === context.sessionId && notice.conversation === context.conversationId && notice.pushed.length) {
-          emitToRenderer({ type: 'memory_context', injected: [{ at: notice.at, pushed: notice.pushed }], context })
-        }
-      },
       dshBin: config.dshBin,
       nodeBin: config.nodeBin,
       ...prepareProfile(config),

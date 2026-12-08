@@ -1191,7 +1191,7 @@ test('§5.3 pure option selection & agent-answer real host + owner-worker subpro
   )
 })
 
-test('§5.4 L3 automaticRecall cross-session hit, 1-day cross-midnight + Dream late-write scan, Dream author guard, rewind occurrence ID, and provenance tolerance', async t => {
+test('§5.4 active recall cross-session hit, 1-day cross-midnight + Dream late-write scan, Dream author guard, rewind occurrence ID, and provenance tolerance', async t => {
   const { dir, defer } = scratch(t, 'thread-notes-recall-dream-')
 
   // 1. Provenance optional-field fault tolerance (§3.1.2):
@@ -1214,7 +1214,7 @@ test('§5.4 L3 automaticRecall cross-session hit, 1-day cross-midnight + Dream l
   assert.equal(parsedCorrupted.provenance.threadId, undefined)
   assert.equal(parsedCorrupted.provenance.hostDay, undefined)
 
-  // 2. Main chat L3 `automaticRecall` (`op: 'context'`) hitting background progress (§4.2 & §5.4)
+  // 2. Main chat active recall (`op: 'recall'`) hitting background progress (§4.2 & §5.4)
   //    + Unedited rewind occurrence ID (§3.3.2) + `canCommit` open-turn isolation (§3.3.4):
   let clock = Date.parse('2026-11-26T23:50:00Z')
   const root = path.join(dir, 'mem-recall')
@@ -1299,12 +1299,12 @@ test('§5.4 L3 automaticRecall cross-session hit, 1-day cross-midnight + Dream l
   })
   await owner.runtime.wake()
 
-  const selfEchoBeforeTask = JSON.parse(await owner.runtime.handleModelRequest(
-    { op: 'context', session: mainSid, turn: 2, question: '支付网关改造进展' },
+  const initialRecall = JSON.parse(await owner.runtime.handleModelRequest(
+    { op: 'recall', session: mainSid, query: '支付网关改造进展' },
     owner.sessionContext(mainSid),
     () => true,
-  )) as { status: string, text?: string }
-  assert.equal(JSON.stringify(selfEchoBeforeTask).includes('卡点 1'), false, 'single-session daily card must not self-echo into same main session before cross-session contribution')
+  )) as { status: string }
+  assert.equal(JSON.stringify(initialRecall).includes('卡点 1'), true, 'active recall must retrieve the committed topic card')
 
   // Cross-midnight 1-day attachment (§3.3.3) WITHOUT any prior Dream run (`dream.lastCheckedAt` unset -> first-scan stateless check!):
   clock = Date.parse('2026-11-27T23:05:00Z')
@@ -1347,17 +1347,18 @@ test('§5.4 L3 automaticRecall cross-session hit, 1-day cross-midnight + Dream l
   assert.ok(dbCheckOpen.prepare('SELECT 1 FROM owner_open_turn_sources WHERE session=? AND source_id=?').get(taskSid, openTurn2Src))
   dbCheckOpen.close()
 
-  // Main session M asks related question -> L3 `automaticRecall` (`op: 'context'`) MUST hit "进展 2：沙箱联调通过"!
+  // Main session M actively recalls related topic -> MUST hit "进展 2：沙箱联调通过", and L2 recent-daily directory lists the card!
   const recallAfterTask = JSON.parse(await owner.runtime.handleModelRequest(
-    { op: 'context', session: mainSid, turn: 2, question: '支付网关改造进展' },
+    { op: 'recall', session: mainSid, query: '支付网关改造进展' },
     owner.sessionContext(mainSid),
     () => true,
   )) as { status: string }
   assert.equal(
     JSON.stringify(recallAfterTask).includes('进展 2：沙箱联调通过'),
     true,
-    `main session L3 automaticRecall must hit shared topic card once background task contributed: ${JSON.stringify(recallAfterTask)}`,
+    `main session active recall must hit shared topic card once background task contributed: ${JSON.stringify(recallAfterTask)}`,
   )
+  assert.match(owner.profileSnapshot().text, /### 近期日记/, 'recent undreamed daily topic card must appear in L2 directory')
 
   const db = new DatabaseSync(path.join(root, 'memory.db'), { readOnly: true })
   defer(() => db.close())
