@@ -10,6 +10,7 @@ export interface MemoryFileIdentity extends MemoryFileVersion {
   day?: string
   updatedAt: number
   sources: DocumentSourceRef[]
+  projectionVersion?: number
 }
 export interface MemoryFileChunk {
   text: string
@@ -23,10 +24,9 @@ export interface MemoryFileChunk {
 export interface MemoryFileSnapshot extends MemoryFileIdentity {
   name: string
   description: string
-  projectionVersion?: number
   chunks: MemoryFileChunk[]
 }
-export interface MemoryFileChunkRef extends MemoryFileVersion { workspace: string, fileId: string, ordinal: number }
+export interface MemoryFileChunkRef extends MemoryFileVersion { workspace: string, fileId: string, ordinal: number, projectionVersion?: number }
 export interface MemoryFilePassage extends MemoryFileChunk { ref: MemoryFileChunkRef, file: MemoryFileIdentity }
 export interface MemoryFileHit extends MemoryFilePassage { score: number }
 export interface MemoryVectorSpace { fingerprint: string, dimensions: number }
@@ -43,7 +43,6 @@ export interface MemoryFilePage<T> { rows: T[], incomplete: boolean }
 export interface MemoryFileNode extends MemoryFileIdentity {
   name: string
   description: string
-  projectionVersion?: number
 }
 export interface MemoryFileIndex {
   accept(snapshot: MemoryFileSnapshot, expected: MemoryFileVersion | null): boolean

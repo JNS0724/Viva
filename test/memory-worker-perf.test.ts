@@ -494,3 +494,110 @@ test('Dream commit and multi-target checkpoint reuse stat-cached snapshots and d
   assert.ok(existingFileChecks.length > 0)
   assert.equal(existingFileChecks.every(entry => entry.hadCached && entry.reused), true, 'assertMutateCurrent and checkpoint live checks must hit stat-cached fast path for every existing file')
 })
+
+test('activeDirectorySample uses indexed range scans without full sort, warm residentDirectoryText skips digest disk reads, and markProcessed notifies observers', async t => {
+  const { dir, defer } = scratch(t, 'mem-perf-dir-index-')
+  const store = openMemoryStore(path.join(dir, 'memory.db'))
+  defer(() => store.close())
+  const userWs = userWorkspaceId(memoryHash)
+  const sources: Array<{ id: string, token: string }> = []
+  for (let i = 0; i < 10; i++) {
+    const id = randomUUID()
+    const text = `基础来源素材 ${i}`
+    store.insertSource({
+      id, operation: id, version: 1, conversation: 'c1', session: 's1',
+      scope: { kind: 'user' }, context: { kind: 'user' }, project: null, author: 'user',
+      text, hash: memoryHash(text), length: text.length,
+      question: null, requestId: null, questionId: null, at: Date.now() - 10_000, timezone: 'UTC', outcome: 'received',
+    })
+    sources.push({ id, token: memorySourceToken(store.readSource(id)!) })
+  }
+
+  let commitReads = 0
+  let runtimeNotes!: ReturnType<typeof openMemoryNotes>
+  const baseResources = openMemoryRuntimeResources({ store })
+  const resources = {
+    ...baseResources,
+    openNotes(...args: Parameters<typeof baseResources.openNotes>) {
+      runtimeNotes = baseResources.openNotes(...args) as ReturnType<typeof openMemoryNotes>
+      return runtimeNotes
+    },
+    readFileAtCommit(workspace: string, filePath: string, cached?: MemoryPhysicalFile) {
+      if (filePath.startsWith('digest/') && filePath !== RESIDENT_PROFILE_PATH) commitReads++
+      return baseResources.readFileAtCommit(workspace, filePath, cached)
+    },
+  }
+  let changeNotifications = 0
+  const runtime = createMemoryRuntime({
+    store,
+    resources,
+    dailyNotes: true,
+    compute: () => null,
+    route: () => null,
+    changed: () => { changeNotifications++ },
+    canCommit: () => true,
+  })
+  defer(() => runtime.close())
+
+  const docs = openMemoryDocuments({
+    db: store.db,
+    root: store.fileRoot,
+    source: id => {
+      const s = store.readSource(id)
+      return s?.text ? { text: s.text, workspace: memorySourceWorkspace(s), token: memorySourceToken(s) } : undefined
+    },
+  })
+  for (let i = 0; i < 60; i++) {
+    const bucket = i % 3 === 0 ? 'personal' : i % 3 === 1 ? 'procedure' : 'wiki'
+    const src = sources[i % sources.length]!
+    docs.commit({
+      operationId: randomUUID(),
+      workspace: userWs,
+      path: `digest/${bucket}/doc-${String(i).padStart(3, '0')}.md`,
+      expectedRevision: null,
+      action: 'CREATE',
+      markdown: `---\nname: Doc ${i}\ndescription: Desc ${i}\n---\nBody ${i}\n`,
+      sources: [src],
+      reads: [],
+    })
+  }
+
+  // 1. Verify SQLite range query uses memory_documents_active_path index with zero TEMP B-TREE / full table scan.
+  const plan = store.db.prepare(`EXPLAIN QUERY PLAN
+    SELECT id,workspace,path,revision,usage_version
+    FROM memory_documents
+    WHERE workspace=? AND forgotten=0 AND enabled=1
+      AND path >= ? AND path < ?
+      AND LOWER(path) <> 'digest/personal/profile.md'
+    ORDER BY path ASC
+    LIMIT ?`).all(userWs, 'digest/wiki/', 'digest/wiki0', 201) as Array<{ detail: string }>
+  const planText = plan.map(row => row.detail).join('\n')
+  assert.match(planText, /USING INDEX memory_documents_active_path/u)
+  assert.doesNotMatch(planText, /USE TEMP B-TREE|SCAN memory_documents/u)
+
+  // 2. Cold residentDirectoryText verifies digests once; subsequent warm calls perform 0 digest readFileAtCommit calls.
+  const cold = runtime.residentDirectoryText()
+  assert.match(cold, /### 长期记忆库概览（共 60 份/)
+  assert.equal(commitReads, 60)
+  commitReads = 0
+  const warm = runtime.residentDirectoryText()
+  assert.equal(warm, cold)
+  assert.equal(commitReads, 0, 'warm residentDirectoryText must reuse verified digest entries without repeating lstatSync/disk reads')
+
+  // 3. markProcessed transitions notify onCommitted and runtime coalesces a multi-note batch into one publish.
+  const noteSrc1 = store.readSource(sources[0]!.id)!
+  const noteSrc2 = store.readSource(sources[1]!.id)!
+  const seedNotes = openMemoryNotes(store, id => Boolean(store.readSource(id)?.text))
+  const noteKey1 = seedNotes.add('s1', '2026-10-01', [noteSrc1], 'ok', noteSrc1.id)!
+  const noteKey2 = seedNotes.add('s1', '2026-10-02', [noteSrc2], 'ok', noteSrc2.id)!
+  assert.equal(seedNotes.commit(noteKey1, seedNotes.pending(noteKey1), { status: 'write', title: '旧日记1', markdown: '旧记录1' }, 1, Date.now() - 72 * 3600_000, [sources[0]!], undefined), true)
+  assert.equal(seedNotes.commit(noteKey2, seedNotes.pending(noteKey2), { status: 'write', title: '旧日记2', markdown: '旧记录2' }, 1, Date.now() - 72 * 3600_000, [sources[1]!], undefined), true)
+  const changesBeforeBatch = changeNotifications
+  store.tx(() => {
+    assert.equal(runtimeNotes.markProcessed(noteKey1, 1), true)
+    assert.equal(runtimeNotes.markProcessed(noteKey2, 1), true)
+    assert.equal(runtimeNotes.markProcessed(noteKey1, 1), false, 'idempotent repeat markProcessed must return false')
+  })
+  await new Promise<void>(resolve => queueMicrotask(resolve))
+  assert.equal(changeNotifications - changesBeforeBatch, 1, 'marking multiple notes processed in one batch must coalesce into a single publish notification')
+})

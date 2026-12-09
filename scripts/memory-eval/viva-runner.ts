@@ -347,8 +347,6 @@ export async function runVivaScaleBench(
       }
       let vectorPrepMs = 0
       let hybridTimes: number[] | null = null
-      let autoTimes: number[] | null = null
-      let autoTimeouts = 0
       if (embedder) {
         const vt0 = performance.now()
         let ready = false
@@ -356,17 +354,10 @@ export async function runVivaScaleBench(
         vectorPrepMs = performance.now() - vt0
         if (ready) {
           hybridTimes = []
-          autoTimes = []
           for (const q of queries) {
             const qs = performance.now()
             await retrieval.search({ query: q, limit: 5, allows: () => true })
             hybridTimes.push(performance.now() - qs)
-          }
-          for (const q of queries) {
-            const qs = performance.now()
-            const autoRes = await retrieval.search({ query: q, limit: 3, allows: () => true })
-            autoTimes.push(performance.now() - qs)
-            if (autoRes.reasons.includes('semantic-unavailable')) autoTimeouts++
           }
         }
       }
@@ -382,9 +373,6 @@ export async function runVivaScaleBench(
         hybridP50Ms: hybridTimes ? Number(percentile(hybridTimes, 0.5).toFixed(2)) : null,
         hybridP95Ms: hybridTimes ? Number(percentile(hybridTimes, 0.95).toFixed(2)) : null,
         hybridP99Ms: hybridTimes ? Number(percentile(hybridTimes, 0.99).toFixed(2)) : null,
-        automaticP50Ms: autoTimes ? Number(percentile(autoTimes, 0.5).toFixed(2)) : null,
-        automaticP95Ms: autoTimes ? Number(percentile(autoTimes, 0.95).toFixed(2)) : null,
-        automaticTimeoutRate: autoTimes ? Number((autoTimeouts / autoTimes.length).toFixed(3)) : null,
         rssMb,
       })
       retrieval.close()

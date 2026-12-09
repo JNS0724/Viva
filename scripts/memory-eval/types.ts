@@ -52,9 +52,6 @@ export interface ScalePointResult {
   hybridP50Ms: number | null
   hybridP95Ms: number | null
   hybridP99Ms: number | null
-  automaticP50Ms?: number | null
-  automaticP95Ms?: number | null
-  automaticTimeoutRate?: number | null
   rssMb: number
 }
 

@@ -20,14 +20,16 @@ export interface MemoryDocumentEvidenceCache {
   workspacePaths: Map<string, string[]>
   readable: Map<string, boolean>
   sources: Map<string, MemorySource | undefined>
+  tokens: Map<string, string | null>
   originalAllowed: Map<string, boolean>
 }
 
-function createEvidenceCache(): MemoryDocumentEvidenceCache {
+export function createEvidenceCache(): MemoryDocumentEvidenceCache {
   return {
     workspacePaths: new Map(),
     readable: new Map(),
     sources: new Map(),
+    tokens: new Map(),
     originalAllowed: new Map(),
   }
 }
@@ -135,17 +137,24 @@ export function createMemoryDocumentEvidence({ notes, documents, hash, source, r
   }
   const refsCurrent = (refs: readonly DocumentSourceRef[], cache?: MemoryDocumentEvidenceCache) => {
     if (!refs.length) return false
-    const uniqueIds: string[] = []
+    const missingTokenIds: string[] = []
     const seen = new Set<string>()
     for (const ref of refs) {
       if (seen.has(ref.id)) continue
       seen.add(ref.id)
       if (!lookupReadable(ref.id, cache)) return false
-      uniqueIds.push(ref.id)
+      if (!cache || !cache.tokens.has(ref.id)) missingTokenIds.push(ref.id)
     }
-    const latest = new Map(notes.snapshot(uniqueIds).map(item => [item.id, item.token]))
+    let latest: Map<string, string> | undefined
+    if (missingTokenIds.length) {
+      latest = new Map(notes.snapshot(missingTokenIds).map(item => [item.id, item.token]))
+      if (cache) {
+        for (const id of missingTokenIds) cache.tokens.set(id, latest.get(id) ?? null)
+      }
+    }
     return refs.every(ref => {
-      const original = lookupSource(ref.id, cache), token = latest.get(ref.id)
+      const original = lookupSource(ref.id, cache)
+      const token = cache ? cache.tokens.get(ref.id) : latest?.get(ref.id)
       return Boolean(original?.text && token && documentSourceProofCurrent(ref, original.text, token))
     })
   }

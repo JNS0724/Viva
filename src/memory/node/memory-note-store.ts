@@ -674,7 +674,9 @@ export function openMemoryNotes(store: MemoryStore, readable: (id: string) => bo
       })
     },
     markProcessed(key: string, revision: number) {
-      return Number(db.prepare('UPDATE memory_daily_notes SET processed=? WHERE key=? AND revision=? AND processed<>revision').run(revision, key, revision).changes) > 0
+      const changed = Number(db.prepare('UPDATE memory_daily_notes SET processed=? WHERE key=? AND revision=? AND processed<>revision').run(revision, key, revision).changes) > 0
+      if (changed) options.onCommitted?.()
+      return changed
     },
   }
 }

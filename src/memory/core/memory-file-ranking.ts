@@ -1,7 +1,12 @@
 import { DAILY_MEMORY_DEFAULTS as defaults } from '../contracts/memory-daily-defaults.ts'
 import type { MemoryFileChunkRef, MemoryFileHit } from './ports/file-index.ts'
 
-export const memoryFileChunkKey = (ref: MemoryFileChunkRef) => JSON.stringify([ref.workspace, ref.fileId, ref.ordinal, ref.revision, ref.usageVersion, ref.policyToken])
+export const memoryFileChunkKey = (ref: MemoryFileChunkRef) => {
+  const pv = ref.projectionVersion ?? 1
+  return pv === 1
+    ? JSON.stringify([ref.workspace, ref.fileId, ref.ordinal, ref.revision, ref.usageVersion, ref.policyToken])
+    : JSON.stringify([ref.workspace, ref.fileId, ref.ordinal, ref.revision, ref.usageVersion, ref.policyToken, pv])
+}
 export interface RankedMemoryFileHit extends MemoryFileHit {
   /** One-based positions in the deduplicated candidate lanes; never model confidence. */
   ranks: { lexical?: number, vector?: number }

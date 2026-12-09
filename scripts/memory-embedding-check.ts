@@ -140,7 +140,7 @@ type RecallPacket = {
   status: string, partial: boolean, reasons: string[], notes: { id: string, markdown: string }[],
 }
 type RuntimeQuery = { hits: string[], partial: boolean, reasons: string[], elapsedMs: number }
-type RuntimeCase = Query & { automatic: { hits: string[], elapsedMs: number }, keyword: RuntimeQuery, semantic: RuntimeQuery }
+type RuntimeCase = Query & { recall: { hits: string[], elapsedMs: number }, keyword: RuntimeQuery, semantic: RuntimeQuery }
 
 export async function checkRuntime(embedder: MemoryEmbedder) {
   const directory = mkdtempSync(join(tmpdir(), 'viva-file-retrieval-benchmark-'))
@@ -216,8 +216,8 @@ export async function checkRuntime(embedder: MemoryEmbedder) {
       const turn = index + 1
       const recalled = await memory.handleModelRequest({ op: 'recall', session: origin.session, query: item.text, limit: 3 },
         { ...origin, foregroundTurn: String(turn) }, () => true)
-      const automatic = { hits: facts.filter(fact => recalled.includes(fact.text)).map(fact => fact.id), elapsedMs: performance.now() - started }
-      cases.push({ ...item, automatic, keyword: await query(item.text, 'keyword'), semantic: await query(item.text, 'semantic') })
+      const recall = { hits: facts.filter(fact => recalled.includes(fact.text)).map(fact => fact.id), elapsedMs: performance.now() - started }
+      cases.push({ ...item, recall, keyword: await query(item.text, 'keyword'), semantic: await query(item.text, 'semantic') })
     }
     const scopeCases = []
     for (const [label, scope, expected] of [['global', undefined, []], ['allowed', allowed, ['allowed-escrow']],
@@ -226,7 +226,7 @@ export async function checkRuntime(embedder: MemoryEmbedder) {
       assert.deepEqual(results.hits.filter(id => id.endsWith('-escrow')), expected, `file retrieval must respect ${label} scope`)
       scopeCases.push({ scope: label, expected, ...results })
     }
-    function metrics(layer: 'automatic' | 'keyword' | 'semantic') {
+    function metrics(layer: 'recall' | 'keyword' | 'semantic') {
       const answer = cases.filter(item => item.kind === 'answer')
       const absent = cases.filter(item => item.kind === 'absent')
       const ambiguous = cases.filter(item => item.kind === 'ambiguous')
@@ -239,8 +239,8 @@ export async function checkRuntime(embedder: MemoryEmbedder) {
         timings: timingsOf(cases.map(item => item[layer].elapsedMs)),
       }
     }
-    return { engine: 'source-backed-files', retrieval: { automatic: 'file-hybrid-context', keyword: 'file-lexical', semantic: 'file-hybrid' },
-      profile: timingsOf(profileTimes), automatic: metrics('automatic'), keyword: metrics('keyword'), semantic: metrics('semantic'), scopeCases, cases }
+    return { engine: 'source-backed-files', retrieval: { recall: 'file-hybrid-recall', keyword: 'file-lexical', semantic: 'file-hybrid' },
+      profile: timingsOf(profileTimes), recall: metrics('recall'), keyword: metrics('keyword'), semantic: metrics('semantic'), scopeCases, cases }
   } finally {
     memory.close()
     rmSync(directory, { recursive: true, force: true })

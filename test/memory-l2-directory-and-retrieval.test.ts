@@ -5,6 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { DAILY_MEMORY_DEFAULTS } from '../src/memory/contracts/memory-daily-defaults.ts'
 import { createMemoryDocumentEvidence, createMemoryDocumentReadPolicy } from '../src/memory/core/memory-document-read-policy.ts'
+import { createMemoryFileRetrieval } from '../src/memory/core/memory-file-retrieval.ts'
 import { buildMemoryRules } from '../src/memory/core/memory-context.ts'
 import { parseMemoryMarkdown } from '../src/memory/core/memory-markdown.ts'
 import { DREAM_PROFILE_SYSTEM } from '../src/memory/core/memory-dream-prompts.ts'
@@ -19,6 +20,7 @@ import {
   userWorkspaceId,
 } from '../src/memory/core/resident-profile.ts'
 import { openMemoryDocuments } from '../src/memory/node/memory-document-store.ts'
+import { openMemoryFileIndex } from '../src/memory/node/memory-file-index.ts'
 import { openMemoryNotes } from '../src/memory/node/memory-note-store.ts'
 import { memoryHash, openMemoryStore } from '../src/memory/node/memory-store.ts'
 import { createMemoryRuntime, openMemoryRuntimeResources } from '../src/memory/node/runtime.ts'
@@ -506,4 +508,160 @@ test('upgraded v1 index snapshots automatically reproject to v2 on boot so descr
   assert.equal(hit.notes[0]?.name, '运营周报')
   assert.equal(hit.notes[0]?.description, '仅写在摘要里的独有线索词琥珀印章')
   assert.equal(hit.notes[0]?.complete, true)
+})
+
+test('stageVectors rejects stale v1 chunk refs after v2 reprojection with identical file revision', t => {
+  const { dir, defer } = scratch(t, 'mem-v1-stale-vec-')
+  const store = openMemoryStore(path.join(dir, 'memory.db'))
+  defer(() => store.close())
+  const index = openMemoryFileIndex({ db: store.db })
+  const ws = userWorkspaceId(memoryHash)
+  const baseVersion = { revision: memoryHash('body'), usageVersion: 1, policyToken: memoryHash('policy') }
+  const chunk = {
+    text: 'Body line.',
+    startLine: 1,
+    endLine: 1,
+    startOffset: 0,
+    endOffset: 10,
+    headingPath: [],
+    searchText: 'Title\nBody line.',
+  }
+  // 1. Accept a legacy v1 projection (no projectionVersion -> defaults to 1).
+  assert.equal(index.accept({
+    workspace: ws, id: 'doc-1', path: 'digest/wiki/doc-1.md', kind: 'digest', updatedAt: 1,
+    sources: [{ id: 'src-1', token: 'tok-1' }], name: 'Title', description: 'Desc',
+    ...baseVersion, chunks: [chunk],
+  }, null), true)
+  const gen = index.beginVectors({ fingerprint: 'test-space', dimensions: 4 })
+  const v1Missing = index.missingVectors(gen)
+  assert.equal(v1Missing.length, 1)
+  const staleV1Ref = v1Missing[0]!.ref
+
+  // 2. Republish the SAME file version as v2 (projectionVersion: 2).
+  assert.equal(index.accept({
+    workspace: ws, id: 'doc-1', path: 'digest/wiki/doc-1.md', kind: 'digest', updatedAt: 1,
+    sources: [{ id: 'src-1', token: 'tok-1' }], name: 'Title', description: 'Desc',
+    projectionVersion: 2, ...baseVersion, chunks: [{ ...chunk, searchText: 'Title\nDesc\nBody line.' }],
+  }, baseVersion), true)
+
+  // 3. Attempting to write vectors computed against the superseded v1 ref must be rejected.
+  const vec = new Float32Array([1, 0, 0, 0])
+  assert.equal(index.stageVectors(gen, [{ ref: staleV1Ref, vectors: [vec] }]), 0,
+    'stale v1 ref must not write embeddings into a v2 reprojected chunk slot')
+  // 4. Current v2 missing ref succeeds cleanly.
+  const v2Missing = index.missingVectors(gen)
+  assert.equal(v2Missing.length, 1)
+  assert.equal(v2Missing[0]!.ref.projectionVersion, 2)
+  assert.equal(index.stageVectors(gen, [{ ref: v2Missing[0]!.ref, vectors: [vec] }]), 1)
+
+  // 5. Reopening a DB where a v2 node had legacy 6-tuple chunk keys migrates chunk payloads/keys + vectors atomically so finishVectors succeeds.
+  const legacyChunkRow = store.db.prepare('SELECT rowid, payload FROM memory_file_index_chunks WHERE workspace=? AND file_id=?').get(ws, 'doc-1') as { rowid: number, payload: string }
+  const legacyPassage = JSON.parse(legacyChunkRow.payload) as { file: Record<string, unknown>, ref: Record<string, unknown> }
+  delete legacyPassage.file.projectionVersion
+  delete legacyPassage.ref.projectionVersion
+  const sixTupleKey = JSON.stringify([ws, 'doc-1', 0, baseVersion.revision, baseVersion.usageVersion, baseVersion.policyToken])
+  store.db.prepare('UPDATE memory_file_index_chunks SET payload=?, ref_key=? WHERE rowid=?')
+    .run(JSON.stringify(legacyPassage), sixTupleKey, legacyChunkRow.rowid)
+  store.db.prepare('UPDATE memory_file_index_vectors SET ref=? WHERE generation=?')
+    .run(sixTupleKey, gen)
+  store.db.prepare("DELETE FROM memory_file_index_meta WHERE key='chunk-projection-key-v2'").run()
+
+  // Verify the vector migration UPDATE uses the composite PK index (generation, ref) rather than scanning the table.
+  const migrationPlan = (store.db.prepare('EXPLAIN QUERY PLAN UPDATE OR REPLACE memory_file_index_vectors SET ref=? WHERE generation=? AND ref=?')
+    .all('next', gen, sixTupleKey) as Array<{ detail: string }>).map(row => row.detail).join('\n')
+  assert.match(migrationPlan, /SEARCH memory_file_index_vectors USING (?:COVERING )?INDEX .*generation=\? AND ref=\?/u)
+  assert.doesNotMatch(migrationPlan, /SCAN memory_file_index_vectors/u)
+
+  const reopened = openMemoryFileIndex({ db: store.db })
+  const expectedRefs = reopened.chunkRefs!(reopened.files([ws]))
+  assert.equal(expectedRefs.length, 1, 'migrated v2 chunk must be discovered by chunkRefs')
+  assert.equal(expectedRefs[0]!.projectionVersion, 2)
+  assert.equal(reopened.missingVectors(gen).length, 0, 'existing v2 vectors must migrate alongside ref_key without re-encoding')
+  assert.equal(reopened.finishVectors(gen, expectedRefs), true, 'finishVectors must succeed after reopening a migrated v2 DB')
+  assert.equal(
+    (store.db.prepare("SELECT value FROM memory_file_index_meta WHERE key='chunk-projection-key-v2'").get() as { value: string } | undefined)?.value,
+    '1',
+    'completed migration must record meta marker so subsequent boots skip chunk-table probing',
+  )
+})
+
+test('semantic-only pagination emits candidate-limit only when the vector cap actually stops delivery, and tight budget strips metadata before dropping pointer', async t => {
+  const { dir, defer } = scratch(t, 'mem-vec-cap-and-ptr-')
+  const store = openMemoryStore(path.join(dir, 'memory.db'))
+  defer(() => store.close())
+  const index = openMemoryFileIndex({ db: store.db })
+  const ws = userWorkspaceId(memoryHash)
+  const views = new Map<string, ReturnType<typeof makeView>>()
+  function makeView(id: string, title: string, desc: string, body: string) {
+    const markdown = `---\nname: ${title}\ndescription: ${desc}\n---\n${body}`
+    return {
+      id, workspace: ws, path: `digest/wiki/${id}.md`, kind: 'digest' as const,
+      revision: memoryHash(markdown), usageVersion: 1, policyToken: memoryHash(markdown),
+      updatedAt: 1, markdown, sources: [], sourceTokens: [{ id: `s-${id}`, token: 'v1' }], backing: null,
+    }
+  }
+  for (let i = 1; i <= 6; i++) {
+    const v = makeView(`sem-${i}`, `Topic ${i}`, `Summary ${i}`, `Body paragraph ${i} with ordinary prose.`)
+    views.set(v.path, v)
+  }
+  const embedder = {
+    fingerprint: 'unit-cap-space',
+    dimensions: 4,
+    close() {},
+    async embedBatch(inputs: ReadonlyArray<{ kind: 'query' | 'passage', text: string }>) {
+      return inputs.map(() => new Float32Array([1, 0, 0, 0]))
+    },
+  }
+  const retrieval = createMemoryFileRetrieval({
+    index,
+    policy: {
+      read: (scope, p) => scope === ws ? views.get(p) ?? null : null,
+      list: scope => scope === ws ? [...views.values()] : [],
+    },
+    workspaces: () => [ws],
+    hash: memoryHash,
+    embedder,
+  })
+  defer(() => retrieval.close())
+  retrieval.sync()
+  assert.equal(await retrieval.prepareVectors(), true)
+
+  // 6 semantic-only matches with limit=1 (candidates=5): calls 1..4 stay clean; call 5 & call 6 (exhausted) signal candidate-limit.
+  const ctx = 'same-turn-vec-cap'
+  for (let call = 1; call <= 4; call++) {
+    const res = await retrieval.search({ query: '零词法语义探针', limit: 1, contextKey: ctx, allows: () => true })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.hits.length, 1)
+    assert.equal(res.reasons.includes('candidate-limit'), false, `call ${call} should not falsely emit candidate-limit while more buffered hits remain`)
+  }
+  const fifth = await retrieval.search({ query: '零词法语义探针', limit: 1, contextKey: ctx, allows: () => true })
+  assert.equal(fifth.status, 'ok')
+  assert.equal(fifth.hits.length, 1)
+  assert.equal(fifth.reasons.includes('candidate-limit'), true, 'final buffered hit under vector truncation must signal candidate-limit')
+  assert.equal(fifth.partial, true)
+
+  const sixth = await retrieval.search({ query: '零词法语义探针', limit: 1, contextKey: ctx, allows: () => true })
+  assert.equal(sixth.status, 'exhausted')
+  assert.equal(sixth.reasons.includes('candidate-limit'), true, 'exhausted call after vector cap must preserve candidate-limit')
+  assert.equal(sixth.partial, true)
+
+  // Tight maxChars budget with huge name + description must drop optional metadata rather than returning an empty hits list.
+  const longTitle = '超长日记标题'.repeat(40)
+  const hugeMetaView = makeView('long-title', longTitle, longTitle, '关键正文命中词 翡翠钥匙。')
+  views.set(hugeMetaView.path, hugeMetaView)
+  retrieval.sync()
+  const minimalBudget = JSON.stringify({
+    status: 'ok',
+    hits: [{ id: hugeMetaView.id, workspace: ws, path: hugeMetaView.path, revision: hugeMetaView.revision, startLine: 1, endLine: 1, text: '', score: 0.5, truncated: true }],
+    reasons: ['output-budget'],
+    partial: true,
+  }).length + 40
+  const tight = retrieval.searchCached({ query: '翡翠钥匙', limit: 1, maxChars: minimalBudget, allows: () => true })
+  assert.equal(tight.status, 'ok')
+  assert.equal(tight.hits.length, 1, 'tight budget must still emit a usable locator pointer after stripping optional metadata')
+  assert.equal(tight.hits[0]!.id, hugeMetaView.id)
+  assert.equal(tight.hits[0]!.truncated, true)
+  assert.equal(tight.hits[0]!.name, undefined)
+  assert.equal(tight.hits[0]!.description, undefined)
+  assert.ok(tight.reasons.includes('output-budget'))
 })

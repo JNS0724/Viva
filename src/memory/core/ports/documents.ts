@@ -15,7 +15,6 @@ export interface DocumentFileRegistration extends DocumentReadRef {
   workspace: string
   path: string
   state: 'active' | 'disabled' | 'forgotten'
-  updatedAt?: number
 }
 export interface DocumentSnapshot extends DocumentReadRef {
   workspace: string
@@ -75,7 +74,7 @@ export interface MemoryDocuments {
   /** Registry metadata for management, including forgotten entries only while a restriction remains. */
   fileRegistry(workspace: string): DocumentFileRegistration[]
   /** Bounded bucket-balanced sample of active non-profile digests for the O(1) L2 overview. */
-  activeDirectorySample?(workspace: string, limit: number): {
+  activeDirectorySample(workspace: string, limit: number): {
     rows: DocumentFileRegistration[]
     capped: boolean
     cappedBuckets: readonly string[]

@@ -250,6 +250,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     const valid = (file: MemoryFileIdentity) => {
       const authoritative = index.nodeAt(file.workspace, file.path)
       return authoritative !== null && sameVersion(file, authoritative)
+        && (file.projectionVersion ?? 1) === (authoritative.projectionVersion ?? 1)
     }
     try {
       const generation = index.beginVectors(space())
@@ -386,7 +387,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     const seen = context ? returned.get(context) ?? new Set<string>() : new Set<string>()
     const remaining = ranked.filter(hit => !seen.has(memoryFileChunkKey(hit.ref)))
     const selected = selectMemoryFileHits(ranked, { limit, seen })
-    return { checks, timedOut, ranked, context, seen, remaining, selected, lexicalFull: safeLexical.hits.length === candidates, limited: safeLexical.truncated }
+    return { checks, timedOut, ranked, context, seen, remaining, selected, lexicalFull: safeLexical.hits.length === candidates, limited: safeLexical.truncated, vectorTruncated: safeVector.truncated }
   }
   function clipLineWindow(line: string, queryTerms: readonly string[], maxCodePoints: number): string {
     if (maxCodePoints <= 0) return ''
@@ -416,30 +417,37 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     maxChars: number,
     serializedLen: (proposed: FileSearchHit[]) => number,
   ): FileSearchHit | null {
-    const pointer: FileSearchHit = { ...baseCandidate, text: '', truncated: true }
-    const baseLen = serializedLen([...existingHits, pointer])
+    let activeBase = baseCandidate
+    let pointer: FileSearchHit = { ...activeBase, text: '', truncated: true }
+    let baseLen = serializedLen([...existingHits, pointer])
+    if (baseLen > maxChars && (activeBase.name !== undefined || activeBase.description !== undefined)) {
+      const { name: _name, description: _description, ...minimalBase } = activeBase
+      activeBase = minimalBase
+      pointer = { ...activeBase, text: '', truncated: true }
+      baseLen = serializedLen([...existingHits, pointer])
+    }
     if (baseLen > maxChars) return null
     const availableJson = maxChars - baseLen
     const targetMaxLen = hasMoreSlots
       ? Math.min(maxChars, baseLen + Math.min(1200, Math.max(240, Math.floor(availableJson * 0.6))))
       : maxChars
-    const lines = memoryDocumentLines(baseCandidate.text)
+    const lines = memoryDocumentLines(activeBase.text)
     if (!lines.length) return pointer
     let matchIdx = 0
     if (queryTerms.length) {
       const termSet = new Set(queryTerms)
       const found = lines.findIndex(entry => {
-        const lineText = baseCandidate.text.slice(entry.startOffset, entry.contentEndOffset)
+        const lineText = activeBase.text.slice(entry.startOffset, entry.contentEndOffset)
         return memorySearchTokens(lineText, true).some(token => termSet.has(token))
           || queryTerms.some(term => lineText.toLowerCase().includes(term.toLowerCase()))
       })
       if (found >= 0) matchIdx = found
     }
     const lineSlice = (fromIdx: number, toIdx: number): FileSearchHit => ({
-      ...baseCandidate,
-      startLine: baseCandidate.startLine + fromIdx,
-      endLine: baseCandidate.startLine + toIdx,
-      text: baseCandidate.text.slice(lines[fromIdx]!.startOffset, lines[toIdx]!.contentEndOffset),
+      ...activeBase,
+      startLine: activeBase.startLine + fromIdx,
+      endLine: activeBase.startLine + toIdx,
+      text: activeBase.text.slice(lines[fromIdx]!.startOffset, lines[toIdx]!.contentEndOffset),
       truncated: true,
     })
     const singleLine = lineSlice(matchIdx, matchIdx)
@@ -460,15 +468,15 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       }
       return best
     }
-    const lineText = baseCandidate.text.slice(lines[matchIdx]!.startOffset, lines[matchIdx]!.contentEndOffset)
+    const lineText = activeBase.text.slice(lines[matchIdx]!.startOffset, lines[matchIdx]!.contentEndOffset)
     const totalPoints = [...lineText].length
     let lo = 1, hi = Math.min(totalPoints, Math.max(1, targetMaxLen - baseLen)), best: FileSearchHit | null = null
     while (lo <= hi) {
       const mid = (lo + hi) >>> 1
       const clipped: FileSearchHit = {
-        ...baseCandidate,
-        startLine: baseCandidate.startLine + matchIdx,
-        endLine: baseCandidate.startLine + matchIdx,
+        ...activeBase,
+        startLine: activeBase.startLine + matchIdx,
+        endLine: activeBase.startLine + matchIdx,
         text: clipLineWindow(lineText, queryTerms, mid),
         truncated: true,
       }
@@ -481,8 +489,8 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     }
     return best ?? {
       ...pointer,
-      startLine: baseCandidate.startLine + matchIdx,
-      endLine: baseCandidate.startLine + matchIdx,
+      startLine: activeBase.startLine + matchIdx,
+      endLine: activeBase.startLine + matchIdx,
     }
   }
   function finishSearch(
@@ -496,8 +504,10 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     if (closed || request.signal?.aborted) return unavailable('cancelled')
     const selection = preselected ?? selectSearch(request, plan, vector, batch)
     if (preselected) selection.checks.flushStale()
-    const { checks, timedOut, ranked, context, seen, remaining, limited } = selection
-    if ((limited || plan.lexicalIncomplete) && !reasons.includes('candidate-limit')) reasons.push('candidate-limit')
+    const { checks, timedOut, ranked, context, seen, remaining, limited, vectorTruncated } = selection
+    if ((limited || plan.lexicalIncomplete || (vectorTruncated && ranked.length > 0 && remaining.length <= limit)) && !reasons.includes('candidate-limit')) {
+      reasons.push('candidate-limit')
+    }
     if (checks.incomplete() || timedOut()) reasons.push('file-changed')
     const views: MemoryDocumentView[] = []
     const hits: FileSearchHit[] = []
