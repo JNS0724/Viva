@@ -9,12 +9,30 @@ import { documentSourceProofCurrent } from './memory-source-proof.ts'
 import { traceLineHistory, type MemoryLineChange, type MemoryLineRevision } from './memory-line-history.ts'
 
 type ReadNotes = Pick<MemoryNotes, 'read' | 'registered' | 'registeredAt' | 'references' | 'snapshot' | 'sources'>
-type ReadDocuments = Pick<MemoryDocuments, 'read' | 'registered'> & Partial<Pick<MemoryDocuments, 'revisionHistory'>>
+type ReadDocuments = Pick<MemoryDocuments, 'read' | 'registered'> & Partial<Pick<MemoryDocuments, 'revisionHistory' | 'registeredPaths'>>
 type FileLocation = { workspace: string, path: string }
 type PhysicalSnapshot = (workspace: string, path: string) => MemoryPhysicalFile | null
 const locationKey = (workspace: string, path: string) => JSON.stringify([workspace, path])
 const MAX_READ_BATCH_FILES = 512
 export const MEMORY_DOCUMENT_READ_CONCURRENCY = 3
+
+export interface MemoryDocumentEvidenceCache {
+  workspacePaths: Map<string, string[]>
+  readable: Map<string, boolean>
+  sources: Map<string, MemorySource | undefined>
+  tokens: Map<string, string | null>
+  originalAllowed: Map<string, boolean>
+}
+
+export function createEvidenceCache(): MemoryDocumentEvidenceCache {
+  return {
+    workspacePaths: new Map(),
+    readable: new Map(),
+    sources: new Map(),
+    tokens: new Map(),
+    originalAllowed: new Map(),
+  }
+}
 
 export interface MemoryDocumentReadBatch {
   load(files: readonly FileLocation[], phaseSignal?: AbortSignal): Promise<void>
@@ -82,56 +100,134 @@ export function mergeDocumentSources(refs: readonly DocumentSourceRef[]): Docume
 
 /** Source and prose validation is shared with write jobs; backend-issued hashes are
  * removed only from their exact trusted path/metadata positions for credential checks. */
-export function createMemoryDocumentEvidence({ notes, documents, hash, source, readable, allowsText }: {
+export function createMemoryDocumentEvidence({ notes, documents, hash, source, readable, allowsText, proseIndependentOfSource = false }: {
   notes: Pick<MemoryNotes, 'snapshot' | 'registeredForSources'>, documents: ReadDocuments, hash(text: string): string,
   source(id: string): MemorySource | undefined, readable(id: string): boolean,
   allowsText(text: string, source: MemorySource): boolean,
+  /** Opt-in when `allowsText` inspects only `text` (independent of `source`), allowing single-pass prose validation. */
+  proseIndependentOfSource?: boolean,
 }) {
-  const refsCurrent = (refs: readonly DocumentSourceRef[]) => {
-    if (!refs.length || refs.some(ref => !readable(ref.id))) return false
-    const latest = notes.snapshot(refs.map(ref => ref.id))
+  const sourceIndependentAllows = proseIndependentOfSource
+  const lookupReadable = (id: string, cache?: MemoryDocumentEvidenceCache): boolean => {
+    if (!cache) return readable(id)
+    const cached = cache.readable.get(id)
+    if (cached !== undefined) return cached
+    const ok = readable(id)
+    cache.readable.set(id, ok)
+    return ok
+  }
+  const lookupSource = (id: string, cache?: MemoryDocumentEvidenceCache): MemorySource | undefined => {
+    if (!cache) return source(id)
+    if (cache.sources.has(id)) return cache.sources.get(id)
+    const value = source(id)
+    cache.sources.set(id, value)
+    return value
+  }
+  const workspaceDocPaths = (workspace: string, cache?: MemoryDocumentEvidenceCache, strict = false): string[] => {
+    if (strict) return documents.registered(workspace).map(doc => doc.path)
+    if (cache) {
+      const cached = cache.workspacePaths.get(workspace)
+      if (cached) return cached
+    }
+    const resolved = documents.registeredPaths
+      ? documents.registeredPaths(workspace)
+      : documents.registered(workspace).map(doc => doc.path)
+    cache?.workspacePaths.set(workspace, resolved)
+    return resolved
+  }
+  const refsCurrent = (refs: readonly DocumentSourceRef[], cache?: MemoryDocumentEvidenceCache) => {
+    if (!refs.length) return false
+    const missingTokenIds: string[] = []
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      if (seen.has(ref.id)) continue
+      seen.add(ref.id)
+      if (!lookupReadable(ref.id, cache)) return false
+      if (!cache || !cache.tokens.has(ref.id)) missingTokenIds.push(ref.id)
+    }
+    let latest: Map<string, string> | undefined
+    if (missingTokenIds.length) {
+      latest = new Map(notes.snapshot(missingTokenIds).map(item => [item.id, item.token]))
+      if (cache) {
+        for (const id of missingTokenIds) cache.tokens.set(id, latest.get(id) ?? null)
+      }
+    }
     return refs.every(ref => {
-      const original = source(ref.id), token = latest.find(item => item.id === ref.id)?.token
+      const original = lookupSource(ref.id, cache)
+      const token = cache ? cache.tokens.get(ref.id) : latest?.get(ref.id)
       return Boolean(original?.text && token && documentSourceProofCurrent(ref, original.text, token))
     })
   }
-  const materialAllowed = (text: string, refs: readonly DocumentSourceRef[]) => {
-    const scoped = notes.registeredForSources(refs.map(ref => ref.id))
-    const workspaces = [...new Set([...scoped.map(note => note.workspace), ...refs.flatMap(ref => {
-      const original = source(ref.id)
-      return original ? [hash(JSON.stringify([original.scope, original.context, original.project ?? null]))] : []
-    })])]
-    const paths = [...scoped.map(note => note.path), ...workspaces.flatMap(workspace => documents.registered(workspace).map(doc => doc.path)),
-      ...refs.flatMap(ref => { const original = source(ref.id); return original?.session ? [`session/dialog/${hash(original.session)}.jsonl`] : [] })]
-    const prose = inspectMemoryDocumentText(text, paths, refs.flatMap(ref => { const original = source(ref.id)
-      return original?.session ? [{ key: 'session_id', value: original.session }] : [] }))
-    return refs.every(ref => {
-      const original = source(ref.id)
+  const materialAllowed = (text: string, refs: readonly DocumentSourceRef[], cache?: MemoryDocumentEvidenceCache, strict = false) => {
+    const uniqueIds: string[] = []
+    const originals: Array<MemorySource & { text: string }> = []
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      if (seen.has(ref.id)) continue
+      seen.add(ref.id)
+      const original = lookupSource(ref.id, cache)
       if (!original?.text) return false
-      const inspectedOriginal = original.author === 'manual' ? stripTrustedMemoryLinks(original.text, paths) : original.text
-      return allowsText(inspectedOriginal, original) && allowsText(prose, original)
-    })
+      uniqueIds.push(ref.id)
+      originals.push(original as MemorySource & { text: string })
+    }
+    if (!originals.length) return true
+    const scoped = notes.registeredForSources(uniqueIds)
+    const workspaces = [...new Set([
+      ...scoped.map(note => note.workspace),
+      ...originals.map(original => hash(JSON.stringify([original.scope, original.context, original.project ?? null]))),
+    ])]
+    const paths = [
+      ...scoped.map(note => note.path),
+      ...workspaces.flatMap(workspace => workspaceDocPaths(workspace, cache, strict)),
+      ...originals.flatMap(original => original.session ? [`session/dialog/${hash(original.session)}.jsonl`] : []),
+    ]
+    const prose = inspectMemoryDocumentText(text, paths, originals.flatMap(original =>
+      original.session ? [{ key: 'session_id', value: original.session }] : []))
+    if (sourceIndependentAllows && !allowsText(prose, originals[0]!)) return false
+    for (const original of originals) {
+      if (!sourceIndependentAllows && !allowsText(prose, original)) return false
+      if (original.author === 'manual') {
+        const inspectedOriginal = stripTrustedMemoryLinks(original.text, paths)
+        if (!allowsText(inspectedOriginal, original)) return false
+        continue
+      }
+      if (sourceIndependentAllows && cache) {
+        const key = `${original.id}:${original.version}`
+        const cached = cache.originalAllowed.get(key)
+        if (cached !== undefined) {
+          if (!cached) return false
+          continue
+        }
+        const ok = allowsText(original.text, original)
+        cache.originalAllowed.set(key, ok)
+        if (!ok) return false
+      } else if (!allowsText(original.text, original)) {
+        return false
+      }
+    }
+    return true
   }
   return { refsCurrent, materialAllowed }
 }
 
-export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCurrent, materialAllowed, reference, readPhysicalFile }: {
+export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCurrent, materialAllowed, reference, readPhysicalFile, revision }: {
   notes: ReadNotes
   documents: ReadDocuments
   hash(text: string): string
   /** Includes source version, authorization and any caller-specific project binding. */
-  refsCurrent(refs: readonly DocumentSourceRef[]): boolean
-  materialAllowed(text: string, refs: readonly DocumentSourceRef[]): boolean
+  refsCurrent(refs: readonly DocumentSourceRef[], cache?: MemoryDocumentEvidenceCache): boolean
+  materialAllowed(text: string, refs: readonly DocumentSourceRef[], cache?: MemoryDocumentEvidenceCache, strict?: boolean): boolean
   reference(id: string): MemorySourceReference | null
   readPhysicalFile?: ReadMemoryPhysicalFile
+  revision?: () => number
 }) {
-  function read(workspace: string, path: string, snapshot?: PhysicalSnapshot): MemoryDocumentView | null {
-    try { return readAccepted(workspace, path, false, undefined, snapshot) ?? null } catch { return null }
+  function read(workspace: string, path: string, snapshot?: PhysicalSnapshot, cache?: MemoryDocumentEvidenceCache): MemoryDocumentView | null {
+    try { return readAccepted(workspace, path, false, undefined, snapshot, cache, false) ?? null } catch { return null }
   }
-  function readStrict(workspace: string, path: string, snapshot?: PhysicalSnapshot): MemoryDocumentView | null {
-    return readAccepted(workspace, path, false, undefined, snapshot) ?? null
+  function readStrict(workspace: string, path: string, snapshot?: PhysicalSnapshot, cache?: MemoryDocumentEvidenceCache): MemoryDocumentView | null {
+    return readAccepted(workspace, path, false, undefined, snapshot, cache, true) ?? null
   }
-  function readAccepted(workspace: string, path: string, includeDisabled = false, acceptedDigest?: DocumentSnapshot, snapshot?: PhysicalSnapshot): MemoryDocumentManagementView | null {
+  function readAccepted(workspace: string, path: string, includeDisabled = false, acceptedDigest?: DocumentSnapshot, snapshot?: PhysicalSnapshot, cache?: MemoryDocumentEvidenceCache, strict = false): MemoryDocumentManagementView | null {
     const registered = path.startsWith('daily/') ? notes.registeredAt(workspace, path) : undefined
     const physical = snapshot?.(workspace, path)
     const note = registered ? notes.read(registered.key, physical) : undefined
@@ -142,7 +238,7 @@ export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCur
     const enabled = note?.enabled ?? digest!.enabled
     if (!enabled && !includeDisabled) return null
     const markdown = note ? note.document : digest!.markdown
-    if (!refsCurrent(refs) || !materialAllowed(markdown, refs)) return null
+    if (!refsCurrent(refs, cache) || !materialAllowed(markdown, refs, cache, strict)) return null
     const combined = mergeDocumentSources(refs)
     const sources: MemorySourceReference[] = []
     for (const ref of combined) {
@@ -164,9 +260,25 @@ export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCur
     if (!readPhysical) return
     const loaded = new Map<string, MemoryPhysicalFile | null>()
     let incomplete = false
+    let cacheRevision = revision?.()
+    let evidenceCache = createEvidenceCache()
+    const readCache = new Map<string, MemoryDocumentView | null>()
+    const strictCache = new Map<string, MemoryDocumentView | null>()
+    const mgmtCache = new Map<string, MemoryDocumentManagementView | null>()
+    const resetDerived = () => {
+      cacheRevision = revision?.()
+      evidenceCache = createEvidenceCache()
+      readCache.clear()
+      strictCache.clear()
+      mgmtCache.clear()
+    }
+    const syncDerived = () => {
+      if (revision !== undefined && revision() !== cacheRevision) resetDerived()
+    }
     const snapshot: PhysicalSnapshot = (workspace, path) => loaded.get(locationKey(workspace, path)) ?? null
 
     const load = async (files: readonly FileLocation[], phaseSignal?: AbortSignal) => {
+      resetDerived()
       const active = signal && phaseSignal ? AbortSignal.any([signal, phaseSignal]) : signal ?? phaseSignal
       const queue = new Map<string, FileLocation>()
       for (const file of files) {
@@ -192,23 +304,36 @@ export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCur
         }
       }))
       incomplete ||= Boolean(active?.aborted || files.some(file => !loaded.has(locationKey(file.workspace, file.path))))
+      resetDerived()
     }
-    function observe<T>(workspace: string, path: string, build: (snapshot: PhysicalSnapshot) => T) {
-      if (signal?.aborted || !loaded.has(locationKey(workspace, path))) return undefined
+    function observe<T>(
+      workspace: string,
+      path: string,
+      cache: Map<string, T> | null,
+      build: (snapshot: PhysicalSnapshot, evidence: MemoryDocumentEvidenceCache) => T,
+    ) {
+      const key = locationKey(workspace, path)
+      if (signal?.aborted || !loaded.has(key)) return undefined
       if (!snapshot(workspace, path)) return null
+      syncDerived()
+      if (cache && cache.has(key)) return cache.get(key)
       let verified = true
+      const evidence = cache ? evidenceCache : createEvidenceCache()
       const view = build((area, file) => {
         if (!loaded.has(locationKey(area, file))) verified = false
         return snapshot(area, file)
-      })
-      return verified ? view : undefined
+      }, evidence)
+      if (!verified) return undefined
+      cache?.set(key, view)
+      return view
     }
+    const useBatchCache = revision !== undefined
     const readObservation = (workspace: string, path: string) =>
-      observe(workspace, path, verified => read(workspace, path, verified))
+      observe(workspace, path, useBatchCache ? readCache : null, (verified, evidence) => read(workspace, path, verified, evidence))
     const readStrictObservation = (workspace: string, path: string) =>
-      observe(workspace, path, verified => readStrict(workspace, path, verified))
+      observe(workspace, path, useBatchCache ? strictCache : null, (verified, evidence) => readStrict(workspace, path, verified, evidence))
     const managementObservation = (workspace: string, path: string) =>
-      observe(workspace, path, verified => managementRead(workspace, path, verified))
+      observe(workspace, path, useBatchCache ? mgmtCache : null, (verified, evidence) => managementRead(workspace, path, verified, evidence))
     return {
       load, managementObservation, readObservation, physical: snapshot,
       read: (workspace, path) => readObservation(workspace, path) ?? null,
@@ -231,9 +356,9 @@ export function createMemoryDocumentReadPolicy({ notes, documents, hash, refsCur
   function list(workspace: string, kind?: 'daily' | 'digest') {
     return paths(workspace, kind).flatMap(path => read(workspace, path) ?? [])
   }
-  function managementRead(workspace: string, path: string, snapshot?: PhysicalSnapshot): MemoryDocumentManagementView | null {
+  function managementRead(workspace: string, path: string, snapshot?: PhysicalSnapshot, cache?: MemoryDocumentEvidenceCache): MemoryDocumentManagementView | null {
     try {
-      return readAccepted(workspace, path, true, undefined, snapshot)
+      return readAccepted(workspace, path, true, undefined, snapshot, cache)
     } catch { return null }
   }
   function managementList(workspace: string): MemoryDocumentManagementView[] {

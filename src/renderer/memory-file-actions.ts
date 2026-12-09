@@ -1,6 +1,6 @@
 import type { MemoryFileListResult } from '../memory/contracts/file-management.ts'
 import type { MemoryFileDetailView } from '../shared/ipc-results.ts'
-import { MAX_MESSAGE_CHARS } from '../shared/text-limits.ts'
+import { MAX_MESSAGE_CHARS, MAX_PROFILE_L2_CHARS } from '../shared/text-limits.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { createRequestBudget, MEMORY_PAGE_READ_LIMIT, MEMORY_READ_BUDGET_MS, RequestTimeout } from '../shared/request-budget.ts'
 import type { MemoryReadOptions } from '../shared/request-budget.ts'
@@ -178,7 +178,7 @@ export function createMemoryFileActions({ api, getState, dispatch, showToast, er
         const errorText = conflict
           ? t('memory-files.editor.conflict')
           : result.code === 'profile.confirmed_too_long'
-            ? t('main.memory.profile.confirmed_too_long', details ?? { limit: 800, actual: 0 })
+            ? t('main.memory.profile.confirmed_too_long', details ?? { limit: MAX_PROFILE_L2_CHARS, actual: 0 })
             : t(`main.memory.${result.code}`)
         if (editorCurrent(id)) setEditor({ ...pending, retry: result.code === 'change.pending' ? command : undefined, conflict,
           error: errorText })
@@ -230,7 +230,7 @@ export function createMemoryFileActions({ api, getState, dispatch, showToast, er
           error: result.code === 'revision.conflict'
             ? t('memory-files.forget.conflict')
             : result.code === 'profile.confirmed_too_long'
-              ? t('main.memory.profile.confirmed_too_long', result.details ?? { limit: 800, actual: 0 })
+              ? t('main.memory.profile.confirmed_too_long', result.details ?? { limit: MAX_PROFILE_L2_CHARS, actual: 0 })
               : t(`main.memory.${result.code}`) } })
         refresh = result.code !== 'change.pending'
         return false

@@ -20,7 +20,6 @@ const bootSchema = z.strictObject({
   hostNamespace: z.string().min(1).max(256).optional(),
   embedding: z.strictObject({ modelRoot: z.string().refine(path.isAbsolute), runtimeRoot: z.string().refine(path.isAbsolute).optional() }).optional(),
   dailyNotes: z.boolean().optional(),
-  automaticSearchBudgetMs: z.number().positive().optional(),
   preserveActiveTurns: z.boolean(),
 })
 const idSchema = z.string().min(1).max(256)
@@ -110,7 +109,6 @@ async function boot(raw: unknown, signal: AbortSignal) {
         return { status: 'unavailable' }
       }
     },
-    onContextUsed: notice => notify({ type: 'memory_owner_context_used', protocol: MEMORY_HOST_PROTOCOL, epoch: owner!.epoch, ...notice }),
     onChange: change => {
       publishState()
       notify({ type: 'memory_owner_change', protocol: MEMORY_HOST_PROTOCOL, epoch: owner!.epoch, ...change })
@@ -179,42 +177,6 @@ function runAdapter(current: Owner, raw: unknown, signal: AbortSignal) {
         const readScope = scopeCurrent ? { ...origin, project } : { ...origin, project: undefined, context: { kind: 'user' as const } }
         return current.runtime.handleModelRequest(request, readScope, current.ready, signal)
       })()
-    },
-    automaticRecall: (raw, cwd) => {
-      const request = z.strictObject({ session: idSchema, turn: z.number().int().positive(), question: z.string().max(20_000) }).parse(raw)
-      const session = request.session
-      return (async () => {
-        const epoch = current.epoch
-        if (!current.ready() || signal.aborted) {
-          return { epoch, revision: current.runtime.revision(), stale: false, result: { status: 'unavailable' as const } }
-        }
-        const resolved = current.resolveIntakeScope(cwd)
-        const origin = current.sessionContext(session)
-        const project = resolved.status === 'project' ? resolved.project : undefined
-        const scopeCurrent = current.scopeMatches(session, resolved)
-        const readScope = scopeCurrent ? { ...origin, project } : { ...origin, project: undefined, context: { kind: 'user' as const } }
-        const question = request.question
-        if (!question.trim()) {
-          return { epoch, revision: current.runtime.revision(), stale: false, result: { status: 'skipped' as const } }
-        }
-        const startRevision = current.runtime.revision()
-        const result = await current.runtime.automaticRecall({ session, turn: request.turn, question }, readScope, current.ready, signal)
-        const endRevision = current.runtime.revision()
-        return {
-          epoch,
-          revision: endRevision,
-          stale: result.status === 'hit' && startRevision !== endRevision,
-          result,
-        }
-      })()
-    },
-    reportContextUsed: raw => {
-      const input = z.strictObject({
-        session: idSchema,
-        turn: z.number().int().positive(),
-        pushed: z.array(z.strictObject({ text: z.string(), names: z.array(z.string()) })),
-      }).parse(raw)
-      current.reportContextUsed(input)
     },
     setRoute: next => {
       const previous = route

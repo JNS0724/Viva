@@ -280,17 +280,17 @@ describe('memory-eval harness', () => {
     assert.match(md, /JUDGE_ERR: valid answer/)
   })
 
-  it('runVivaAgenticAnswer skips auto-context when includeAutoContext is false and sends only the raw question', async () => {
-    const contextCalls: unknown[] = []
+  it('runVivaAgenticAnswer skips L2 resident context when includeAutoContext is false and sends only the raw question', async () => {
+    let contextCalls = 0
     const sentFirstMessages: string[] = []
     const fakeOwner = {
       sessionContext: () => ({ scope: { kind: 'user' as const, id: 'u1' } }),
       runtime: {
-        async handleModelRequest(req: { op: string }) {
-          if (req.op === 'context') {
-            contextCalls.push(req)
-            return '<memory_context>PREINJECTED_SECRET</memory_context>'
-          }
+        residentContextText() {
+          contextCalls++
+          return 'PREINJECTED_L2_DIRECTORY'
+        },
+        async handleModelRequest() {
           return '{"status":"empty"}'
         },
         handle() { return '{"status":"empty"}' },
@@ -309,12 +309,12 @@ describe('memory-eval harness', () => {
 
     const rawQ = '评审技术方案应该按什么顺序回答？'
     await runVivaAgenticAnswer(fakeCtx, fakeOwner, 's1', rawQ, '2026-11-10T23:30:00', telemetry, { includeAutoContext: false })
-    assert.equal(contextCalls.length, 0, 'includeAutoContext=false must not request op=context')
+    assert.equal(contextCalls, 0, 'includeAutoContext=false must not inject L2 context')
     assert.equal(sentFirstMessages[0], rawQ, 'first user message must contain only the raw question')
 
     await runVivaAgenticAnswer(fakeCtx, fakeOwner, 's1', rawQ, '2026-11-10T23:30:00', telemetry, { includeAutoContext: true })
-    assert.equal(contextCalls.length, 1)
-    assert.match(sentFirstMessages[1]!, /PREINJECTED_SECRET/)
+    assert.equal(contextCalls, 1)
+    assert.match(sentFirstMessages[1]!, /PREINJECTED_L2_DIRECTORY/)
   })
 
   it('reme-bridge marks item as error and does not count sessionsIngested when run_job returns success=False', () => {

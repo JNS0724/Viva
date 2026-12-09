@@ -347,8 +347,6 @@ export async function runVivaScaleBench(
       }
       let vectorPrepMs = 0
       let hybridTimes: number[] | null = null
-      let autoTimes: number[] | null = null
-      let autoTimeouts = 0
       if (embedder) {
         const vt0 = performance.now()
         let ready = false
@@ -356,17 +354,10 @@ export async function runVivaScaleBench(
         vectorPrepMs = performance.now() - vt0
         if (ready) {
           hybridTimes = []
-          autoTimes = []
           for (const q of queries) {
             const qs = performance.now()
             await retrieval.search({ query: q, limit: 5, allows: () => true })
             hybridTimes.push(performance.now() - qs)
-          }
-          for (const q of queries) {
-            const qs = performance.now()
-            const autoRes = await retrieval.search({ query: q, limit: 3, automatic: true, allows: () => true })
-            autoTimes.push(performance.now() - qs)
-            if (autoRes.reasons.includes('semantic-unavailable')) autoTimeouts++
           }
         }
       }
@@ -382,9 +373,6 @@ export async function runVivaScaleBench(
         hybridP50Ms: hybridTimes ? Number(percentile(hybridTimes, 0.5).toFixed(2)) : null,
         hybridP95Ms: hybridTimes ? Number(percentile(hybridTimes, 0.95).toFixed(2)) : null,
         hybridP99Ms: hybridTimes ? Number(percentile(hybridTimes, 0.99).toFixed(2)) : null,
-        automaticP50Ms: autoTimes ? Number(percentile(autoTimes, 0.5).toFixed(2)) : null,
-        automaticP95Ms: autoTimes ? Number(percentile(autoTimes, 0.95).toFixed(2)) : null,
-        automaticTimeoutRate: autoTimes ? Number((autoTimeouts / autoTimes.length).toFixed(3)) : null,
         rssMb,
       })
       retrieval.close()
@@ -492,13 +480,8 @@ export async function runVivaAgenticAnswer(
   const origin = owner.sessionContext(readerSessionId)
   let userText = question
   if (opts.includeAutoContext) {
-    const autoCtx = await owner.runtime.handleModelRequest(
-      { op: 'context', session: readerSessionId, turn: 1, question },
-      origin,
-      () => true,
-      AbortSignal.timeout(15_000),
-    )
-    if (autoCtx) userText = `${autoCtx}\n\nQuestion: ${question}`
+    const l2Context = owner.runtime.residentContextText?.() ?? ''
+    if (l2Context) userText = `<about-user>\n${l2Context}\n</about-user>\n\nQuestion: ${question}`
   }
   const system = queryTimeIso ? `${VIVA_AGENTIC_ANSWER_SYSTEM}\nCurrent time context: ${queryTimeIso}` : VIVA_AGENTIC_ANSWER_SYSTEM
   const messages: Message[] = [createUserMessage({ content: [{ type: 'text', text: userText }], source: memorySource })]

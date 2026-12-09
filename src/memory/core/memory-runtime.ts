@@ -15,13 +15,13 @@ import type {
 } from '../contracts/file-management.ts'
 import { memoryFileMutation } from '../contracts/file-management.ts'
 import { digestPath } from '../contracts/memory-file-contract.ts'
-import type { AutomaticRecallResult, MemoryCompute, MemoryRequest, MemoryScope, MemorySpan } from '../contracts/memory-contract.ts'
+import type { MemoryCompute, MemoryRequest, MemoryScope, MemorySpan } from '../contracts/memory-contract.ts'
 import { operationId } from '../contracts/memory-contract.ts'
 import type { MemorySourceReference } from '../contracts/service.ts'
 import { MAX_MESSAGE_CHARS } from '../contracts/text-limits.ts'
 import { localDay, nextDay } from './memory-calendar.ts'
 import type { MemoryDocumentReadBatch, MemoryDocumentView } from './memory-document-read-policy.ts'
-import { createMemoryDocumentEvidence, createMemoryDocumentReadPolicy, fileDependency } from './memory-document-read-policy.ts'
+import { createEvidenceCache, createMemoryDocumentEvidence, createMemoryDocumentReadPolicy, fileDependency } from './memory-document-read-policy.ts'
 import { documentSourceProofCurrent } from './memory-source-proof.ts'
 import { formatMemoryDocument, parseMemoryDocument } from './memory-document.ts'
 import { stripTrustedMemoryLinks } from './memory-dream-material.ts'
@@ -38,8 +38,11 @@ import { createMemoryFileRetrieval } from './memory-file-retrieval.ts'
 import { createMemoryNoteJobs } from './memory-note-jobs.ts'
 import type { DailyMemorySettings } from './memory-notes.ts'
 import {
-  isResidentProfileIdentity, MAX_PROFILE_L2_CHARS, measureConfirmedSectionL2,
-  mergeUserProfileEdit, projectProfileL2, RESIDENT_PROFILE_PATH, userWorkspaceId,
+  composeResidentContextL2, digestBucketLabel, formatMemoryDirectoryL2, isResidentProfileIdentity,
+  MAX_DIRECTORY_BUCKET_SCAN, MAX_DIRECTORY_DAILY_ITEMS, MAX_DIRECTORY_L2_CHARS,
+  MAX_PROFILE_L2_CHARS, measureConfirmedSectionL2, mergeUserProfileEdit, projectProfileL2,
+  RECENT_DAILY_WINDOW_MS, RESIDENT_PROFILE_PATH, userWorkspaceId,
+  type MemoryDirectoryDailyEntry,
 } from './resident-profile.ts'
 import { looksSecret } from './memory-sensitive.ts'
 import type { DocumentReceipt, DocumentSourceRef, MemoryDocuments, MemoryPhysicalFile } from './ports/documents.ts'
@@ -55,8 +58,8 @@ import { contextAllows } from './scope.ts'
 type FileMutationCommitted = (result: MemoryFileMutationResult, affectedSources?: readonly MemorySourceReference[]) => void
 
 // Bound the serialized tool response, including evidence, escaped characters and metadata.
-export const MAX_RECALL_CHARS = 6000
-export const MAX_DEEP_RECALL_CHARS = 12000
+export const MAX_RECALL_CHARS = 8000
+export const MAX_DEEP_RECALL_CHARS = 16000
 const USER = { kind: 'user' } as const
 type FileProfileScope = { kind: 'user' } | { kind: 'project', id: string }
 type Origin = {
@@ -92,7 +95,7 @@ const INDEX_SEED = 'memory.file-index-seed'
 const DOCUMENT_CLEANUP = 'memory.document-cleanup'
 export const publicationEffectKinds: ReadonlySet<string> = new Set([INDEX_PUBLISH, INDEX_SEED, DOCUMENT_CLEANUP])
 
-export function createMemoryRuntime({ store, resources, presentation = {}, compute, route, embedder, changed, injected: _injected,
+export function createMemoryRuntime({ store, resources, presentation = {}, compute, route, embedder, changed,
   dailyNotes = false, diagnostics: providedDiagnostics = NO_DIAGNOSTICS, readSessionRange,
   canCommit, now = Date.now, timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone }: {
   store: MemoryStore,
@@ -107,7 +110,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   changed: (change: { revision: number }) => void,
   now?: () => number,
   timezone?: () => string,
-  injected?: (session: string, turn: number, pushed: Array<{ text: string, names: string[] }>) => void,
   canCommit: (source: MemorySource) => boolean,
 }) {
   const { effects, identity: { newId: randomUUID, hash: memoryHash } } = resources
@@ -210,7 +212,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     finally { observation.end() }
   }
 
-  const INDEX_SEEDED = 'memory-file-index-publication-v1'
+  const INDEX_SEEDED = 'memory-file-index-publication-v2'
   let deferIndexPublication = true
   const indexChanges: MemoryFileIndexChanges = {
     queue: queueFilePublication,
@@ -220,8 +222,17 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
       })
     },
   }
+  let pendingVisibilityRevision: number | null = null
   function documentVisibilityChanged() {
-    store.nextRevision()
+    const revision = store.nextRevision()
+    if (deferIndexPublication) return
+    if (pendingVisibilityRevision !== null) return
+    pendingVisibilityRevision = revision
+    queueMicrotask(() => {
+      const target = pendingVisibilityRevision
+      pendingVisibilityRevision = null
+      if (!closed && target !== null && store.revision() >= target) publish(store.revision())
+    })
   }
   function trustedEditLocators(workspace: string, beforeMarkdown?: string): string[] {
     if (!beforeMarkdown) return []
@@ -272,13 +283,14 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   const documentEvidence = notes && documents ? createMemoryDocumentEvidence({ notes: notes.storage, documents, hash: memoryHash,
       readable: id => fileSourceCurrent(id), source: id => store.readSource(id) ?? undefined,
       allowsText: (text) => !looksSecret(text),
+      proseIndependentOfSource: true,
     }) : null
   function reference(id: string) {
     const source = store.readSource(id)
     return source && fileSourceCurrent(id) ? { namespace: 'canonical', sourceId: id, revision: source.version } : null
   }
   const filePolicy: ReturnType<typeof createMemoryDocumentReadPolicy> | null = notes && documents && documentEvidence ? createMemoryDocumentReadPolicy({ notes: notes.storage, documents, hash: memoryHash,
-    ...documentEvidence, reference, readPhysicalFile: resources.readPhysicalFile,
+    ...documentEvidence, reference, readPhysicalFile: resources.readPhysicalFile, revision: store.revision,
   }) : null
   const fileWorkspaces = () => [...new Set([...(notes?.storage.allocations().map(note => note.workspace) ?? []), ...(documents?.workspaces() ?? [])])]
   function dailySources(refs: readonly DocumentSourceRef[], markdown = ''): MemorySourceReference[] | null {
@@ -305,9 +317,14 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   }
   const fileRetrieval = filePolicy && fileIndex ? createMemoryFileRetrieval({ index: fileIndex, policy: filePolicy,
     workspaces: fileWorkspaces, hash: memoryHash, embedder, now, diagnostics,
-    automaticSearchBudgetMs: resources.automaticSearchBudgetMs,
     resolveId: resolveFileId,
-    onStale(file) { scheduleStaleProjection(file.workspace, file.id) },
+    onStale(file) {
+      if (file.workspace === userWorkspace) {
+        cachedDigestDir.delete(file.path)
+        cachedDailyDir.delete(file.path)
+      }
+      scheduleStaleProjection(file.workspace, file.id)
+    },
   }) : null
   const staleProjections = new Map<string, { workspace: string, id: string }>()
   let staleProjectionTimer: ReturnType<typeof setTimeout> | undefined
@@ -495,20 +512,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     const { files: _dependencies, sourceIds: _sources, hits, ...status } = result
     return textOf({ ...status, notes: hits.map(({ text, ...hit }) => ({ ...hit, markdown: text })) })
   }
-  function automaticRecallFromSearch(result: FileSearchResult | null, batch?: MemoryDocumentReadBatch): AutomaticRecallResult {
-    if (!result) return { status: 'timeout' }
-    if (!fileDependenciesCurrent(result.files, batch)) return { status: 'timeout' }
-    if (result.hits.length > 0) {
-      return {
-        status: 'hit',
-        text: fileSearchPacket(result),
-        partial: result.partial,
-        hits: result.hits.map(hit => ({ text: hit.text, names: [] })),
-      }
-    }
-    if (result.partial || result.status === 'unavailable') return { status: 'timeout' }
-    return { status: 'empty' }
-  }
   let cachedResidentProfile: {
     id: string
     revision: string
@@ -517,6 +520,24 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     physical: MemoryPhysicalFile
     text: string
   } | null = null
+  type CachedDigestDirectoryEntry = {
+    id: string
+    revision: string
+    usageVersion: number
+    sources: readonly DocumentSourceRef[]
+  }
+  type CachedDailyDirectoryEntry = {
+    id: string
+    revision: string
+    usageVersion: number
+    sources: readonly DocumentSourceRef[]
+    physical: MemoryPhysicalFile
+    title: string
+    day: string
+    updatedAt: number
+  }
+  const cachedDigestDir = new Map<string, CachedDigestDirectoryEntry>()
+  const cachedDailyDir = new Map<string, CachedDailyDirectoryEntry>()
   function residentProfileText(): string {
     if (closed || !filePolicy || !documents) return ''
     const row = documents.fileRegistration(userWorkspace, RESIDENT_PROFILE_PATH)
@@ -559,6 +580,112 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
       cachedResidentProfile = null
     }
     return text
+  }
+  function residentDirectoryText(): string {
+    if (closed || !filePolicy || !documents) return ''
+    const activeDigestPaths = new Set<string>()
+    const activeDailyPaths = new Set<string>()
+    const bucketMap = new Map<string, number>()
+    const sample = documents.activeDirectorySample(userWorkspace, MAX_DIRECTORY_BUCKET_SCAN)
+    const scanRows = sample.rows
+    const digestsCapped = sample.capped
+    const cappedBucketSet = new Set(sample.cappedBuckets)
+    const evidenceCache = createEvidenceCache()
+    for (const row of scanRows) {
+      activeDigestPaths.add(row.path)
+      const bucket = digestBucketLabel(row.path)
+      const cached = cachedDigestDir.get(row.path)
+      if (cached
+        && cached.id === row.id
+        && cached.revision === row.revision
+        && cached.usageVersion === row.usageVersion
+        && documentEvidence?.refsCurrent(cached.sources, evidenceCache)) {
+        bucketMap.set(bucket, (bucketMap.get(bucket) ?? 0) + 1)
+        continue
+      }
+      let physical: MemoryPhysicalFile | null
+      try { physical = resources.readFileAtCommit(userWorkspace, row.path) }
+      catch { physical = null }
+      const view = filePolicy.read(userWorkspace, row.path, () => physical, evidenceCache)
+      if (!view) {
+        cachedDigestDir.delete(row.path)
+        continue
+      }
+      if (physical) {
+        cachedDigestDir.set(row.path, {
+          id: view.id, revision: view.revision, usageVersion: view.usageVersion, sources: view.sourceTokens,
+        })
+      } else {
+        cachedDigestDir.delete(row.path)
+      }
+      bucketMap.set(bucket, (bucketMap.get(bucket) ?? 0) + 1)
+    }
+    const bucketCounts = [...bucketMap.entries()].map(([bucket, count]) => ({
+      bucket,
+      count,
+      ...(cappedBucketSet.has(bucket) ? { capped: true } : {}),
+    }))
+
+    const dailies: MemoryDirectoryDailyEntry[] = []
+    const cutoff = now() - RECENT_DAILY_WINDOW_MS
+    const activeDailyRows = notes?.storage.recentDirectory(userWorkspace, cutoff, MAX_DIRECTORY_DAILY_ITEMS * 4) ?? []
+    for (const row of activeDailyRows) {
+      if (dailies.length >= MAX_DIRECTORY_DAILY_ITEMS) break
+      activeDailyPaths.add(row.path)
+      const id = noteFileId(row.key)
+      const cached = cachedDailyDir.get(row.path)
+      if (cached
+        && cached.id === id
+        && cached.revision === row.fileRevision
+        && cached.usageVersion === row.revision
+        && documentEvidence?.refsCurrent(cached.sources, evidenceCache)) {
+        try {
+          const live = resources.readFileAtCommit(userWorkspace, row.path, cached.physical)
+          if (live && live.revision === cached.revision) {
+            cached.physical = live
+            cached.updatedAt = row.updatedAt
+            dailies.push({ id: cached.id, day: cached.day, title: cached.title, updatedAt: row.updatedAt })
+            continue
+          }
+        } catch { /* Fall through to full policy read. */ }
+      }
+      let physical: MemoryPhysicalFile | null
+      try { physical = resources.readFileAtCommit(userWorkspace, row.path) }
+      catch { physical = null }
+      const view = filePolicy.read(userWorkspace, row.path, () => physical, evidenceCache)
+      if (!view) {
+        cachedDailyDir.delete(row.path)
+        continue
+      }
+      let title = view.day ?? row.day
+      try {
+        const parsed = parseMemoryDocument(view.markdown)
+        if (typeof parsed.metadata.name === 'string' && parsed.metadata.name.trim()) {
+          title = parsed.metadata.name.trim()
+        }
+      } catch { /* Fall back to day string. */ }
+      const day = view.day ?? row.day
+      if (physical) {
+        cachedDailyDir.set(row.path, {
+          id: view.id, revision: view.revision, usageVersion: view.usageVersion,
+          sources: view.sourceTokens, physical, title, day, updatedAt: row.updatedAt,
+        })
+      } else {
+        cachedDailyDir.delete(row.path)
+      }
+      dailies.push({ id: view.id, day, title, updatedAt: row.updatedAt })
+    }
+
+    for (const key of cachedDigestDir.keys()) {
+      if (!activeDigestPaths.has(key)) cachedDigestDir.delete(key)
+    }
+    for (const key of cachedDailyDir.keys()) {
+      if (!activeDailyPaths.has(key)) cachedDailyDir.delete(key)
+    }
+    return formatMemoryDirectoryL2({ bucketCounts, dailies, digestsCapped }, MAX_DIRECTORY_L2_CHARS)
+  }
+  function residentContextText(): string {
+    return composeResidentContextL2({ profile: residentProfileText(), directory: residentDirectoryText() })
   }
   function residentProfileIdentity(): MemoryManagedFileIdentity | null {
     if (closed || !documents) return null
@@ -610,17 +737,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
       && (!source.project || Boolean(origin.project && sameScope(source.project, origin.project)))
       && (!source.context || contextAllows(source.context, origin.context ?? origin.scope) || contextAllows(source.context, origin.project))
   }
-  const hasCrossSessionContribution = (view: MemoryDocumentView, session: string) =>
-    view.sourceTokens.some(ref => {
-      if (ref.dependencyOnly) return false
-      const src = store.readSource(ref.id)
-      return Boolean(src?.session && src.session !== session)
-    })
-  const automaticAllows = (view: MemoryDocumentView, origin: Origin, session: string) =>
-    !isResidentProfileIdentity(view.workspace, view.path, userWorkspace)
-    && (view.kind !== 'daily' || view.session !== session || hasCrossSessionContribution(view, session))
-    && fileAllowsOrigin(view, origin)
-
   function fileAllowsOrigin(view: MemoryDocumentView, origin: Origin, scope = origin.context ?? origin.scope) {
     return view.sourceTokens.length > 0 && view.sourceTokens.every(ref => {
       const source = store.readSource(ref.id)
@@ -702,7 +818,11 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     notes?.storage.checkpointCleanup()
     documents?.checkpointCleanup()
     fileIndex?.recover()
-    if (store.revision() !== revision || documents?.pendingCleanup() !== pending) publish(store.revision())
+    if (store.revision() !== revision || documents?.pendingCleanup() !== pending) {
+      cachedDigestDir.clear()
+      cachedDailyDir.clear()
+      publish(store.revision())
+    }
     return new Map(jobs.map(job => [job.key, notes?.storage.pendingCleanup() || documents?.hasPendingCleanup(job.key) || fileIndex?.pendingCleanup() ? 'retry' as const : 'done' as const]))
   })
   function canonicalSource(id: string, inspected = new Map<string, MemorySource | null>()): MemorySource | null {
@@ -792,31 +912,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     return request.scope === 'project' ? origin.project : origin.context ?? origin.scope
   }
 
-  async function automaticRecall(
-    request: { session: string, turn?: number, question: string },
-    origin: Origin,
-    stillCurrent: () => boolean,
-    signal?: AbortSignal,
-  ): Promise<AutomaticRecallResult> {
-    const current = () => !closed && !signal?.aborted && stillCurrent()
-    if (!current()) return { status: 'unavailable' }
-    if (!request.question.trim() || looksSecret(request.question)) return { status: 'skipped' }
-    if (!fileRetrieval) return { status: 'empty' }
-    const budget = createRequestBudget(resources.automaticSearchBudgetMs ?? DAILY_MEMORY_DEFAULTS.automaticSearchBudgetMs, signal)
-    const batch = filePolicy?.readBatch(budget.signal)
-    try {
-      const result = await budget.run(() => fileRetrieval.search({
-        query: request.question, automatic: true, limit: 3, maxChars: MAX_RECALL_CHARS - 128,
-        signal: budget.signal, workspaces: visibleWorkspaces(origin), allows: view => automaticAllows(view, origin, request.session),
-      }, batch))
-      if (!current()) return { status: 'unavailable' }
-      return automaticRecallFromSearch(result, batch)
-    } catch (error) {
-      if (!(error instanceof RequestTimeout) && !signal?.aborted) throw error
-      return current() ? { status: 'timeout' } : { status: 'unavailable' }
-    } finally { budget.close() }
-  }
-
   function handleModelRequest(request: MemoryRequest, origin: Origin, stillCurrent: () => boolean, signal?: AbortSignal) {
     const current = () => !closed && !signal?.aborted && stillCurrent()
     if (fileRetrieval && request.op === 'recall') {
@@ -829,9 +924,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
         if (!current()) return textOf({ status: 'unavailable' })
         return filePacket(result, batch)
       })
-    }
-    if (request.op === 'context') {
-      return automaticRecall(request, origin, stillCurrent, signal).then(result => textOf(result))
     }
     if (fileRetrieval && (request.op === 'file_read' || request.op === 'node_search')) {
       if (!current()) return textOf({ status: 'unavailable' })
@@ -875,7 +967,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     return textOf({ status: 'ok', nodes, partial })
   }
   function handle(request: MemoryRequest, origin: Origin) {
-    if ((closed) && ['context', 'recall', 'file_read', 'node_search'].includes(request.op)) return request.op === 'context' ? '' : textOf({ status: 'unavailable' })
+    if (closed && ['recall', 'file_read', 'node_search'].includes(request.op)) return textOf({ status: 'unavailable' })
     const scope = origin.context ?? origin.scope
     if (request.op === 'file_read') {
       const result = fileRetrieval?.read({ id: request.id, startLine: request.start_line, endLine: request.end_line,
@@ -891,11 +983,6 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
       const query = fileQuery(request, origin)
       return query && fileRetrieval ? filePacket(fileRetrieval.searchCached(query))
         : textOf({ status: 'rejected', reason: 'invalid-date' })
-    }
-    if (request.op === 'context') {
-      if (!request.question.trim() || looksSecret(request.question)) return textOf({ status: 'skipped' } satisfies AutomaticRecallResult)
-      const result = fileRetrieval?.searchCached({ workspaces: visibleWorkspaces(origin), query: request.question, automatic: true, limit: 3, maxChars: MAX_RECALL_CHARS - 128, allows: view => automaticAllows(view, origin, request.session) })
-      return textOf(result ? automaticRecallFromSearch(result) : ({ status: 'empty' } satisfies AutomaticRecallResult))
     }
     return textOf({ status: 'rejected', reason: 'no-explicit-user-source' })
   }
@@ -1130,7 +1217,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
   }
 
   return {
-    listFilesAsync, readFileAsync, automaticRecall, residentProfileText, residentProfileIdentity,
+    listFilesAsync, readFileAsync, residentProfileText, residentDirectoryText, residentContextText, residentProfileIdentity,
     async fileForSession(id: string, origin: Origin, signal?: AbortSignal) {
       if (!filePolicy || closed || !origin.session) return null
       signal?.throwIfAborted()
@@ -1220,7 +1307,7 @@ export function createMemoryRuntime({ store, resources, presentation = {}, compu
     },
     finishTurn,
     wake: () => effects.wake(),
-    close() { closed = true; cachedResidentProfile = null; clearTimeout(staleProjectionTimer); staleProjections.clear(); fileRetrieval?.close(); embedder?.close(); effects.close(); store.close() }
+    close() { closed = true; cachedResidentProfile = null; cachedDigestDir.clear(); cachedDailyDir.clear(); clearTimeout(staleProjectionTimer); staleProjections.clear(); fileRetrieval?.close(); embedder?.close(); effects.close(); store.close() }
   }
 }
 export type MemoryRuntime = ReturnType<typeof createMemoryRuntime>

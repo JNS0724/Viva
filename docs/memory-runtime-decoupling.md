@@ -27,7 +27,14 @@ The following sections break the work into four independently deliverable phases
 
 ---
 
-## 2. Phase 1: Automatic Memory Injection Refactor (3-Layer Split + Early Short-Budget Race + 5-State Protocol)
+## 2. Phase 1: Automatic Memory Injection Refactor (Superseded: L1 + L2 Bucket Overview + Active Tool Retrieval)
+
+> **Current architecture**: Per-turn synchronous L3 automatic recall (`<memory-recall>`, `automaticRecall`, `memory_owner_context_used`, and renderer `memory_context`) has been retired to eliminate pre-step latency, timeouts, and cross-turn context noise. Instead:
+> - **L1 (`viva-memory-rules`)** stays a 0ms KV-cache-stable static rule section aligned to read-only memory tools (`memory_read`, `memory_recall`, `memory_node_search`).
+> - **L2 (`viva-profile` / `<about-user>`)** carries the 0ms pushed resident user profile (`MAX_PROFILE_L2_CHARS = 1,200`, prioritizing high-stakes personal constraints and standing cross-task rules) **plus** an O(1), stat-cached memory overview (`MAX_DIRECTORY_L2_CHARS = 1,200`: non-empty `userWorkspace` `digest/` bucket counts and domain-agnostic purpose descriptions via bucket-balanced bounded scanning up to `MAX_DIRECTORY_BUCKET_SCAN = 200`, plus up to 8 recent 48h/undreamed `daily/` titles with `id`).
+> - **Active retrieval (`memory_read` / `memory_recall` / `memory_node_search`)** handles on-demand recall with 3,000-byte Markdown chunks (indexing frontmatter `name`, `description`, heading path, and body), revision-scoped `readBatch` verification caching, single-pass prose credential checks, a 2,500ms manual vector timeout, `complete: true` on non-truncated full-body hits to avoid redundant `memory_read` round-trips, matched-window snippet truncation with `truncated: true` / pointer fallback under `output-budget`, and subagent read-only access to all three memory read tools.
+>
+> The original Phase 1 design notes below are retained for historical reference.
 
 ### 2.1 Timing Budget and Current Bottlenecks
 

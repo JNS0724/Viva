@@ -142,8 +142,8 @@ export function renderSummaryMarkdown(report: {
   if (report.scale?.length) {
     lines.push('## 2. M2 本地规模与延迟压测（100 ~ 3,000 篇文档）')
     lines.push('')
-    lines.push('| 系统 / 模式 | 文档数 | 索引构建(ms) | 向量准备(ms) | Lexical p50/p95(ms) | Hybrid p50/p95(ms) | Auto p50/p95(ms) | Auto 超时率 | RSS(MB) [口径] |')
-    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push('| 系统 / 模式 | 文档数 | 索引构建(ms) | 向量准备(ms) | Lexical p50/p95(ms) | Hybrid p50/p95(ms) | RSS(MB) [口径] |')
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
     for (const bench of report.scale) {
       const rssTag = bench.rssMetric === 'isolated-peak-rss'
         ? '子进程峰值'
@@ -153,9 +153,7 @@ export function renderSummaryMarkdown(report: {
       for (const p of bench.points) {
         const lex = p.lexicalP50Ms > 0 ? `${p.lexicalP50Ms} / ${p.lexicalP95Ms}` : '-'
         const hyb = p.hybridP50Ms !== null ? `${p.hybridP50Ms} / ${p.hybridP95Ms}` : '-'
-        const auto = p.automaticP50Ms !== undefined && p.automaticP50Ms !== null ? `${p.automaticP50Ms} / ${p.automaticP95Ms}` : '-'
-        const timeout = p.automaticTimeoutRate !== undefined && p.automaticTimeoutRate !== null ? `${(p.automaticTimeoutRate * 100).toFixed(1)}%` : '-'
-        lines.push(`| \`${bench.mode}\` | ${p.docCount} | ${p.indexMs} | ${p.vectorPrepMs} | ${lex} | ${hyb} | ${auto} | ${timeout} | ${p.rssMb} (${rssTag}) |`)
+        lines.push(`| \`${bench.mode}\` | ${p.docCount} | ${p.indexMs} | ${p.vectorPrepMs} | ${lex} | ${hyb} | ${p.rssMb} (${rssTag}) |`)
       }
     }
     lines.push('')

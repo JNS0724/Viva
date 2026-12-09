@@ -303,17 +303,6 @@ const ACTION_HANDLERS: ActionHandlers = {
   new_session_ready: (state, { info }) => ({ ...state, info, conversationId: typeof info.conversationId === 'string' ? info.conversationId : state.conversationId, switching: false, newTopicPending: false, phase: 'idle', error: null }),
   new_session_failed: (state, { message }) => ({ ...state, switching: false, phase: 'error', error: t("state.could.not.prepare.a.new.topic.your", { message: message }) }),
 
-  /**
-   * What the memory plugin put in front of the model this turn, reported when the turn ends. Each entry
-   * goes where its time puts it in the trace, ahead of the steps it informed.
-   */
-  memory_context: (state, { injected }) => {
-    const entries = injected.map((injection, i) => ({ kind: 'memory' as const, ref: `memory-${injection.at}-${i}`, at: injection.at, injection }))
-    if (entries.length === 0) return state
-    const timeline = [...state.timeline, ...entries].sort((a, b) => a.at - b.at)
-    return { ...state, timeline }
-  },
-
   /** A new session goes on below what was said so far, which stays in the timeline above: a new topic. */
   new_session: (state, { info, at = null }) => ({
     ...initialState,
@@ -374,7 +363,7 @@ const ACTION_HANDLERS: ActionHandlers = {
     return { ...live, traceRevision: live.traceRevision + 1, traceDetail: null,
       rewind: live.rewind.confirm ? { ...live.rewind, confirm: null } : live.rewind,
       restoredTrace: live.restoredTrace === null && !currentSession ? null : 'unavailable',
-      ...(currentSession ? { thoughts: [], tools: {}, modelCalls: {}, timeline: live.timeline.filter(item => item.kind !== 'thought' && item.kind !== 'tool' && item.kind !== 'model' && item.kind !== 'memory') } : {}) }
+      ...(currentSession ? { thoughts: [], tools: {}, modelCalls: {}, timeline: live.timeline.filter(item => item.kind !== 'thought' && item.kind !== 'tool' && item.kind !== 'model') } : {}) }
   },
   reveal_tick: (state, { dt }) => (isRevealing(state)
     ? {

@@ -9,7 +9,7 @@ import type { MemoryLineChange } from './memory-line-history.ts'
 import { createRequestBudget, RequestTimeout } from '../../shared/request-budget.ts'
 import type { MemoryFileIndex, MemoryFileIdentity, MemoryFileSnapshot, MemoryFileHit, MemoryFileChunkRef, MemoryFileQueryScope, MemoryFileNode } from './ports/file-index.ts'
 import { dailySearchLimit } from './memory-daily-search.ts'
-import { memoryFileLexicalQuery, memoryIdentifierTokens, memorySearchTokens } from './search-tokens.ts'
+import { memoryFileLexicalQuery, memorySearchTokens } from './search-tokens.ts'
 import { memoryFileEmbeddingPassages, splitMemoryFileEmbeddingPassage } from './memory-file-passages.ts'
 import type { MemoryFileEmbeddingPassage } from './memory-file-passages.ts'
 import { parseMemoryMarkdown } from './memory-markdown.ts'
@@ -30,9 +30,12 @@ type NodeSearchInput = {workspaces?: readonly string[],query:string,limit?:numbe
 export interface FileReadSet { files: MemoryFileDependency[], sourceIds: string[] }
 export interface FileSearchHit {
   id: string, workspace: string, path: string, revision: string
+  name?: string, description?: string
   startLine: number, endLine: number, text: string
   /** Fixed weighted RRF, not confidence. Coverage/diversity order need not descend by score. */
   score: number
+  complete?: boolean
+  truncated?: boolean
   lineHistory?: MemoryLineChange
 }
 export interface FileSearchResult extends FileReadSet {
@@ -45,8 +48,6 @@ export interface FileSearchRequest {
   workspaces?: readonly string[]
   query: string, limit?: number, minScore?: number, from?: string, through?: string, asOf?: number
   contextKey?: string, maxChars?: number, allows: Allows, signal?: AbortSignal
-  /** Automatic context must yield quickly and may omit weak evidence. */
-  automatic?: boolean
 }
 const identityKey = (file: {workspace: string, id: string}) => JSON.stringify([file.workspace, file.id])
 type IndexedVersion = Pick<MemoryFileIdentity, 'workspace' | 'id' | 'path' | 'revision' | 'usageVersion' | 'policyToken'>
@@ -55,18 +56,17 @@ const sameVersion = (a: IndexedVersion, b: IndexedVersion) => a.workspace === b.
 export { memoryFileLexicalQuery } from './search-tokens.ts'
 
 const KEEP_WARM_DEADLINE_MS = 35_000
+/** Bump whenever derived chunking or searchText projection format changes so upgraded stores reproject cleanly. */
+export const MEMORY_FILE_PROJECTION_VERSION = 2
 
 /** Shared file retrieval over published index snapshots. No filesystem, database, transport or host state crosses this layer. */
-export function createMemoryFileRetrieval({ index, policy, workspaces, hash, embedder, resolveId, onStale, diagnostics, automaticSearchBudgetMs }: {
+export function createMemoryFileRetrieval({ index, policy, workspaces, hash, embedder, resolveId, onStale, diagnostics }: {
   index: MemoryFileIndex, policy: FileReadPolicy, workspaces(): string[], hash(text: string): string,
   embedder?: MemoryEmbedder | null, now?: () => number,
   resolveId?(workspace: string, id: string): string | null,
   onStale?(file: MemoryFileIdentity): void,
   diagnostics?: DiagnosticPort,
-  automaticSearchBudgetMs?: number,
 }) {
-  const searchBudgetMs = automaticSearchBudgetMs ?? defaults.automaticSearchBudgetMs
-  const budgetScale = searchBudgetMs / defaults.automaticSearchBudgetMs
   let closed = false
   let preparing = false
   let activeQueries = 0
@@ -90,11 +90,13 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       policyToken: view.policyToken, kind: view.kind, ...(view.day ? { day: view.day } : {}), updatedAt: view.updatedAt,
       sources: view.sourceTokens, name: typeof parsed.metadata.name === 'string' ? parsed.metadata.name : '',
       description: typeof parsed.metadata.description === 'string' ? parsed.metadata.description : '',
+      projectionVersion: MEMORY_FILE_PROJECTION_VERSION,
       chunks: parsed.chunks.filter(chunk => Boolean(chunk.text.trim())),
     }
   }
-  const unchangedNode = (old: MemoryFileNode | null, next: IndexedVersion & { updatedAt: number, day?: string }) =>
-    Boolean(old && sameVersion(old, next) && old.updatedAt === next.updatedAt && old.day === next.day)
+  const unchangedNode = (old: MemoryFileNode | null, next: IndexedVersion & { updatedAt: number, day?: string, projectionVersion?: number }) =>
+    Boolean(old && sameVersion(old, next) && old.updatedAt === next.updatedAt && old.day === next.day
+      && (old.projectionVersion ?? 1) === (next.projectionVersion ?? MEMORY_FILE_PROJECTION_VERSION))
   function publishSnapshot(snapshot: MemoryFileSnapshot) {
     const old = index.snapshot(snapshot.workspace, snapshot.id)
     if (unchangedNode(old, snapshot)) return false
@@ -167,6 +169,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
   }
   function verifier(allows: Allows, timedOut: () => boolean = () => false, batch?: MemoryDocumentReadBatch, reportStale = true) {
     const checked = new Map<string, MemoryDocumentView | null>()
+    const staleFiles = new Map<string, MemoryFileIdentity>()
     let stale = false
     function verify(file: MemoryFileIdentity) {
       if (timedOut()) { stale = true; return null }
@@ -176,14 +179,24 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
         if (!view || !sameVersion(file, view)) {
           stale = true
           checked.set(key, null)
-          if (reportStale && view !== undefined) {
-            try { onStale?.(file) } catch { /* Publishing recovery is separate from the verified read. */ }
+          if (view !== undefined) {
+            staleFiles.set(key, file)
+            if (reportStale) {
+              try { onStale?.(file) } catch { /* Publishing recovery is separate from the verified read. */ }
+            }
           }
         } else checked.set(key, allows(view) ? view : null)
       }
       return checked.get(key) ?? null
     }
-    return { verify, incomplete: () => stale }
+    function flushStale() {
+      if (reportStale) return
+      for (const file of staleFiles.values()) {
+        try { onStale?.(file) } catch { /* Publishing recovery is separate from the verified read. */ }
+      }
+      staleFiles.clear()
+    }
+    return { verify, incomplete: () => stale, flushStale }
   }
   function readSet(views: readonly MemoryDocumentView[]): FileReadSet {
     const files = new Map<string, MemoryFileDependency>(), sourceIds = new Set<string>()
@@ -237,6 +250,7 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     const valid = (file: MemoryFileIdentity) => {
       const authoritative = index.nodeAt(file.workspace, file.path)
       return authoritative !== null && sameVersion(file, authoritative)
+        && (file.projectionVersion ?? 1) === (authoritative.projectionVersion ?? 1)
     }
     try {
       const generation = index.beginVectors(space())
@@ -349,24 +363,10 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     const reasons = page.mode === 'fallback' ? ['full-text-fallback'] : []
     return { scope, limit, candidates, lexical: page.rows, lexicalIncomplete: page.incomplete, reasons, startedAt }
   }
-  function qualifyCandidates(request: FileSearchRequest, lexical: MemoryFileHit[], vector: MemoryFileHit[]) {
-    if (!request.automatic) return { lexical, vector }
-    // A reciprocal rank is positive even for orthogonal vectors. For unsolicited
-    // context, qualify candidates on their original evidence before fusing ranks.
-    const subject = request.query.trim().replace(/^(?:请(?:帮我)?|帮我)(?:写|整理|查找|查询|查看|总结|起草)?\s*/u, '')
-    const terms = new Set(memorySearchTokens(memoryFileLexicalQuery(subject), false))
-    const identifiers = memoryIdentifierTokens(request.query)
-    return { lexical: lexical.filter(hit => {
-      const present = new Set(memorySearchTokens(hit.searchText, true))
-      return identifiers.some(id => present.has(id))
-        || terms.size > 0 && [...terms].filter(term => present.has(term)).length >= Math.min(terms.size, Math.max(2, Math.ceil(terms.size / 3)))
-    }), vector: vector.filter(hit => hit.score >= defaults.automaticMinCosine) }
-  }
   function selectSearch(request: FileSearchRequest, plan: ReturnType<typeof beginSearch>, vector: MemoryFileHit[],
     batch?: MemoryDocumentReadBatch, reportStale = true) {
-    const { scope, limit, candidates, lexical, startedAt } = plan
-    const timedOut = () => Boolean(request.signal?.aborted
-      || request.automatic && performance.now() - startedAt >= searchBudgetMs)
+    const { scope, limit, candidates, lexical } = plan
+    const timedOut = () => Boolean(request.signal?.aborted)
     const checks = verifier(request.allows, timedOut, batch, reportStale)
     const authorizedHits = (rows: readonly MemoryFileHit[]) => {
       const hits: MemoryFileHit[] = []
@@ -379,22 +379,135 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       }
       return { hits, truncated: false }
     }
-    const qualified = qualifyCandidates(request, lexical, vector)
-    const safeLexical = authorizedHits(qualified.lexical)
-    const safeVector = authorizedHits(qualified.vector)
+    const safeLexical = authorizedHits(lexical)
+    const safeVector = authorizedHits(vector)
     const ranked = fuseMemoryFileHits(safeLexical.hits, safeVector.hits).filter(hit => hit.score >= (request.minScore ?? defaults.searchMinScore))
     const context = request.contextKey ? hash(JSON.stringify([request.contextKey, request.query, request.from, request.through, request.asOf,
       request.minScore, scope.workspaces])) : null
     const seen = context ? returned.get(context) ?? new Set<string>() : new Set<string>()
     const remaining = ranked.filter(hit => !seen.has(memoryFileChunkKey(hit.ref)))
     const selected = selectMemoryFileHits(ranked, { limit, seen })
-    return { checks, timedOut, ranked, context, seen, remaining, selected, lexicalFull: safeLexical.hits.length === candidates, limited: safeLexical.truncated || safeVector.truncated }
+    return { checks, timedOut, ranked, context, seen, remaining, selected, lexicalFull: safeLexical.hits.length === candidates, limited: safeLexical.truncated, vectorTruncated: safeVector.truncated }
   }
-  function finishSearch(request: FileSearchRequest, plan: ReturnType<typeof beginSearch>, vector: MemoryFileHit[], batch?: MemoryDocumentReadBatch): FileSearchResult {
+  function clipLineWindow(line: string, queryTerms: readonly string[], maxCodePoints: number): string {
+    if (maxCodePoints <= 0) return ''
+    const points = [...line]
+    if (points.length <= maxCodePoints) return line
+    if (maxCodePoints === 1) return '…'
+    const lower = line.toLowerCase()
+    let matchUtf16 = -1
+    for (const term of queryTerms) {
+      const idx = lower.indexOf(term.toLowerCase())
+      if (idx >= 0 && (matchUtf16 < 0 || idx < matchUtf16)) matchUtf16 = idx
+    }
+    let matchCp = 0
+    if (matchUtf16 > 0) matchCp = [...line.slice(0, matchUtf16)].length
+    const hasPrefix = matchCp > Math.floor(maxCodePoints / 4)
+    const start = hasPrefix ? Math.min(Math.max(0, matchCp - Math.floor(maxCodePoints / 4)), Math.max(0, points.length - maxCodePoints + 1)) : 0
+    const bodyBudget = maxCodePoints - (start > 0 ? 1 : 0)
+    const hasSuffix = start + bodyBudget < points.length
+    const take = Math.max(1, bodyBudget - (hasSuffix ? 1 : 0))
+    return `${start > 0 ? '…' : ''}${points.slice(start, start + take).join('')}${hasSuffix ? '…' : ''}`
+  }
+  function fitTruncatedHit(
+    baseCandidate: FileSearchHit,
+    existingHits: readonly FileSearchHit[],
+    queryTerms: readonly string[],
+    hasMoreSlots: boolean,
+    maxChars: number,
+    serializedLen: (proposed: FileSearchHit[]) => number,
+  ): FileSearchHit | null {
+    let activeBase = baseCandidate
+    let pointer: FileSearchHit = { ...activeBase, text: '', truncated: true }
+    let baseLen = serializedLen([...existingHits, pointer])
+    if (baseLen > maxChars && (activeBase.name !== undefined || activeBase.description !== undefined)) {
+      const { name: _name, description: _description, ...minimalBase } = activeBase
+      activeBase = minimalBase
+      pointer = { ...activeBase, text: '', truncated: true }
+      baseLen = serializedLen([...existingHits, pointer])
+    }
+    if (baseLen > maxChars) return null
+    const availableJson = maxChars - baseLen
+    const targetMaxLen = hasMoreSlots
+      ? Math.min(maxChars, baseLen + Math.min(1200, Math.max(240, Math.floor(availableJson * 0.6))))
+      : maxChars
+    const lines = memoryDocumentLines(activeBase.text)
+    if (!lines.length) return pointer
+    let matchIdx = 0
+    if (queryTerms.length) {
+      const termSet = new Set(queryTerms)
+      const found = lines.findIndex(entry => {
+        const lineText = activeBase.text.slice(entry.startOffset, entry.contentEndOffset)
+        return memorySearchTokens(lineText, true).some(token => termSet.has(token))
+          || queryTerms.some(term => lineText.toLowerCase().includes(term.toLowerCase()))
+      })
+      if (found >= 0) matchIdx = found
+    }
+    const lineSlice = (fromIdx: number, toIdx: number): FileSearchHit => ({
+      ...activeBase,
+      startLine: activeBase.startLine + fromIdx,
+      endLine: activeBase.startLine + toIdx,
+      text: activeBase.text.slice(lines[fromIdx]!.startOffset, lines[toIdx]!.contentEndOffset),
+      truncated: true,
+    })
+    const singleLine = lineSlice(matchIdx, matchIdx)
+    if (serializedLen([...existingHits, singleLine]) <= targetMaxLen) {
+      let fromIdx = matchIdx, toIdx = matchIdx
+      let best = singleLine
+      while (fromIdx > 0 || toIdx < lines.length - 1) {
+        let grew = false
+        if (toIdx < lines.length - 1) {
+          const next = lineSlice(fromIdx, toIdx + 1)
+          if (serializedLen([...existingHits, next]) <= targetMaxLen) { toIdx++; best = next; grew = true }
+        }
+        if (fromIdx > 0) {
+          const prev = lineSlice(fromIdx - 1, toIdx)
+          if (serializedLen([...existingHits, prev]) <= targetMaxLen) { fromIdx--; best = prev; grew = true }
+        }
+        if (!grew) break
+      }
+      return best
+    }
+    const lineText = activeBase.text.slice(lines[matchIdx]!.startOffset, lines[matchIdx]!.contentEndOffset)
+    const totalPoints = [...lineText].length
+    let lo = 1, hi = Math.min(totalPoints, Math.max(1, targetMaxLen - baseLen)), best: FileSearchHit | null = null
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      const clipped: FileSearchHit = {
+        ...activeBase,
+        startLine: activeBase.startLine + matchIdx,
+        endLine: activeBase.startLine + matchIdx,
+        text: clipLineWindow(lineText, queryTerms, mid),
+        truncated: true,
+      }
+      if (serializedLen([...existingHits, clipped]) <= targetMaxLen) {
+        best = clipped
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    return best ?? {
+      ...pointer,
+      startLine: activeBase.startLine + matchIdx,
+      endLine: activeBase.startLine + matchIdx,
+    }
+  }
+  function finishSearch(
+    request: FileSearchRequest,
+    plan: ReturnType<typeof beginSearch>,
+    vector: MemoryFileHit[],
+    batch?: MemoryDocumentReadBatch,
+    preselected?: ReturnType<typeof selectSearch>,
+  ): FileSearchResult {
     const { limit, reasons } = plan
     if (closed || request.signal?.aborted) return unavailable('cancelled')
-    const { checks, timedOut, ranked, context, seen, remaining, limited } = selectSearch(request, plan, vector, batch)
-    if ((limited || plan.lexicalIncomplete) && !reasons.includes('candidate-limit')) reasons.push('candidate-limit')
+    const selection = preselected ?? selectSearch(request, plan, vector, batch)
+    if (preselected) selection.checks.flushStale()
+    const { checks, timedOut, ranked, context, seen, remaining, limited, vectorTruncated } = selection
+    if ((limited || plan.lexicalIncomplete || (vectorTruncated && ranked.length > 0 && remaining.length <= limit)) && !reasons.includes('candidate-limit')) {
+      reasons.push('candidate-limit')
+    }
     if (checks.incomplete() || timedOut()) reasons.push('file-changed')
     const views: MemoryDocumentView[] = []
     const hits: FileSearchHit[] = []
@@ -402,13 +515,16 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
     let budgetLimited = false
     // Reserve the reason/partial envelope before admitting a hit. Public JSON excludes
     // the private dispatch readset; the caller must not truncate an already-admitted hit.
-    const fits = (proposed: FileSearchHit[]) => request.maxChars === undefined || JSON.stringify({
+    const serializedLen = (proposed: FileSearchHit[]) => JSON.stringify({
       status: 'ok', hits: proposed, reasons: [...reasons, 'output-budget'], partial: true,
-    }).length <= request.maxChars
+    }).length
+    const fits = (proposed: FileSearchHit[]) => request.maxChars === undefined || serializedLen(proposed) <= request.maxChars
+    const queryTerms = memorySearchTokens(memoryFileLexicalQuery(request.query), false)
     const candidates = remaining.length
       ? (limit === 1 ? remaining : selectMemoryFileHits(ranked, { limit: remaining.length, seen }))
       : []
-    for (const hit of candidates) {
+    for (let candidateIdx = 0; candidateIdx < candidates.length; candidateIdx++) {
+      const hit = candidates[candidateIdx]!
       if (hits.length >= limit) break
       const view = checks.verify(hit.file)
       if (!view) continue
@@ -417,22 +533,37 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       const history = view.kind === 'digest'
         ? policy.lineHistory?.(view.workspace, view, hit.startLine, hit.endLine) ?? undefined
         : undefined
-      const baseCandidate: FileSearchHit = {id:view.id,workspace:view.workspace,path:view.path,revision:view.revision,startLine:hit.startLine,endLine:hit.endLine,
-        text:hit.text,score:hit.score}
-      const candidate: FileSearchHit = history ? { ...baseCandidate, lineHistory: history } : baseCandidate
+      const nodeMeta = index.snapshot(view.workspace, view.id)
+      const isCompleteBody = hit.ref.ordinal === 0 && view.markdown.slice(hit.endOffset).trim() === ''
+      const baseCandidate: FileSearchHit = {
+        id: view.id, workspace: view.workspace, path: view.path, revision: view.revision,
+        ...(nodeMeta?.name ? { name: nodeMeta.name } : {}),
+        ...(nodeMeta?.description ? { description: nodeMeta.description } : {}),
+        startLine: hit.startLine, endLine: hit.endLine, text: hit.text, score: hit.score,
+      }
+      const fullBase: FileSearchHit = isCompleteBody ? { ...baseCandidate, complete: true } : baseCandidate
+      const candidate: FileSearchHit = history ? { ...fullBase, lineHistory: history } : fullBase
       if (fits([...hits, candidate])) {
         hits.push(candidate)
         delivered.push(hit.ref)
         views.push(view)
         continue
       }
-      if (history && fits([...hits, baseCandidate])) {
-        hits.push(baseCandidate)
+      if (history && fits([...hits, fullBase])) {
+        hits.push(fullBase)
         delivered.push(hit.ref)
         views.push(view)
         continue
       }
       budgetLimited = true
+      if (request.maxChars !== undefined) {
+        const hasMoreSlots = hits.length + 1 < limit && candidateIdx + 1 < candidates.length
+        const truncatedHit = fitTruncatedHit(baseCandidate, hits, queryTerms, hasMoreSlots, request.maxChars, serializedLen)
+        if (truncatedHit) {
+          hits.push(truncatedHit)
+          views.push(view)
+        }
+      }
     }
     if (budgetLimited) reasons.push('output-budget')
     if (context) {
@@ -464,10 +595,8 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
       const plan = beginSearch(request, startedAt)
       observation.progress({ stage: 'lexical', metrics: { count: plan.lexical.length } })
       const { scope, candidates, reasons } = plan
-      const verificationBudget = (automatic: number, manual: number) => request.automatic
-        ? Math.min(Math.round(automatic * budgetScale), searchBudgetMs - 15 - (performance.now() - startedAt)) : manual
-      const loadingLexical = batch && loadFiles(batch, qualifyCandidates(request, plan.lexical, []).lexical.map(hit => hit.file),
-        verificationBudget(85, defaults.fileVerificationBudgetMs), request.signal)
+      const loadingLexical = batch && loadFiles(batch, plan.lexical.map(hit => hit.file),
+        defaults.fileVerificationBudgetMs, request.signal)
       let vector: MemoryFileHit[] = []
       if (embedder && scope.workspaces.length) {
         observation.progress({ stage: 'vector', metrics: { count: candidates } })
@@ -482,12 +611,9 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
             prepareAfterSearch()
             reasons.push('semantic-index-incomplete')
           } else if (!run.controller.signal.aborted && index.vectorState().active) {
-            const queryBudget = request.automatic
-              ? Math.min(Math.round(defaults.automaticVectorTimeoutMs * budgetScale), searchBudgetMs - defaults.automaticResultReserveMs - (performance.now() - startedAt))
-              : defaults.automaticQueryTimeoutMs
-            const output = queryBudget > 0 ? await boundedQuery(request.query, queryBudget, request.signal, true) : null
+            const output = await boundedQuery(request.query, defaults.manualVectorTimeoutMs, request.signal, true)
             if (output?.[0] && !run.controller.signal.aborted) {
-              const scoreDeadline = performance.now() + verificationBudget(40, defaults.automaticQueryTimeoutMs)
+              const scoreDeadline = performance.now() + defaults.manualVectorTimeoutMs
               const page = await index.vectorCandidates(output[0], space(), scope, candidateProbe(candidates),
                 () => !closed && !request.signal?.aborted, scoreDeadline)
               if (page) vector = page.rows
@@ -498,27 +624,28 @@ export function createMemoryFileRetrieval({ index, policy, workspaces, hash, emb
         } catch { reasons.push('semantic-unavailable') }
         finally { run.done() }
       }
+      let preselected: ReturnType<typeof selectSearch> | undefined
       if (batch) {
         await loadingLexical
-        const qualified = qualifyCandidates(request, [], vector).vector
-        await loadFiles(batch, qualified.map(hit => hit.file), verificationBudget(30, defaults.fileVerificationBudgetMs), request.signal)
-        if (!closed && !request.signal?.aborted) {
+        await loadFiles(batch, vector.map(hit => hit.file), defaults.fileVerificationBudgetMs, request.signal)
+        if (!closed && !request.signal?.aborted && plan.lexicalIncomplete) {
           let selection = selectSearch(request, plan, vector, batch, false)
           const size = candidateProbe(candidates)
-          const stopAt = performance.now() + verificationBudget(35, defaults.fileVerificationBudgetMs)
+          const stopAt = performance.now() + defaults.fileVerificationBudgetMs
           for (let offset = size; plan.lexicalIncomplete && !selection.lexicalFull && selection.selected.length < plan.limit && offset < 512 && performance.now() < stopAt; offset += size) {
             const page = index.lexicalCandidates(memoryFileLexicalQuery(request.query), scope, size, offset)
             plan.lexical.push(...page.rows)
-            await loadFiles(batch, qualifyCandidates(request, page.rows, []).lexical.map(hit => hit.file),
+            await loadFiles(batch, page.rows.map(hit => hit.file),
               stopAt - performance.now(), request.signal)
             if (closed || request.signal?.aborted) return unavailable('cancelled')
             plan.lexicalIncomplete = page.incomplete
             selection = selectSearch(request, plan, vector, batch, false)
           }
+          preselected = selection
         }
       }
       observation.progress({ stage: 'fusion', metrics: { count: vector.length } })
-      const result = finishSearch(request, plan, vector, batch)
+      const result = finishSearch(request, plan, vector, batch, preselected)
       observation.end(request.signal?.aborted ? 'cancelled' : 'completed', { metrics: { count: result.hits.length, partial: result.partial } })
       return result
     } catch (error) { observation.fail(error); throw error }

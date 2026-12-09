@@ -156,7 +156,8 @@ test('resident profile identity tracks digest/personal/profile.md across enable,
   await f.client.setFileEnabled({ operationId: randomUUID(), identity: resident, version: detail.version, enabled: false })
   // Disabled resident profile remains visible in management so the user can re-enable it.
   assert.deepEqual((await f.client.readPage()).residentProfile, resident)
-  assert.equal(f.owner.profileSnapshot().text, '')
+  assert.equal(f.owner.runtime.residentProfileText(), '')
+  assert.equal(f.owner.profileSnapshot().text.includes('Weekly reports on Friday'), false)
 
   const stopped = (await f.client.readFile(resident))!
   await f.client.setFileEnabled({ operationId: randomUUID(), identity: resident, version: stopped.version, enabled: true })

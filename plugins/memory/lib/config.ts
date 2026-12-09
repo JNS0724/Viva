@@ -1,1 +1,1 @@
-export type MemoryPluginConfig = { host?: boolean, dataRoot?: string, modelRoot?: string, runtimeRoot?: string, dailyNotes?: boolean, automaticContextBudgetMs?: number, diagnosticsRoot?: unknown, diagnosticsVersion?: unknown }
+export type MemoryPluginConfig = { host?: boolean, dataRoot?: string, modelRoot?: string, runtimeRoot?: string, dailyNotes?: boolean, diagnosticsRoot?: unknown, diagnosticsVersion?: unknown }

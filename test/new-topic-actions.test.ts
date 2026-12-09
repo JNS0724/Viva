@@ -49,7 +49,7 @@ test('new topic is visible and focused before runtime readiness; double clicks a
 })
 
 test('late foreground events are excluded while background task events remain usable', () => {
-  for (const type of ['update', 'turn_started', 'turn_end', 'config', 'question', 'question_closed', 'memory_context', 'schedule_propose', 'waits', 'report_delivered']) {
+  for (const type of ['update', 'turn_started', 'turn_end', 'config', 'question', 'question_closed', 'schedule_propose', 'waits', 'report_delivered']) {
     assert.equal(isConversationEvent({ type }), true, type)
   }
   assert.equal(isConversationEvent({ type: 'permission' }), true)

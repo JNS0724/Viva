@@ -2,8 +2,9 @@ import type { OwnerCallOptions } from '../memory/node/owner-adapter.ts'
 import { memoryDomainErrorCode, memoryHostFailure, parseMemoryDomainErrorDetails } from '../memory/contracts/domain-error.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { randomUUID } from 'node:crypto'
-import { MEMORY_HOST_PROTOCOL, MEMORY_PAGE_READ_METHODS, memoryOwnerState, memoryOwnerChange, memoryOwnerContextUsed, parseHostMemoryCommand } from '../memory/contracts/host.ts'
-import type { HostMemoryApi, HostMemoryCaller, HostMemoryMethod, MemoryOwnerState, MemoryOwnerChange, MemoryOwnerContextUsed } from '../memory/contracts/host.ts'
+import { MEMORY_HOST_PROTOCOL, MEMORY_PAGE_READ_METHODS, memoryOwnerState, memoryOwnerChange, parseHostMemoryCommand } from '../memory/contracts/host.ts'
+import type { HostMemoryApi, HostMemoryCaller, HostMemoryMethod, MemoryOwnerState, MemoryOwnerChange } from '../memory/contracts/host.ts'
+import { MAX_PROFILE_L2_CHARS } from '../memory/contracts/text-limits.ts'
 import { createRequestBudget, MEMORY_PAGE_READ_LIMIT, MEMORY_READ_BUDGET_MS, RequestTimeout } from '../shared/request-budget.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import { diagnosticContext, emitDiagnostic, withOperation } from '../diagnostics/node/context.ts'
@@ -32,7 +33,6 @@ export interface MemoryChannelEvents {
   onReady?: () => void
   onChanged?: (state: MemoryOwnerState) => void
   onNotice?: (notice: MemoryOwnerChange) => void
-  onContextUsed?: (notice: MemoryOwnerContextUsed) => void
 }
 
 function channelError(failure: Record<string, unknown>) {
@@ -41,7 +41,7 @@ function channelError(failure: Record<string, unknown>) {
   const message = !domain.success
     ? (typeof failure.reason === 'string' ? failure.reason : 'Memory owner request failed')
     : domain.data === 'profile.confirmed_too_long'
-      ? t('main.memory.profile.confirmed_too_long', details ?? { limit: 800, actual: 0 })
+      ? t('main.memory.profile.confirmed_too_long', details ?? { limit: MAX_PROFILE_L2_CHARS, actual: 0 })
       : t(`main.memory.${domain.data}`)
   const error = new Error(message)
   return Object.assign(error, {
@@ -52,7 +52,7 @@ function channelError(failure: Record<string, unknown>) {
 }
 
 /** The desktop supervisor owns its RPC transport. Only the native dsh channel sends legacy host frames. */
-export function createRemoteMemoryChannel({ send, callOwner, onReady, onChanged, onNotice, onContextUsed, timeoutMs = 30_000 }:
+export function createRemoteMemoryChannel({ send, callOwner, onReady, onChanged, onNotice, timeoutMs = 30_000 }:
   MemoryChannelEvents & { timeoutMs?: number } & ({ send(message: object): void, callOwner?: never } | { callOwner: OwnerTransport, send?: never })) {
   let connectionLifetime = new AbortController()
   let current: MemoryOwnerState | undefined
@@ -180,11 +180,6 @@ export function createRemoteMemoryChannel({ send, callOwner, onReady, onChanged,
   function receive(raw: unknown) {
     const msg = objectOf(raw)
     if (!msg) return false
-    if (msg.type === 'memory_owner_context_used') {
-      const notice = memoryOwnerContextUsed.safeParse(raw)
-      if (!closed && notice.success && current?.epoch === notice.data.epoch && notice.data.revision >= current.revision) onContextUsed?.(notice.data)
-      return true
-    }
     if (msg.type === 'memory_owner_change') {
       const notice = memoryOwnerChange.safeParse(raw)
       if (!closed && notice.success && current?.epoch === notice.data.epoch && notice.data.revision >= current.revision) onNotice?.(notice.data)

@@ -221,44 +221,6 @@ export function extractHumanMessages(
 }
 
 /**
- * Read-only L3 automatic recall query extractor used by `agent/pre-step` in `adapter.ts`.
- * Uses `extractHumanMessages` as the single source of truth for human messages, and additionally
- * permits read-only L3 lookups for hosted ACP `viva-task-brief` prompts so background tasks can consult
- * global user memory without ever entering human `memory_sources`.
- * Unattended prompts (`viva-unattended`, `origin: 'unattended'`, empty `humanSpans`) NEVER trigger L3 recall (§5.4).
- */
-export function extractRecallQueries(
-  messages: readonly UserMessage[],
-  options: { host?: boolean, sessionId?: string } = {},
-): Array<{ id: string, text: string, requestId?: string }> {
-  const queries: Array<{ id: string, text: string, requestId?: string }> = []
-  for (const message of messages) {
-    const human = extractHumanMessages([message], options)
-    if (human.length > 0) {
-      const item = human[0]!
-      queries.push({ id: item.id, text: item.text, ...(item.requestId ? { requestId: item.requestId } : {}) })
-      continue
-    }
-    if (!options.host) continue
-    const kind = message.source.kind as string
-    if (kind !== 'viva-task-brief' && kind !== 'user') continue
-    const raw = textOf(message)
-    const resolved = resolveHostedProvenance(message, raw)
-    if (!resolved) continue
-    const { provenance, payload } = resolved
-    if (provenance.origin === 'router' && provenance.sourceKind === 'task-brief') {
-      const queryText = provenance.humanSpans && provenance.humanSpans.length > 0
-        ? extractHumanSpans(payload, provenance.humanSpans)
-        : withoutTaskHeaders(payload)
-      if (!queryText || !queryText.trim()) continue
-      const requestId = extractCorrelationRequestId(payload)
-      queries.push({ id: String(message.id), text: queryText, ...(requestId ? { requestId } : {}) })
-    }
-  }
-  return queries
-}
-
-/**
  * Backward-compatible alias for tests/callers inspecting extracted human messages.
  */
 export const humanMessages = (messages: readonly UserMessage[], options?: { host?: boolean, sessionId?: string }) =>

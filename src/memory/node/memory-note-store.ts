@@ -480,8 +480,14 @@ export function openMemoryNotes(store: MemoryStore, readable: (id: string) => bo
   if (!options.deferRecovery) recover()
   return {
     allocations: () => db.prepare('SELECT key,day,workspace,path,revision,updated_at AS updatedAt FROM memory_daily_notes ORDER BY workspace,key').all() as unknown as DailyAllocation[],
-    fileRegistry: () => (db.prepare(`SELECT key,day,workspace,path,revision,updated_at AS updatedAt,file_revision AS fileRevision,enabled
+    fileRegistry: () => (db.prepare(`SELECT key,day,workspace,path,revision,processed,updated_at AS updatedAt,file_revision AS fileRevision,enabled
       FROM memory_daily_notes WHERE file_revision IS NOT NULL`).all() as unknown as Array<Omit<DailyFileRegistration, 'enabled'> & { enabled: number }>)
+      .map(row => ({ ...row, enabled: Boolean(row.enabled) })),
+    recentDirectory: (workspace: string, cutoff: number, limit: number) => (db.prepare(`SELECT key,day,workspace,path,revision,processed,updated_at AS updatedAt,file_revision AS fileRevision,enabled
+      FROM memory_daily_notes
+      WHERE workspace=? AND file_revision IS NOT NULL AND enabled=1 AND (revision > processed OR updated_at >= ?)
+      ORDER BY day DESC, updated_at DESC, key ASC
+      LIMIT ?`).all(workspace, cutoff, Math.max(1, limit)) as unknown as Array<Omit<DailyFileRegistration, 'enabled'> & { enabled: number }>)
       .map(row => ({ ...row, enabled: Boolean(row.enabled) })),
     noteRegistration(key: string) {
       const isDeleted = deleted(key)
@@ -668,7 +674,9 @@ export function openMemoryNotes(store: MemoryStore, readable: (id: string) => bo
       })
     },
     markProcessed(key: string, revision: number) {
-      return Number(db.prepare('UPDATE memory_daily_notes SET processed=? WHERE key=? AND revision=? AND processed<>revision').run(revision, key, revision).changes) > 0
+      const changed = Number(db.prepare('UPDATE memory_daily_notes SET processed=? WHERE key=? AND revision=? AND processed<>revision').run(revision, key, revision).changes) > 0
+      if (changed) options.onCommitted?.()
+      return changed
     },
   }
 }

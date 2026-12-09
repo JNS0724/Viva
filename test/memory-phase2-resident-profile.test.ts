@@ -598,8 +598,8 @@ test('confirmed section == 800 succeeds and == 801 rejects end-to-end across des
   })
   assert.equal(await uiActions.saveMemoryFileEditor(7, { title: 'Personal Profile', text: overText }), false)
   assert.equal(uiState.memory.files.editor?.draft.text, overText, 'rejected draft stays editable')
-  assert.match(uiState.memory.files.editor?.error ?? '', /801/)
-  assert.match(uiState.memory.files.editor?.error ?? '', /800/)
+  assert.match(uiState.memory.files.editor?.error ?? '', new RegExp(String(MAX_PROFILE_L2_CHARS + 1)))
+  assert.match(uiState.memory.files.editor?.error ?? '', new RegExp(String(MAX_PROFILE_L2_CHARS)))
 })
 
 test('Dream recovery covers mid-commit crash, post-receipts crash, move-aside vs in-place edit, EACCES non-blocking + read-only dreamStatus, mixed plan, Profile.md case variant, effectiveHasMore, and oversized cross-restart', async t => {

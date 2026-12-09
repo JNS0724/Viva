@@ -292,8 +292,8 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
   assert.match(await readHostL2(), /偏好简短结论/, 'replacement worker must rebuild L2 resident profile before ready')
 })
 
-test('single-hop agent/pre-step detects real mid-recall file disable (no frame mutation) and refreshes at most once (P2-5)', { timeout: 60_000 }, async t => {
-  const { dir, defer } = scratch(t, 'phase3-l3-stale-')
+test('real memory-worker updates L2 overview on file create/disable and excludes disabled files from active sidecar recall', { timeout: 60_000 }, async t => {
+  const { dir, defer } = scratch(t, 'phase3-l2-refresh-')
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
@@ -301,13 +301,13 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
-  const ctx = await boot('phase3-l3-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
+  const ctx = await boot('phase3-l2-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
   defer(async () => { await ctx.fiber.dispose() })
 
-  const seenMessages: string[] = []
+  const seenRequests: Array<{ messages: string }> = []
   class CaptureAdapter extends LlmAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-      seenMessages.push(JSON.stringify(options.messages))
+      seenRequests.push({ messages: JSON.stringify(options.messages) })
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: 'ok' }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } }
@@ -315,45 +315,6 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     }
   }
   ctx.llm.registerAdapter(['mock'], new CaptureAdapter())
-
-  // Observe real automaticRecall RPCs without mutating any reply frame:
-  // when unmodified recall #1 returns its hit, disable the matched file via real setFileEnabled host RPC,
-  // and release unmodified reply #1 only after the real worker commits the disable & broadcasts memory_owner_change.
-  let recallCalls = 0
-  let firstRecallId: string | undefined
-  let firstRecallReply: Record<string, unknown> | undefined
-  const firstRecallArrived = deferred<void>()
-  const disableCommitted = deferred<void>()
-  const origEmit = ChildProcess.prototype.emit
-  t.mock.method(ChildProcess.prototype, 'emit', function (this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (this.spawnargs?.includes('--memory-owner-ipc')) {
-      if (event === 'spawn') {
-        const origSend = this.send
-        t.mock.method(this, 'send', function (this: ChildProcess, msg: unknown, ...rest: unknown[]) {
-          const frame = ownerRpcFrame(msg)
-          if (frame?.kind === 'request' && frame.method === 'adapter' && objectOf(frame.input)?.method === 'automaticRecall') {
-            recallCalls++
-            if (recallCalls === 1) firstRecallId = frame.id
-          }
-          return Reflect.apply(origSend, this, [msg, ...rest]) as boolean
-        })
-      } else if (event === 'message') {
-        const frame = ownerRpcFrame(args[0])
-        if (frame?.kind === 'result' && frame.ok && frame.id === firstRecallId) {
-          firstRecallId = undefined
-          firstRecallReply = objectOf(frame.result) ?? undefined
-          firstRecallArrived.resolve()
-          const child = this
-          void disableCommitted.promise.then(() => {
-            // Deliver the exact unmodified worker reply frame after the real disable committed.
-            Reflect.apply(origEmit, child, [event, args[0]])
-          })
-          return true
-        }
-      }
-    }
-    return Reflect.apply(origEmit, this, [event, ...args]) as boolean
-  })
 
   const port = createMockParentPort()
   const hostResults = new Map<string, ReturnType<typeof deferred<{ ok: boolean, result?: unknown }>>>()
@@ -370,97 +331,10 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     return true
   }
 
-  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root, automaticContextBudgetMs: 5_000 }, port as unknown as NodeJS.Process)
+  const owner = applyMemoryAdapter(ctx, { host: true, dataRoot: root }, port as unknown as NodeJS.Process)
   defer(async () => { await owner.close() })
   assert.ok(await eventually(() => owner.ready(), { timeoutMs: 30_000 }))
 
-  const reqId = randomUUID()
-  const waiter = deferred<{ ok: boolean, result?: unknown }>()
-  hostResults.set(reqId, waiter)
-  port.emit('message', {
-    type: 'memory_host_request',
-    protocol: MEMORY_HOST_PROTOCOL,
-    requestId: reqId,
-    epoch: owner.epoch!,
-    method: 'createFile',
-    input: { args: [{ operationId: randomUUID(), title: '刷新校验', text: 'STALE_REFRESH_MARKER_P3 发布清单规范' }] },
-  })
-  const createdRes = await waiter.promise
-  assert.equal(createdRes.ok, true)
-  const createdFile = objectOf(createdRes.result) as { identity: { workspace: string, path: string, id: string }, contentRevision: string }
-  const readReqId = randomUUID()
-  const readWaiter = deferred<{ ok: boolean, result?: unknown }>()
-  hostResults.set(readReqId, readWaiter)
-  port.emit('message', {
-    type: 'memory_host_request',
-    protocol: MEMORY_HOST_PROTOCOL,
-    requestId: readReqId,
-    epoch: owner.epoch!,
-    method: 'readFile',
-    input: { args: [createdFile.identity] },
-  })
-  const detailRes = await readWaiter.promise
-  assert.equal(detailRes.ok, true)
-  const fileVersion = objectOf(detailRes.result)!.version
-
-  const sessionId = SessionId(randomUUID())
-  const handle = await ctx.agents.create({ sessionId, agentOptions: { provider: 'mock', model: 'test-model' } })
-  defer(async () => { await handle.dispose() })
-
-  const disableTask = firstRecallArrived.promise.then(async () => {
-    assert.equal(objectOf(firstRecallReply?.result)?.status, 'hit', 'unmodified first recall must be a hit before disable')
-    const revBeforeDisable = latestChangeRev
-    const disableReqId = randomUUID()
-    const disableWaiter = deferred<{ ok: boolean, result?: unknown }>()
-    hostResults.set(disableReqId, disableWaiter)
-    port.emit('message', {
-      type: 'memory_host_request',
-      protocol: MEMORY_HOST_PROTOCOL,
-      requestId: disableReqId,
-      epoch: owner.epoch!,
-      method: 'setFileEnabled',
-      input: {
-        args: [{
-          operationId: randomUUID(),
-          identity: createdFile.identity,
-          version: fileVersion,
-          enabled: false,
-        }],
-      },
-    })
-    assert.equal((await disableWaiter.promise).ok, true)
-    assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 3_000, intervalMs: 5 }))
-    disableCommitted.resolve()
-  })
-
-  const done = deferred<void>()
-  const off = ctx.on('session/event', (session, event) => {
-    if (session.id === handle.agent.session.id && event.type === 'turn/end') { off(); done.resolve() }
-  })
-  const queryText = '查询发布清单规范'
-  const routed = withRequestSource(queryText, randomUUID(), queryText)
-  const headedText = withProvenanceHeader(routed.text, {
-    origin: 'human',
-    sourceKind: 'main-human',
-    sessionKind: 'main',
-    conversationId: String(sessionId),
-    sourceId: randomUUID(),
-    humanSpans: routed.spans,
-  })
-  handle.agent.send(createUserMessage({ content: [{ type: 'text', text: headedText }], source: { kind: 'user' } }), 'next-turn', true)
-  await Promise.all([done.promise, disableTask])
-
-  assert.equal(recallCalls, 2, 'mid-recall file disable must trigger exactly one refresh without frame mutation')
-  assert.ok(firstRecallReply, 'must have captured unmodified first recall reply')
-  assert.ok(
-    firstRecallReply.stale === true || Number(firstRecallReply.revision) < latestChangeRev,
-    'unmodified worker reply must either be worker-flagged stale or carry pre-disable revision',
-  )
-  assert.equal((seenMessages[0] ?? '').includes('STALE_REFRESH_MARKER_P3'), false,
-    'final LLM prompt must exclude the disabled file after at-most-once refresh')
-
-  // Part B (P2-4): Worker-side cross-revision detection directly returns unmodified stale === true
-  // when a real mutation commits between the worker's startRevision and endRevision reads inside automaticRecall.
   const sendHostRpc = async (method: string, input: unknown) => {
     const id = randomUUID()
     const w = deferred<{ ok: boolean, result?: unknown }>()
@@ -470,39 +344,61 @@ test('single-hop agent/pre-step detects real mid-recall file disable (no frame m
     assert.equal(r.ok, true)
     return r.result
   }
-  for (let idx = 0; idx < 12; idx++) {
-    await sendHostRpc('createFile', {
-      args: [{ operationId: randomUUID(), title: `命中目标文件-${idx}`, text: `WORKER_STALE_TARGET_MARKER 命中目标内容 ${idx}` }],
-    })
-  }
-  const otherCreated = objectOf(await sendHostRpc('createFile', {
-    args: [{ operationId: randomUUID(), title: '并发变更文件', text: 'unrelated concurrent file content' }],
-  })) as { identity: { workspace: string, path: string, id: string } }
-  let otherDetail = objectOf(await sendHostRpc('readFile', { args: [otherCreated.identity] }))!
 
-  const workerSession = randomUUID()
-  const workerAliasText = '检索命中目标内容'
-  let observedWorkerStale = false
-  let toggleEnabled = false
-  for (let attempt = 0; attempt < 15 && !observedWorkerStale; attempt++) {
-    // Dispatch automaticRecall first, flush its IPC write across setImmediate ticks so owner-worker captures
-    // startRevision and begins async batch file reads before setFileEnabled commits endRevision in SQLite.
-    const recallPromise = owner.call('automaticRecall', [
-      { session: workerSession, turn: attempt + 1, question: workerAliasText },
-      dir,
-    ])
-    for (let tick = 0; tick < attempt; tick++) {
-      await new Promise<void>(resolve => setImmediate(resolve))
-    }
-    const mutatePromise = sendHostRpc('setFileEnabled', {
-      args: [{ operationId: randomUUID(), identity: otherCreated.identity, version: otherDetail.version, enabled: toggleEnabled }],
+  const createdFile = objectOf(await sendHostRpc('createFile', {
+    args: [{ operationId: randomUUID(), title: '刷新校验', text: 'STALE_REFRESH_MARKER_P3 发布清单规范' }],
+  })) as { identity: { workspace: string, path: string, id: string }, contentRevision: string }
+  const detail = objectOf(await sendHostRpc('readFile', { args: [createdFile.identity] }))!
+
+  const sessionId = SessionId(randomUUID())
+  const handle = await ctx.agents.create({ sessionId, agentOptions: { provider: 'mock', model: 'test-model' } })
+  defer(async () => { await handle.dispose() })
+
+  const runTurn = async (queryText: string) => {
+    const done = deferred<void>()
+    const off = ctx.on('session/event', (session, event) => {
+      if (session.id === handle.agent.session.id && event.type === 'turn/end') { off(); done.resolve() }
     })
-    toggleEnabled = !toggleEnabled
-    const [recallRes] = await Promise.all([recallPromise, mutatePromise])
-    otherDetail = objectOf(await sendHostRpc('readFile', { args: [otherCreated.identity] }))!
-    if (recallRes.result.status === 'hit' && recallRes.stale === true) observedWorkerStale = true
+    const routed = withRequestSource(queryText, randomUUID(), queryText)
+    const headedText = withProvenanceHeader(routed.text, {
+      origin: 'human',
+      sourceKind: 'main-human',
+      sessionKind: 'main',
+      conversationId: String(sessionId),
+      sourceId: randomUUID(),
+      humanSpans: routed.spans,
+    })
+    handle.agent.send(createUserMessage({ content: [{ type: 'text', text: headedText }], source: { kind: 'user' } }), 'next-turn', true)
+    await done.promise
   }
-  assert.equal(observedWorkerStale, true, 'real memory-worker must directly flag stale === true when revision advances mid-automaticRecall')
+
+  const latestAboutUser = (serializedMessages: string) => {
+    const matches = [...serializedMessages.matchAll(/<about-user>[\s\S]*?<\/about-user>/gu)]
+    return matches.at(-1)?.[0] ?? ''
+  }
+
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await runTurn('查询发布清单规范')
+  assert.equal(seenRequests[0]!.messages.includes('<memory-recall'), false, 'L3 <memory-recall> must remain retired')
+  const firstAboutUser = latestAboutUser(seenRequests[0]!.messages)
+  assert.match(firstAboutUser, /### 长期记忆库概览（共 1 份/, 'active digest must be reflected in L2 bucket overview')
+  assert.match(firstAboutUser, /- \[wiki\]（1 份）：/, 'active wiki digest bucket must appear in L2 overview')
+
+  const revBeforeDisable = latestChangeRev
+  await sendHostRpc('setFileEnabled', {
+    args: [{ operationId: randomUUID(), identity: createdFile.identity, version: detail.version, enabled: false }],
+  })
+  assert.ok(await eventually(() => latestChangeRev > revBeforeDisable, { timeoutMs: 5_000 }))
+  await new Promise(resolve => setTimeout(resolve, 60))
+
+  await runTurn('再次查询发布清单规范')
+  const secondAboutUser = latestAboutUser(seenRequests[1]!.messages)
+  assert.ok(secondAboutUser.length > 0, 'turn 2 must carry updated L2 <about-user> block')
+  assert.equal(secondAboutUser.includes('长期记忆库概览'), false, 'disabled digest must disappear from updated L2 overview')
+  assert.equal(secondAboutUser.includes('[wiki]'), false, 'empty wiki bucket must disappear from updated L2 overview')
+
+  const recalled = await owner.call('sidecarRequest', [{ op: 'recall', session: String(sessionId), query: '发布清单规范' }, dir])
+  assert.equal((recalled ?? '').includes('STALE_REFRESH_MARKER_P3'), false, 'disabled digest must be excluded from active recall')
 })
 
 test('memoryProviderFailure classifies 429 Retry-After (both LlmFailure and thrown LlmError) and 503 overload', () => {

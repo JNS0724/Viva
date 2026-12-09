@@ -134,7 +134,6 @@ export function createDshBridge({
   readyMemory,
   memoryStateChanged,
   memoryNotice,
-  memoryContextUsed,
   allowGeneralQuestion,
 }: {
   dshBin: string
@@ -168,7 +167,6 @@ export function createDshBridge({
     phase?: 'show' | 'check',
   ) => import('./question-channel.ts').QuestionAdmission | Promise<import('./question-channel.ts').QuestionAdmission>
   readyMemory?: () => void
-  memoryContextUsed?: (notice: import('../memory/contracts/host.ts').MemoryOwnerContextUsed) => void
   memoryNotice?: (notice: import('../memory/contracts/host.ts').MemoryOwnerChange) => void
   memoryStateChanged?: (state: import('../memory/contracts/host.ts').MemoryOwnerState) => void
   onSessionCreated?: (id: string, cwd: string) => void
@@ -291,7 +289,6 @@ export function createDshBridge({
       memoryStateChanged?.(state)
     },
     onNotice: memoryNotice,
-    onContextUsed: memoryContextUsed,
   })
   const memory = {
     call: ownerChannel.call,

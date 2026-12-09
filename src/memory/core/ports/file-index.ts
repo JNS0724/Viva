@@ -10,6 +10,7 @@ export interface MemoryFileIdentity extends MemoryFileVersion {
   day?: string
   updatedAt: number
   sources: DocumentSourceRef[]
+  projectionVersion?: number
 }
 export interface MemoryFileChunk {
   text: string
@@ -25,7 +26,7 @@ export interface MemoryFileSnapshot extends MemoryFileIdentity {
   description: string
   chunks: MemoryFileChunk[]
 }
-export interface MemoryFileChunkRef extends MemoryFileVersion { workspace: string, fileId: string, ordinal: number }
+export interface MemoryFileChunkRef extends MemoryFileVersion { workspace: string, fileId: string, ordinal: number, projectionVersion?: number }
 export interface MemoryFilePassage extends MemoryFileChunk { ref: MemoryFileChunkRef, file: MemoryFileIdentity }
 export interface MemoryFileHit extends MemoryFilePassage { score: number }
 export interface MemoryVectorSpace { fingerprint: string, dimensions: number }

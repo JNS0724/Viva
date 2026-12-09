@@ -8,7 +8,6 @@ import type { TestContext } from 'node:test'
 import { questionOf, routeFixtureTools } from './fixtures/fake-llm.ts'
 import { DSH_TIMEOUT_MS, eventually, replies, startHarness as setup } from './fixtures/dsh-harness.ts'
 import { pauseOwnedProcess } from './fixtures/diagnostics-process-pause.ts'
-import { memoryOwnerContextUsed } from '../src/memory/contracts/host.ts'
 
 /** The real DSH adapter and the separate storage owner communicate through the backend relay. */
 async function setupMemory(
@@ -74,9 +73,10 @@ test('the plugin preserves Viva persona and normal conversation replies', { time
   assert.ok(replies(events).join('').includes('你好'))
 })
 
-test('automatic recall times out without interrupting the request', { timeout: DSH_TIMEOUT_MS }, async t => {
+test('paused memory worker never blocks foreground turns while cached L2 context stays available without L3 recall', { timeout: DSH_TIMEOUT_MS }, async t => {
   const { agent, call, ask, llm, events } = await setupMemory(t)
   await call('createFile', { args: [{ operationId: randomUUID(), text: '照常回复规则：injection-receipt-test' }] })
+  await new Promise(resolve => setTimeout(resolve, 60))
   const ownerPid = agent.memoryOwnerPid()
   assert.ok(ownerPid, 'memory owner worker PID must be reported by memory_owner_state')
   const paused = await pauseOwnedProcess(ownerPid)
@@ -86,16 +86,30 @@ test('automatic recall times out without interrupting the request', { timeout: D
     await paused.resume().catch(() => {})
   }
   assert.match(replies(events).join(''), /照常回复这一条消息/)
-  assert.doesNotMatch(JSON.stringify(llm.requests), /injection-receipt-test/)
+  assert.doesNotMatch(JSON.stringify(llm.requests), /<memory-recall/)
+  assert.match(JSON.stringify(llm.requests), /<about-user>/)
 })
 
 test('the plugin injects static memory rules and recalls file memory with exact evidence after restart', { timeout: DSH_TIMEOUT_MS }, async t => {
-  const { llm, call, ask, agent, bridge } = await setupMemory(t)
+  let recalled = false
+  const { llm, call, ask, agent, bridge } = await setupMemory(t, {
+    decideFirst: routeFixtureTools((request: ModelRequest) => {
+      if (!recalled && questionOf(request.messages).includes('周报') && !JSON.stringify(request.messages.at(-1)).includes('tool_result')) {
+        recalled = true
+        return { tool: { name: 'memory_recall', input: { query: '周报' } } }
+      }
+      return null
+    }),
+  })
   const input = { operationId: randomUUID(), text: '周报每周五下班前交给张三。' }
   const created = await call('createFile', { args: [input] })
   await ask('帮我写周报')
   assert.match(JSON.stringify(llm.requests.at(-1)), /memory_read/)
-  assert.match(lastContext(llm), /周报每周五下班前交给张三/)
+  const latestMessages = lastContext(llm)
+  assert.match(latestMessages, /### 长期记忆库概览（共 1 份/)
+  assert.match(latestMessages, /- \[wiki\]（1 份）：/)
+  assert.match(latestMessages, /周报每周五下班前交给张三/)
+  assert.match(latestMessages, /\\"complete\\":true/)
   assert.ok(llm.requests.every(request => !JSON.stringify(request).includes('dsh_session_log')))
   const epoch = agent.memory.state()!.epoch
   const ownerPid = agent.memoryOwnerPid()
@@ -157,10 +171,9 @@ test('the actual remember tool accepts a precise fragment from a natural request
   assert.ok(detail?.markdown.includes(text))
 })
 
-test('Phase 1 L1/L2/L3 split preserves prior turn recall in history (Option A) and confirms memory_context exactly once per committed turn including tool continuation (R2 P2-7, R3 P2-7)', { timeout: DSH_TIMEOUT_MS }, async t => {
+test('L1/L2 memory split exposes O(1) bucket overview in system prompt without L3 recall messages while multi-step tool calls continue cleanly', { timeout: DSH_TIMEOUT_MS }, async t => {
   let toolCallIssued = false
-  const contextUsedReports: Array<{ turn: number, pushed: Array<{ text: string, names: string[] }> }> = []
-  const { llm, call, ask, agent } = await setupMemory(
+  const { llm, call, ask } = await setupMemory(
     t,
     {
       decideFirst: routeFixtureTools((request: ModelRequest) => {
@@ -172,49 +185,31 @@ test('Phase 1 L1/L2/L3 split preserves prior turn recall in history (Option A) a
         return null
       }),
     },
-    {
-      memoryContextUsed: notice => {
-        contextUsedReports.push({ turn: notice.turn, pushed: notice.pushed })
-      },
-    },
   )
-  await call('createFile', { args: [{ operationId: randomUUID(), text: '周报每周五下午五点发给产品组。' }] })
-  await call('createFile', { args: [{ operationId: randomUUID(), text: '月报每月底最后一天发给运营组。' }] })
-
-  const pid = agent.pid(), emit = ChildProcess.prototype.emit
-  let legacyProcessMessages = 0
-  t.mock.method(ChildProcess.prototype, 'emit', function (this: ChildProcess, event: string | symbol, ...args: unknown[]) {
-    if (event === 'message' && this.pid === pid && memoryOwnerContextUsed.safeParse(args[0]).success) {
-      legacyProcessMessages += 1
-    }
-    return Reflect.apply(emit, this, [event, ...args]) as boolean
-  })
+  await call('createFile', { args: [{ operationId: randomUUID(), title: '周报规范', text: '周报每周五下午五点发给产品组。' }] })
+  const monthly = await call('createFile', { args: [{ operationId: randomUUID(), title: '月报规范', text: '月报每月底最后一天发给运营组。' }] })
+  await new Promise(resolve => setTimeout(resolve, 60))
 
   const textsOf = (request: ModelRequest) => request.messages.flatMap(msg =>
     typeof msg.content === 'string' ? [msg.content] : msg.content.map(part => part.text ?? ''),
   ).join('\n')
 
   await ask('帮我写周报')
-  assert.ok(await eventually(() => contextUsedReports.filter(r => r.turn === 1).length === 1), 'turn 1 must report memory_context once')
   const firstReq = lastForeground(llm)
   assert.ok(firstReq)
-  assert.match(JSON.stringify(firstReq.system ?? ''), /memory_read/, 'L1 static rules must reside in system prompt')
-  const firstText = textsOf(firstReq)
-  assert.match(firstText, /<memory-recall turn="1" ref="/, 'L3 recall message must be attached for turn 1')
-  assert.match(firstText, /产品组/)
+  const firstSystem = JSON.stringify(firstReq.system ?? '')
+  const firstTexts = textsOf(firstReq)
+  assert.match(firstSystem, /memory_read/, 'L1 static rules must reside in system prompt')
+  assert.match(firstTexts, /<about-user>/)
+  assert.match(firstTexts, /### 长期记忆库概览（共 2 份/, 'L2 overview must report total active digests')
+  assert.match(firstTexts, /- \[wiki\]（2 份）：/, 'L2 overview must report non-empty wiki bucket count')
+  assert.equal(firstTexts.includes('<memory-recall'), false, 'L3 <memory-recall> must not be injected')
 
   // Turn 2 executes a multi-step tool continuation (step 1 calls memory_node_search, step 2 replies)
   await ask('帮我写月报')
   assert.equal(toolCallIssued, true, 'turn 2 must exercise real multi-step tool continuation')
-  assert.ok(await eventually(() => contextUsedReports.filter(r => r.turn === 2).length === 1), 'turn 2 must report memory_context once')
   const secondReq = lastForeground(llm)
   assert.ok(secondReq)
-  const secondText = textsOf(secondReq)
-  assert.match(secondText, /<memory-recall turn="1" ref="/, 'Option A: turn 1 recall message must remain preserved in history')
-  assert.match(secondText, /<memory-recall turn="2" ref="/, 'turn 2 recall message must be appended cleanly')
-  assert.match(secondText, /运营组/)
-  await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(contextUsedReports.filter(r => r.turn === 2).length, 1, 'committed multi-step tool continuation turn must emit exactly 1 memory_context report')
-  assert.equal(contextUsedReports.length, 2, 'normal 2-turn commit (including multi-step tool continuation) must emit exactly 2 memory_context reports')
-  assert.equal(legacyProcessMessages, 0, 'memory_owner_context_used travels exclusively over viva-host single channel, never child process.send')
+  assert.equal(textsOf(secondReq).includes('<memory-recall'), false, 'L3 <memory-recall> must remain retired on follow-up turns')
+  assert.ok(JSON.stringify(secondReq.messages).includes(monthly.identity.id), 'memory_node_search tool result must return monthly digest id')
 })

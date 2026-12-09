@@ -33,7 +33,7 @@ export interface DailyAllocation {
     revision: number;
     updatedAt: number;
 }
-export type DailyFileRegistration = DailyAllocation & { fileRevision: string, enabled: boolean }
+export type DailyFileRegistration = DailyAllocation & { fileRevision: string, enabled: boolean, processed?: number }
 export type NoteDbRegistration = {
     key: string;
     workspace: string;
@@ -77,6 +77,8 @@ export interface NoteRangeTurn {
 export interface MemoryNotes {
     allocations(): DailyAllocation[];
     fileRegistry(): DailyFileRegistration[];
+    /** Bounded recent/undreamed enabled daily notes for one workspace for the L2 overview. */
+    recentDirectory(workspace: string, cutoff: number, limit: number): DailyFileRegistration[];
     noteRegistration(key: string): NoteDbRegistration | null;
     deleteFile(workspace: string, key: string, expectedUsageVersion: number): number;
     setEnabled(key: string, revision: number, enabled: boolean): boolean;

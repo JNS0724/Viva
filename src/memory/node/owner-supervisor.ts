@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseDiagnosticContext, safeDiagnosticEvent, safeDiagnosticReason } from '../../diagnostics/contracts.ts'
 import { diagnosticContext, emitDiagnostic } from '../../diagnostics/node/context.ts'
 import { memoryOwnerProfile, memoryOwnerState, type HostMemoryApi, type HostMemoryMethod,
-  type MemoryOwnerChange, type MemoryOwnerContextUsed, type MemoryOwnerProfile, type MemoryOwnerState } from '../contracts/host.ts'
+  type MemoryOwnerChange, type MemoryOwnerProfile, type MemoryOwnerState } from '../contracts/host.ts'
 import { OWNER_RPC_MAX_BUDGET_MS } from '../contracts/owner-rpc.ts'
 import { objectOf } from '../contracts/unknown-value.ts'
 import type { MemoryComputeTools } from '../contracts/compute.ts'
@@ -15,7 +15,7 @@ import type { ReadSessionRangeResult } from '../core/ports/notes.ts'
 import type { OwnerAdapterApi, OwnerAdapterCaller, OwnerCallOptions } from './owner-adapter.ts'
 import { createOwnerRpcPeer } from './owner-rpc-peer.ts'
 
-export type MemoryOwnerEvent = MemoryOwnerState | MemoryOwnerProfile | MemoryOwnerChange | MemoryOwnerContextUsed
+export type MemoryOwnerEvent = MemoryOwnerState | MemoryOwnerProfile | MemoryOwnerChange
 export type MemoryOwnerCallbacks = {
   compute?(input: { job: MemoryCompute, tools?: MemoryComputeTools['tools'] }, signal: AbortSignal): Promise<string>
   readSessionRange?(input: { sessionId: string, fromSeq: number, toSeq: number, sessionKind?: MemorySessionKind }, signal: AbortSignal): Promise<ReadSessionRangeResult>
@@ -24,7 +24,6 @@ type Options = {
   root: string
   hostNamespace?: string
   dailyNotes?: boolean
-  automaticSearchBudgetMs?: number
   embedding?: { modelRoot: string, runtimeRoot?: string }
   callbacks?: MemoryOwnerCallbacks
   onStatus?(state: MemoryOwnerState): void
@@ -51,9 +50,8 @@ function workerEntry() {
   return fileURLToPath(new URL('./owner-worker' + suffix, import.meta.url))
 }
 
-function resolveSettings({ root, hostNamespace, dailyNotes, automaticSearchBudgetMs, embedding }: Options) {
+function resolveSettings({ root, hostNamespace, dailyNotes, embedding }: Options) {
   return { root: path.resolve(root), hostNamespace, dailyNotes,
-    ...(automaticSearchBudgetMs !== undefined ? { automaticSearchBudgetMs } : {}),
     ...(embedding ? {
       embedding: { modelRoot: path.resolve(embedding.modelRoot), ...(embedding.runtimeRoot ? { runtimeRoot: path.resolve(embedding.runtimeRoot) } : {}) },
     } : {}) }
@@ -195,7 +193,7 @@ export function createMemoryOwnerSupervisor(options: Options) {
           const profile = memoryOwnerProfile.safeParse(raw)
           if (!profile.success || !instance.epoch || instance.epoch !== profile.data.epoch) return
           publish(profile.data)
-        } else if ((raw.type === 'memory_owner_context_used' || raw.type === 'memory_owner_change')
+        } else if (raw.type === 'memory_owner_change'
           && 'epoch' in raw && instance.epoch && instance.epoch === raw.epoch) publish(raw as MemoryOwnerEvent)
       },
     })

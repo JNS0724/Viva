@@ -2,11 +2,15 @@ import { createHmac, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryFileIndex, MemoryFileNode, MemoryFilePage, MemoryFileQueryScope, MemoryFileSnapshot, MemoryFileIdentity, MemoryFileVersion, MemoryFilePassage, MemoryFileChunkRef, MemoryFileHit, MemoryVectorState, MemoryVectorSpace } from '../core/ports/file-index.ts'
 import { dailyPath, digestPath } from '../contracts/memory-file-contract.ts'
+import { memoryFileChunkKey } from '../core/memory-file-ranking.ts'
 import { memorySearchTokens } from '../core/search-tokens.ts'
 import { transaction, truncateMemoryJournal } from './sqlite.ts'
 
+const projectionOf = (value: { projectionVersion?: number }) => value.projectionVersion ?? 1
 const same = (a: MemoryFileVersion, b: MemoryFileVersion) => a.revision === b.revision && a.usageVersion === b.usageVersion && a.policyToken === b.policyToken
-const key = (ref: MemoryFileChunkRef) => JSON.stringify([ref.workspace, ref.fileId, ref.ordinal, ref.revision, ref.usageVersion, ref.policyToken])
+const sameProjected = (a: MemoryFileVersion & { projectionVersion?: number }, b: MemoryFileVersion & { projectionVersion?: number }) =>
+  same(a, b) && projectionOf(a) === projectionOf(b)
+const key = memoryFileChunkKey
 const identity = ({ name: _name, description: _description, ...file }: MemoryFileNode): MemoryFileIdentity => file
 const node = (file: MemoryFileSnapshot): MemoryFileNode => {
   const { chunks: _chunks, ...meta } = file
@@ -48,6 +52,46 @@ export function openMemoryFileIndex({ db, checkpoint = () => {}, onCleanupPendin
   db.exec('CREATE INDEX IF NOT EXISTS memory_file_index_chunks_ref_key ON memory_file_index_chunks(ref_key)')
   const meta = (name: string) => db.prepare('SELECT value FROM memory_file_index_meta WHERE key=?').get(name)?.value as string | undefined
   const setMeta = (name: string, value: string) => db.prepare('INSERT OR REPLACE INTO memory_file_index_meta VALUES(?,?)').run(name, value)
+  if (!meta('chunk-projection-key-v2')) {
+    transaction(db, () => {
+      const generations = (db.prepare('SELECT DISTINCT generation FROM memory_file_index_vectors').all() as Array<{ generation: number }>)
+        .map(row => Number(row.generation))
+      const pageStmt = db.prepare(`SELECT c.rowid,c.payload,c.ref_key,CAST(json_extract(n.payload,'$.projectionVersion') AS INTEGER) AS pv
+        FROM memory_file_index_chunks c
+        JOIN memory_file_index_nodes n ON n.workspace=c.workspace AND n.id=c.file_id
+        WHERE c.rowid > ?
+          AND COALESCE(CAST(json_extract(n.payload,'$.projectionVersion') AS INTEGER), 1) <> 1
+          AND COALESCE(CAST(json_extract(c.payload,'$.ref.projectionVersion') AS INTEGER), 1)
+              <> COALESCE(CAST(json_extract(n.payload,'$.projectionVersion') AS INTEGER), 1)
+        ORDER BY c.rowid ASC
+        LIMIT 128`)
+      const updateChunk = db.prepare('UPDATE memory_file_index_chunks SET payload=?,ref_key=? WHERE rowid=?')
+      const updateVectorRef = db.prepare('UPDATE OR REPLACE memory_file_index_vectors SET ref=? WHERE generation=? AND ref=?')
+      let lastRowid = 0
+      while (true) {
+        const rows = pageStmt.all(lastRowid) as Array<{ rowid: number, payload: string, ref_key: string | null, pv: number }>
+        if (!rows.length) break
+        for (const row of rows) {
+          lastRowid = Number(row.rowid)
+          const pv = Number(row.pv)
+          const passage = JSON.parse(String(row.payload)) as MemoryFilePassage
+          const oldKey = row.ref_key ? String(row.ref_key) : key(passage.ref)
+          const updated: MemoryFilePassage = {
+            ...passage,
+            file: { ...passage.file, projectionVersion: pv },
+            ref: { ...passage.ref, projectionVersion: pv },
+          }
+          const nextKey = key(updated.ref)
+          updateChunk.run(JSON.stringify(updated), nextKey, lastRowid)
+          if (oldKey !== nextKey) {
+            for (const generation of generations) updateVectorRef.run(nextKey, generation, oldKey)
+          }
+        }
+        if (rows.length < 128) break
+      }
+      setMeta('chunk-projection-key-v2', '1')
+    })
+  }
   if (!meta('salt')) setMeta('salt', randomBytes(32).toString('hex'))
   if (!meta('vectors')) setMeta('vectors', JSON.stringify({space: null, generation: 0, active: false}))
   const salt = meta('salt')!
@@ -127,7 +171,16 @@ ${entry.description}`))
   }
   function passages(file: MemoryFileSnapshot): MemoryFilePassage[] {
     const base = identity(node(file))
-    return file.chunks.map((chunk, ordinal) => ({ ...chunk, file: base, ref: {workspace: file.workspace, fileId: file.id, ordinal, revision: file.revision, usageVersion: file.usageVersion, policyToken: file.policyToken} }))
+    const pv = file.projectionVersion
+    return file.chunks.map((chunk, ordinal) => ({
+      ...chunk,
+      file: base,
+      ref: {
+        workspace: file.workspace, fileId: file.id, ordinal,
+        revision: file.revision, usageVersion: file.usageVersion, policyToken: file.policyToken,
+        ...(pv !== undefined ? { projectionVersion: pv } : {}),
+      },
+    }))
   }
   const allChunks = () => db.prepare('SELECT payload FROM memory_file_index_chunks ORDER BY workspace,file_id,ordinal')
     .all().map(row => JSON.parse(String(row.payload)) as MemoryFilePassage)
@@ -136,8 +189,11 @@ ${entry.description}`))
     JOIN memory_file_index_nodes n ON n.workspace=c.workspace AND n.id=c.file_id
     ORDER BY c.workspace,c.file_id,c.ordinal`)
   function parseRefKey(raw: string): MemoryFileChunkRef {
-    const [workspace, fileId, ordinal, revision, usageVersion, policyToken] = JSON.parse(raw) as [string, string, number, string, number, string]
-    return { workspace, fileId, ordinal, revision, usageVersion, policyToken }
+    const [workspace, fileId, ordinal, revision, usageVersion, policyToken, projectionVersion] = JSON.parse(raw) as [string, string, number, string, number, string, number?]
+    return {
+      workspace, fileId, ordinal, revision, usageVersion, policyToken,
+      ...(projectionVersion !== undefined ? { projectionVersion } : {}),
+    }
   }
   function chunkRefs(authorized: readonly MemoryFileIdentity[]): MemoryFileChunkRef[] {
     if (!authorized.length) return []
@@ -146,7 +202,7 @@ ${entry.description}`))
     for (const row of allChunkRefsStmt.all()) {
       const ref = parseRefKey(String(row.ref_key))
       const entry = allowed.get(JSON.stringify([ref.workspace, ref.fileId]))
-      if (entry && entry.path === String(row.path) && same(entry, ref)) refs.push(ref)
+      if (entry && entry.path === String(row.path) && sameProjected(entry, ref)) refs.push(ref)
     }
     return refs
   }
@@ -154,7 +210,7 @@ ${entry.description}`))
     const allowed = new Map(authorized.map(file => [JSON.stringify([file.workspace,file.id]), file]))
     return allChunks().filter(chunk => {
       const entry = allowed.get(JSON.stringify([chunk.file.workspace, chunk.file.id]))
-      return Boolean(entry && entry.path === chunk.file.path && same(entry, chunk.file))
+      return Boolean(entry && entry.path === chunk.file.path && sameProjected(entry, chunk.file))
     })
   }
   function erase(file: Pick<MemoryFileIdentity, 'workspace' | 'id'>) {
@@ -430,10 +486,9 @@ ${file.description}`))
             const kept = [...bestByFile.values()].sort(rank).slice(0, limit)
             bestByFile.clear()
             for (const item of kept) bestByFile.set(JSON.stringify([item.ref.workspace, item.ref.fileId]), item)
-            incomplete = true
           }
         } else if (matches.length > limit) {
-          matches.sort(rank); matches.length = limit; incomplete = true
+          matches.sort(rank); matches.length = limit
         }
         if (rows.length < 32) break
         if (performance.now() >= yieldAt) {

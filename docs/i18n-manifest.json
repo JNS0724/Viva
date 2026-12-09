@@ -71,14 +71,14 @@
     {
       "en": "docs/system-design.md",
       "zh": "docs/system-design.zh-CN.md",
-      "enHash": "a1f0df4bdf08df9883d34b1a8405ed01681a168ca68e75bd6dd379f45dd2818d",
-      "zhHash": "d5a8bcdb184bf4c74daf26c3997a0df3d020a328579ddfba2760ec3a7c784806"
+      "enHash": "53d4addcbb872112b0fda27020e3ff14333833c44daa7ffd9233242a0b69ae54",
+      "zhHash": "5d2c2a28913ff1ada7f055d2d89750bbc8f732fd18287aa95e019dde70668a24"
     },
     {
       "en": "docs/agent-routing-design.md",
       "zh": "docs/agent-routing-design.zh-CN.md",
-      "enHash": "80faba5cb6274d9aa57f2b1708d43ba484ad6d7f9ee794b80105c61e81ac416f",
-      "zhHash": "5dd509733bac17a6ab901c7834db4d848ba8a5937e81909c12d7ca82a9cddd56"
+      "enHash": "8a672b037aea4ff967a03bad6637a20614b87c53ad8919a9861fef569a280e32",
+      "zhHash": "45499076571cfd0a271c1586a6a2ec5492498a44e8c885f8114c114ce1c01806"
     },
     {
       "en": "docs/agent-routing-feasibility.md",
@@ -101,8 +101,8 @@
     {
       "en": "docs/memory-runtime-decoupling.md",
       "zh": "docs/memory-runtime-decoupling.zh-CN.md",
-      "enHash": "b3f3743d0a0ba3ef38b179580679c5713fc743ca20bdbd786e315acb5efa7eb9",
-      "zhHash": "e8e6892b21488d24bcc96db386747698d971e00ef3f20de8f3a5b9d847b54985"
+      "enHash": "82b08cdfe02225a54ce07df3c019d86f24827d74dd0d38c4bedaf867b000f20a",
+      "zhHash": "2d6ccd6f09ff2e430e7a5b82a9df8efe7d538b86ffb2fe1fb7a7a6928356bcfa"
     }
   ],
   "bilingual": [

@@ -69,8 +69,16 @@ export interface MemoryDocuments {
   indexFile(workspace: string, id: string): { path: string, revision: string, state: 'active' | 'disabled' | 'forgotten' } | null
   deleteFile(workspace: string, id: string, expectedUsageVersion: number): number
   registered(workspace: string): Array<DocumentFileRegistration & { sources: DocumentSourceRef[] }>
+  /** Lightweight path list for trusted link masking without decoding source JSON payloads. */
+  registeredPaths?(workspace: string): string[]
   /** Registry metadata for management, including forgotten entries only while a restriction remains. */
   fileRegistry(workspace: string): DocumentFileRegistration[]
+  /** Bounded bucket-balanced sample of active non-profile digests for the O(1) L2 overview. */
+  activeDirectorySample(workspace: string, limit: number): {
+    rows: DocumentFileRegistration[]
+    capped: boolean
+    cappedBuckets: readonly string[]
+  }
   fileRegistration(workspace: string, path: string): DocumentFileRegistration | null
   recoverDeletedFiles(): void
   deletedFileCleanupPending(workspace: string, id: string): boolean

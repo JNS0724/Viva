@@ -354,7 +354,7 @@ Viva 不改 dsh，只通过插件和配置层定制它。dsh 是后端的子进�
 子 agent 适合那种会撑满上下文、但这一轮就需要结果的子工作（读一批文档交回结论、同时查几件事）。要跑很久、该让用户看见、或之后可能还要追问的工作，交给 Viva 的任务。在 `viva.patch.yml` 里：
 
 - `subagent` 和 `subagent_fork` 保留，`maxDepth: 1`：子 agent 自己是第 1 层，不能再往下委派。结果在同一次回复里回到对话（`test/tasks-plugin.test.ts` 用真实 dsh 检查）；dsh 0.2.1 去掉了后台模式的开关。
-- 子 agent 只拿到用于查找的只读工具，按允许名单：`read`、`glob`、`grep`、`read_image`、`web_search`、`web_fetch`、`memory_recall`、`search_conversations`、`read_conversation`、`todo_write`（`src/shared/subagent-tools.ts`）。dsh 0.2.1 去掉了 `tool-subagent` 的 `toolFilter`，所以由 `viva-routing` 在每个会话 `origin: 'subagent'` 的 agent 创建时收窄。
+- 子 agent 只拿到用于查找的只读工具，按允许名单：`read`、`glob`、`grep`、`read_image`、`web_search`、`web_fetch`、`memory_recall`、`memory_read`、`memory_node_search`、`search_conversations`、`read_conversation`、`todo_write`（`src/shared/subagent-tools.ts`）。dsh 0.2.1 去掉了 `tool-subagent` 的 `toolFilter`，所以由 `viva-routing` 在每个会话 `origin: 'subagent'` 的 agent 创建时收窄。
 - 控制工具（`send_message`、`interrupt_agent`、`wait_agent`）关掉。人设说明主对话会等子 agent 的结果，也说明子 agent 和 Viva 任务怎样分工。
 - 有了允许名单，`subagent_fork` 的工具表和父会话不同，可能不再命中 KV 缓存；没有用真实的 DeepSeek API 测过。
 

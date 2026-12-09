@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryDocuments, DocumentSnapshot, DocumentCommit, DocumentReceipt, DocumentRevisionEntry, DocumentSourceRef, DocumentReadRef, DocumentUndoCandidate, DocumentManagementGuard, DocumentManualWrite, MemoryPhysicalFile } from '../core/ports/documents.ts'
 import { MEMORY_CONTRACT } from '../contracts/memory-contract.ts'
-import { digestPath } from '../contracts/memory-file-contract.ts'
+import { digestBuckets, digestPath } from '../contracts/memory-file-contract.ts'
 import { parseMemoryDocument } from '../core/memory-document.ts'
 import type { MemorySource } from '../contracts/records.ts'
 import { memoryFileRevision } from './memory-file-store.ts'
@@ -407,10 +407,61 @@ export function openMemoryDocuments({ db, root, source, now = Date.now, checkpoi
     registered: scope => (db.prepare('SELECT * FROM memory_documents WHERE workspace=? ORDER BY id').all(scope) as Row[])
       .map(row => ({ id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
         usageVersion: row.usage_version, sources: refsOf(row), state: row.forgotten ? 'forgotten' : row.enabled ? 'active' : 'disabled' })),
-    fileRegistry: scope => (db.prepare(`SELECT d.id,d.workspace,d.path,d.revision,d.usage_version,d.enabled,d.forgotten
-      FROM memory_documents d WHERE d.workspace=? AND d.forgotten=0`).all(scope) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'>>)
+    registeredPaths: scope => (db.prepare('SELECT path FROM memory_documents WHERE workspace=?').all(scope) as Array<{ path: string }>)
+      .map(row => row.path),
+    fileRegistry: scope => (db.prepare(`SELECT id,workspace,path,revision,usage_version,enabled,forgotten
+      FROM memory_documents WHERE workspace=? AND forgotten=0`).all(scope) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'>>)
       .map(row => ({ id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
         usageVersion: row.usage_version, state: row.forgotten ? 'forgotten' : row.enabled ? 'active' : 'disabled' })),
+    activeDirectorySample(scope, limit) {
+      const cap = Math.max(1, limit)
+      const rangeStmt = db.prepare(`SELECT id,workspace,path,revision,usage_version
+        FROM memory_documents
+        WHERE workspace=? AND forgotten=0 AND enabled=1
+          AND path >= ? AND path < ?
+          AND LOWER(path) <> 'digest/personal/profile.md'
+        ORDER BY path ASC
+        LIMIT ?`)
+      const perBucket = new Map<string, Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version'>>>()
+      const overflowBuckets = new Set<string>()
+      for (const bucket of digestBuckets) {
+        const prefix = `digest/${bucket}/`
+        const upper = `digest/${bucket}0`
+        const rows = rangeStmt.all(scope, prefix, upper, cap + 1) as Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version'>>
+        if (rows.length > cap) overflowBuckets.add(bucket)
+        if (rows.length > 0) perBucket.set(bucket, rows.slice(0, cap))
+      }
+      const selected: Array<Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version'>> = []
+      const sampledByBucket = new Map<string, number>()
+      let depth = 0
+      while (selected.length < cap) {
+        let progressed = false
+        for (const [bucket, list] of perBucket) {
+          const item = list[depth]
+          if (!item) continue
+          selected.push(item)
+          sampledByBucket.set(bucket, (sampledByBucket.get(bucket) ?? 0) + 1)
+          progressed = true
+          if (selected.length >= cap) break
+        }
+        if (!progressed) break
+        depth++
+      }
+      const cappedBuckets: string[] = []
+      for (const [bucket, list] of perBucket) {
+        if (overflowBuckets.has(bucket) || list.length > (sampledByBucket.get(bucket) ?? 0)) {
+          cappedBuckets.push(bucket)
+        }
+      }
+      return {
+        rows: selected.map(row => ({
+          id: row.id, workspace: row.workspace, path: row.path, revision: row.revision,
+          usageVersion: row.usage_version, state: 'active' as const,
+        })),
+        capped: cappedBuckets.length > 0,
+        cappedBuckets,
+      }
+    },
     fileRegistration(scope, path) {
       const row = db.prepare(`SELECT id,workspace,path,revision,usage_version,enabled,forgotten
         FROM memory_documents WHERE workspace=? AND path=? AND forgotten=0`).get(scope, path) as Pick<Row, 'id' | 'workspace' | 'path' | 'revision' | 'usage_version' | 'enabled' | 'forgotten'> | undefined

@@ -80,7 +80,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Pr
 type Bridge = ReturnType<typeof createAcpBridge>
 type BridgeEvent = Parameters<Parameters<typeof createAcpBridge>[0]['emit']>[0]
 type ToolSummary = { name?: string, input?: unknown, status?: string }
-type Injection = { session: string, turn: number, pushed: Array<{ text: string, names: string[] }> }
 
 /** Collect the owner's authorized file view, including bodies and source references. */
 export async function fileSnapshot(call: HostMemoryCaller): Promise<MemoryFileDetail[]> {
@@ -142,7 +141,7 @@ async function ask(bridge: Bridge, events: readonly BridgeEvent[], question: str
 async function runSession({ questions, key, env, dshHome, workspace }: {
   questions: readonly string[], key: string, env: NodeJS.ProcessEnv, dshHome: string, workspace: string,
 }) {
-  const events: BridgeEvent[] = [], injected: Injection[] = []
+  const events: BridgeEvent[] = []
   const bridge = createAcpBridge({
     routing: testRequests(),
     dshBin: path.join(ROOT, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
@@ -150,7 +149,6 @@ async function runSession({ questions, key, env, dshHome, workspace }: {
     profile: DSH_PROFILE,
     overlay: vivaLayerFile(dshHome),
     cwd: workspace,
-    memoryContextUsed: ({ session, turn, pushed }) => { injected.push({ session, turn, pushed }) },
     env: dshEnv({ base: env, dshHome, runtime: RUNTIME, settings: { DEEPSEEK_API_KEY: key } }),
     emit: (event) => {
       events.push(event)
@@ -169,7 +167,7 @@ async function runSession({ questions, key, env, dshHome, workspace }: {
       turns.push(turn)
       process.stdout.write(`\n▶ ${question}\n  工具：${turn.tools.map((t) => t.name).join('、') || '无'}\n  回答：${turn.answer.slice(0, 160).replace(/\n/g, ' ')}\n`)
     }
-    return { sessionId, model, turns, injected, files: await fileSnapshot(bridge.memory.call),
+    return { sessionId, model, turns, files: await fileSnapshot(bridge.memory.call),
       cleanupPending: await bridge.memory.call('cleanupPending', { args: [] }),
       profile: await bridge.memory.call('profilePage', { args: [] }) }
   } finally {
