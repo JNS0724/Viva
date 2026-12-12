@@ -22,7 +22,7 @@ test('missing and empty record notices use the locale at the time of the action'
   } finally { setLocale('zh-CN') }
 })
 
-/** A message named by a search hit, a link or a star, read in 回顾 straight from where it is kept. */
+/** A message named by a search hit or a link, read in 回顾 straight from where it is kept. */
 
 type Api = Parameters<typeof createReviewActions>[0]['api']
 const message = (segmentId: string, seq: number, text: string) => ({ id: seq + 1, seq, role: seq % 2 ? 'assistant' : 'user', text, receipt: null, at: 1, segmentId })
@@ -43,7 +43,7 @@ function setup(api: Partial<Api>) {
 }
 
 const topicRead = {
-  topic: { id: 't1', title: '审一下合同', startedAt: 5, lastAt: 9, turns: 2, hasFiles: false, stars: 0, cwds: [], segments: ['a'], head: 'a', tasks: [] },
+  topic: { id: 't1', title: '审一下合同', startedAt: 5, lastAt: 9, turns: 2, hasFiles: false, cwds: [], segments: ['a'], head: 'a', tasks: [] },
   total: 2, from: 0,
   messages: [message('a', 0, '审一下合同'), message('a', 1, '好')],
 }
@@ -86,7 +86,7 @@ test('a deleted record says so; a read that failed says that apart, with 重试'
   assert.deepEqual(failed.toasts[0].action, { label: '重试', kind: 'open-ref', payload: { segmentId: 'a', seq: 0 } })
 })
 
-test('a star on the talk a moved turn shares is found by reading that segment whole', async () => {
+test('a link on the talk a moved turn shares is found by reading that segment whole', async () => {
   const wholes: boolean[] = []
   const { actions, revealed } = setup({
     locateMessage: async () => ({ status: 'found', segmentId: 'moved', seq: 0, messageId: 1, reader: { key: 's:moved', topicId: 't1' } }),
@@ -222,7 +222,7 @@ test('both openings located, their parts read back in reverse order: still the l
   assert.deepEqual([state.review.reading!.from, revealed], [1450, ['a-1500']], 'the part for 500, read back last, is dropped')
 })
 
-test('a segment read whole (a star on the talk a moved turn shares) goes on whole as it is read on', async () => {
+test('a segment read whole (a link on the talk a moved turn shares) goes on whole as it is read on', async () => {
   const asked: Array<Record<string, any>> = []
   let state: State = initialState
   const whole = (from: number, count: number) => ({ topic: null, total: 400, from, messages: Array.from({ length: count }, (_, i) => message('moved', from + i, `第 ${from + i} 条`)) })
@@ -249,7 +249,7 @@ test('switching filters while a list is on its way shows only the list for the f
   const { actions, state } = setup({
     reviewTimeline: (_after, filter) => new Promise((resolve) => { answers.push({ filter: String(filter), answer: resolve }) }),
   })
-  const topic = (id: string) => ({ id, title: id, startedAt: 1, lastAt: 1, turns: 1, hasFiles: false, stars: 0, cwds: [], segments: [id], head: id, tasks: [] })
+  const topic = (id: string) => ({ id, title: id, startedAt: 1, lastAt: 1, turns: 1, hasFiles: false, cwds: [], segments: [id], head: id, tasks: [] })
 
   actions.refreshReview()
   actions.reviewFilter('files')
@@ -264,16 +264,12 @@ test('switching filters while a list is on its way shows only the list for the f
   assert.deepEqual([state().review.hasMore, state().review.loading], [false, false])
 })
 
-test('another filter reads the topics again for it; 收藏 reads the stars', async () => {
+test('another filter reads the topics again for it', async () => {
   const filters: unknown[] = []
-  let starred = 0
   const { actions } = setup({
     reviewTimeline: async (after, filter) => { filters.push([after, filter]); return { topics: [], hasMore: false } },
-    starredMessages: async () => { starred += 1; return [] },
   })
   actions.reviewFilter('tasks')
-  actions.reviewFilter('stars')
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(filters, [[null, 'tasks']])
-  assert.equal(starred, 1)
 })

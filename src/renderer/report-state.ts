@@ -41,7 +41,7 @@ export const recordsFrom = (input: unknown): readonly ReportRecord[] =>
  */
 const isRecordFor = (state: State, conversationId: unknown, sessionId: unknown) => (state.conversationId !== null
   ? conversationId === state.conversationId
-  : !state.newTopicPending && typeof sessionId === 'string' && sessionId === state.info.sessionId)
+  : typeof sessionId === 'string' && sessionId === state.info.sessionId)
 
 export const REPORT_ACTIONS= {
   /**

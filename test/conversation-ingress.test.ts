@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConversationIngress } from '../src/renderer/conversation-ingress.ts'
 import { createEventActions, type EventEnvelope } from '../src/renderer/agent-event-actions.ts'
-import { createNewTopicAction } from '../src/renderer/new-topic-actions.ts'
+import { createContextActions } from '../src/renderer/context-actions.ts'
 import { createRewindActions } from '../src/renderer/rewind-actions.ts'
 import { createConversationActions } from '../src/renderer/conversation-actions.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
@@ -28,7 +28,7 @@ function harness(now: () => number = () => 100) {
   ingress = createConversationIngress<EventEnvelope>({
     now,
     current: () => ({
-      pending: state.newTopicPending || state.switching || state.workDir.switching || state.rewind.busy || state.settings.busy,
+      pending: state.switching || state.workDir.switching || state.rewind.busy || state.settings.busy,
       context: { conversationId: state.conversationId ?? state.info.conversationId ?? null, sessionId: state.info.sessionId ?? null },
     }),
     deliver: (event, receivedAt) => {
@@ -38,9 +38,9 @@ function harness(now: () => number = () => 100) {
       onDeliver(event)
     },
   })
-  const begin = (open: () => Promise<AgentInfo>) => createNewTopicAction({
-    getState: () => state, dispatch, open, focus: () => {}, jump: () => {}, toast: () => {}, errorMessage: String,
-  })()
+  const begin = (open: () => Promise<AgentInfo>) => createContextActions({
+    getState: () => state, dispatch, api: { newSession: open, compactContext: assert.fail }, focus: () => {}, jump: () => {}, toast: () => {},
+  }).clearContext()
   return { ingress, dispatch, begin, seen, state: () => state, onDeliver: (run: typeof onDeliver) => { onDeliver = run } }
 }
 
@@ -116,12 +116,12 @@ test('same-session old-segment updates, waits, closes and turn errors cannot aff
   assert.deepEqual(h.state().messages, [])
 })
 
-test('failed preparation and a ready reconnect do not open the pending latch; retry drains only its own context', async () => {
+test('failed clear restores admission and retry drains only its own context', async () => {
   const h = harness(), failed = deferred<AgentInfo>(), pending = h.begin(() => failed.promise)
   h.ingress.receive({ type: 'update', update: chunk('failed attempt'), context: next })
   failed.reject(new Error('not ready')); await pending
   h.ingress.receive({ type: 'ready', info: info(next) })
-  await flush(); assert.equal(h.state().newTopicPending, true); assert.deepEqual(h.state().messages, [])
+  await flush(); assert.equal(h.state().switching, false); assert.deepEqual(h.state().messages, [])
   const retried = { conversationId: 'c-retry', sessionId: 's-retry' }, gate = deferred<AgentInfo>()
   const retry = h.begin(() => gate.promise)
   h.ingress.receive({ type: 'update', update: chunk('retry answer'), context: retried })
@@ -164,7 +164,7 @@ test('background permissions and their closures remain live during foreground pr
   assert.equal(h.state().tasks.list[0]?.permission?.requestId, 'p')
   h.ingress.receive({ type: 'task_permission_closed', taskId: 'task-1', runId: 'run-1', taskSeq: 2, requestId: 'p' })
   assert.equal(h.state().tasks.list[0]?.permission, null)
-  assert.equal(h.state().newTopicPending, true)
+  assert.equal(h.state().switching, true)
   gate.resolve(info(next)); await pending; await flush()
   h.ingress.receive({ type: 'permission', requestId: 'p', toolCall: { title: 'foreground' }, options: [], context: next })
   h.ingress.receive({ type: 'permission', taskId: 'task-1', runId: 'run-1', taskSeq: 3, requestId: 'p', toolCall: { title: 'task' }, options: [] })

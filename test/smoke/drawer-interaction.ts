@@ -180,14 +180,14 @@ async function checkDrawerBoundaries(page: Page, info: TestInfo): Promise<void> 
         }
         renderDrawer(container, { ...state, drawer: null }, handlers)
       }
-      for (const reset of ['new_session', 'topic_resumed'] as const) {
+      for (const reset of ['new_session', 'workdir_switched'] as const) {
         let state = addRows({ ...initialState, drawer: 'trace' }, 70, 'old')
         renderDrawer(container, state, handlers)
         await settle()
         container.querySelector('.drawer-body')!.scrollTop = 200
         await settle()
         state = reduce(state, reset === 'new_session' ? { type: reset, at: 2000 }
-          : { type: reset, info: { ...state.info, conversationId: 'resumed' }, parentId: 'old', at: 2000 })
+          : { type: reset, info: { ...state.info, conversationId: 'resumed' } })
         renderDrawer(container, state, handlers)
         state = addRows(state, 70, 'new')
         renderDrawer(container, state, handlers)

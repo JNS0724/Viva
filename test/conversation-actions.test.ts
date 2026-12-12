@@ -213,7 +213,7 @@ test('an old prompt RPC cannot fail a new selected topic or an in-progress new-t
     h.change({ conversationId: 'c-old', info: { mode: 'live', model: '', cwd: '/w', sessionId: 's-old', conversationId: 'c-old' } })
     h.actions.ask('old question')
     if (committed) h.change({ conversationId: 'c-new', info: { mode: 'live', model: '', cwd: '/w', sessionId: 's-new', conversationId: 'c-new' }, phase: 'working', error: null })
-    else h.change({ newTopicPending: true, phase: 'idle', error: null })
+    else h.change({ switching: true, phase: 'idle', error: null })
     receipt.reject(new Error('late old failure')); await settle()
     assert.equal(h.state().error, null)
     assert.equal(h.state().phase, committed ? 'working' : 'idle')

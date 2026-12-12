@@ -15,7 +15,6 @@ import { createEventActions } from '../src/renderer/agent-event-actions.ts'
 import type { ConversationUpdate } from '../src/renderer/conversation-types.ts'
 import { foldAfter, rewindTarget } from '../src/renderer/rewind-state.ts'
 import { recordsAt } from '../src/renderer/report-state.ts'
-import { placeOf } from '../src/renderer/stars.ts'
 import { hitTarget } from '../src/renderer/timeline-search.ts'
 import { restoredTaskAnchors } from '../src/renderer/view/task-card.ts'
 
@@ -121,18 +120,16 @@ test('foreground history persists prompts, steers, authenticated streams, receip
   assert.equal(history.get(current.id)!.messages.at(-1)?.receipt?.stopReason, 'end_turn')
 })
 
-test('incremental commit handles beforeKey insertion shifting stars and report records, and scales past 5000 messages', t => {
+test('incremental commit handles beforeKey insertion shifting report records, and scales past 5000 messages', t => {
   const { history } = openMemoryHistory(t)
   let conv = history.create({ sessionId: 's-long', mode: 'live', model: 'V4', cwd: '/w' })
   conv = history.commit(conv, [{ kind: 'append_user', message: { role: 'user', text: '第一句', receipt: null } }])
   conv = history.commit(conv, [{ kind: 'upsert_assistant', message: { role: 'assistant', text: '后到的第二段', receipt: null, key: 'k-second' } }])
-  history.setStar(conv.id, 1, true)
   history.addRecord({ conversationId: conv.id, reportId: 'r-1', at: 100, text: '后台汇报' }) // after_seq = 2
 
   // Insert an earlier committed stream before k-second
   conv = history.commit(conv, [{ kind: 'upsert_assistant', message: { role: 'assistant', text: '补回的第一段', receipt: null, key: 'k-first' }, beforeKey: 'k-second' }])
   assert.deepEqual(history.get(conv.id)!.messages.map(m => m.text), ['第一句', '补回的第一段', '后到的第二段'])
-  assert.deepEqual(history.starsIn([conv.id]), [{ segmentId: conv.id, seq: 2 }], 'star moved with k-second')
   assert.equal(history.recordsOf(conv.id)[0]?.after, 3, 'report anchor shifted after insertion')
 
   // Verify no 5000-message cliff and O(window) tail read (including windowed report_records)
@@ -185,7 +182,7 @@ test('incremental commit handles beforeKey insertion shifting stars and report r
   assert.deepEqual(crossBoundary.records?.map(r => r.reportId), ['r-mid-empty'], 'also returned on cross-boundary slice')
 })
 
-test('renderer sliding window trims long sessions on idle turn_end and preserves absolute seq across rewind, stars, search, records and anchors', () => {
+test('renderer sliding window trims long sessions on idle turn_end and preserves absolute seq across rewind, search, records and anchors', () => {
   // 1. Load a windowed snapshot with offset > 0
   let state: State = reduce(initialState, {
     type: 'initialization_snapshot',
@@ -221,7 +218,6 @@ test('renderer sliding window trims long sessions on idle turn_end and preserves
   assert.deepEqual(rewindTarget(state, 'm400'), { words: '旧问题', occurrence: 0, keep: 400 })
   assert.deepEqual(foldAfter(state)['']?.map(f => f.id), ['f-root', 'f-before'], 'root and pre-window folds stay anchored at top of visible window')
   assert.deepEqual(foldAfter(state)['m400']?.map(f => f.id), ['f-1'])
-  assert.deepEqual(placeOf(state, 'm401', 'thread'), { segmentId: 'seg-long', seq: 401 })
   assert.equal(hitTarget(state, { segmentId: 'seg-long', seq: 399, messageId: 1 }), null, 'messages before window open in Review')
   assert.deepEqual(hitTarget(state, { segmentId: 'seg-long', seq: 401, messageId: 2 }), { msgId: 'm401' })
   assert.deepEqual(recordsAt(state, 401).map(r => r.reportId), ['r-401'])

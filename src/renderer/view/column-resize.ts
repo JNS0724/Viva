@@ -10,13 +10,9 @@
 export const RAIL_LANE = 40
 /** styles.css .main's padding at each side, inside which the conversation scrolls. */
 const MAIN_PADDING_PX = 28
-/**
- * Room right of a message for its star (styles.css .star-btn, 38px out) and the conversation's scrollbar (10px,
- * ::-webkit-scrollbar), so the widest column never scrolls sideways.
- */
-const STAR_GUTTER_PX = 48
-/** The margin left over at the widest: padding and the star's gutter at each side, which also keeps the rail's lane. */
-export const COLUMN = Object.freeze({ default: 760, min: 560, margin: 2 * (MAIN_PADDING_PX + STAR_GUTTER_PX) })
+/** Leave a gap between the conversation and each grip, plus room for the 10px scrollbar (styles.css). */
+const GRIP_GUTTER_PX = 16 + 12 + 10
+export const COLUMN = Object.freeze({ default: 760, min: 560, margin: 2 * (MAIN_PADDING_PX + GRIP_GUTTER_PX) })
 const STORE_KEY = 'viva:column-width'
 
 /** The width to use for `wanted` in a column area `available` wide: never narrower than reads well, never past the window. */
@@ -76,10 +72,10 @@ export function attachColumnResize(area: HTMLElement, grips: readonly HTMLElemen
         // A pointer that is not the system's (a test dispatching events) cannot be captured; moves still reach the grip.
       }
       document.body.classList.add('col-resizing')
-      const box = area.getBoundingClientRect()
-      const centre = box.left + box.width / 2
+      const startWidth = clampColumn(width, area.clientWidth)
+      const direction = grip.dataset.side === 'left' ? -1 : 1
       const move = (moved: PointerEvent) => {
-        width = clampColumn(Math.abs(moved.clientX - centre) * 2, area.clientWidth)
+        width = clampColumn(startWidth + direction * (moved.clientX - event.clientX) * 2, area.clientWidth)
         apply()
       }
       const end = () => {

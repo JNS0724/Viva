@@ -176,3 +176,18 @@ test('discovery detects explicit image-input capability, adopts it into model ro
   assert.equal(modelSupportsImage({ provider: 'custom-a', model: 'glm-5.2' }, [PROVIDER]), true)
   assert.equal(modelSupportsImage({ provider: 'custom-a', model: 'kimi-k2.6' }, [PROVIDER]), false)
 })
+
+test('changing the global summary model keeps a provider draft and restores the saved selection on error', async () => {
+  const { actions, state, draft } = setup({ setSummaryModel: async value => {
+    if (value === 'bad') throw new Error('unavailable')
+    return { summaryModel: value }
+  } })
+  actions.openProviderForm()
+  const before = draft()
+  await actions.setSummaryModel('off')
+  assert.equal(state().models.summaryModel, 'off')
+  await actions.setSummaryModel('bad')
+  assert.equal(state().models.summaryModel, 'off')
+  assert.equal(state().models.error, 'unavailable')
+  assert.equal(draft(), before)
+})

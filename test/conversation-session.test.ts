@@ -25,25 +25,23 @@ function harness(t: TestContext, overrides: Partial<Runtime> = {}, saved = false
   if (saved) db.save(seed, [{ role: 'user', text: 'saved words', receipt: null }])
   const calls: string[] = []
   const runtime: Runtime = {
-    newSession: async () => { calls.push('new'); return started() },
     reloadSession: async () => { calls.push('reload'); return started('reloaded') },
-    setConfig: async (_id, value) => { calls.push(`config:${value}`); return { ...started(), model: value, modelValue: value } },
     switchSession: async (id, cwd) => { calls.push(`switch:${id}`); return { ...started(id ?? 'fresh', cwd), resumed: Boolean(id) } },
     fork: async request => { calls.push('fork'); return { ok: true, info: started('forked', request.cwd) } },
     ...overrides,
   }
   let live: Runtime | null = runtime, view: ConversationInfo = started('old'), busy = false, changed = 0
   let onChanged = () => {}
-  let selectedModel: string | null = null
+  let savedHistory = true
   const sessions = createConversationSession({
     history: () => db, agent: () => live, info: () => view, setInfo: value => { view = value },
-    isBusy: () => busy, folderExists: dir => dir !== '/gone', selectedModel: () => selectedModel, changed: () => { changed++; onChanged() },
+    isBusy: () => busy, folderExists: dir => dir !== '/gone', flushHistory: () => savedHistory, changed: () => { changed++; onChanged() },
   })
   sessions.open('/work')
   if (!saved) sessions.select(seed)
   return { db, sessions, calls, runtime, view: () => view, changed: () => changed,
     busy: (value: boolean) => { busy = value }, live: (value: Runtime | null) => { live = value },
-    model: (value: string | null) => { selectedModel = value }, onChanged: (run: () => void) => { onChanged = run },
+    savedHistory: (value: boolean) => { savedHistory = value }, onChanged: (run: () => void) => { onChanged = run },
     switchAgent: (id: string | null, cwd?: string | null, options?: { exactly?: boolean }) => sessions.withSelection(ops => ops.switchAgent(id, cwd, options)),
     forkBack: (request: { words: string, occurrence: number }) => sessions.withSelection(ops => ops.forkAgent(request)),
     reconcile: (value: StartedConversation, cwd: string) => { view = sessions.ready(value, cwd) },
@@ -70,78 +68,30 @@ test('readiness reconciles the same segment with the actual session and its reme
   assert.equal(h.sessions.ready({ ...started('resumed'), resumed: true }, '/next').remembersHistory, true)
 })
 
-test('backend topic identity survives resumed segments, carried records, directory forks and readiness', async t => {
+test('unsaved foreground history blocks preparation and clearing can be retried', async t => {
   const h = harness(t, {}, true)
-  const original = h.sessions.current()
-  assert.equal(h.sessions.ready(started('old'), '/work').topicId, original.id)
-  const nextTopic = await h.sessions.newTopic()
-  assert.notEqual(nextTopic.topicId, original.id)
-  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
-  const ipc = checkedIpc({ handle: (channel, listener) => { handlers.set(channel, listener) }, on: () => {} })
-  registerHistoryIpc(ipc, {
-    db: h.db, current: h.sessions.current, setCurrent: h.sessions.select,
-    agentInfo: h.view, isBusy: () => false, selectSession: h.sessions.withSelection,
-    dshHome: '/unused-test-home', chooseExportPath: async () => null,
+  h.savedHistory(false)
+  await assert.rejects(h.sessions.clearContext(() => assert.fail()), /尚未保存|could not be saved/u)
+  assert.equal(h.sessions.current().sessionId, 'old')
+  assert.equal(h.sessions.isChanging(), false)
+  h.savedHistory(true)
+  await h.sessions.clearContext(async (_, commit) => { commit('fresh'); return started('fresh') })
+  assert.equal(h.sessions.current().sessionId, 'fresh')
+})
+
+test('clearing uses the active model without consulting stored preferences', async t => {
+  const h = harness(t, {}, true)
+  h.reconcile({ ...started('old'), modelValue: 'active-provider' }, '/work')
+  await h.sessions.clearContext(async (model, commit) => {
+    assert.equal(model, 'active-provider')
+    commit('fresh')
+    return started('fresh')
   })
-  const resumed = await handlers.get('history:resume-topic')!({}, original.id) as { info: ConversationInfo }
-  assert.equal(resumed.info.topicId, original.id)
-  assert.notEqual(resumed.info.conversationId, original.id)
-  const carried = await handlers.get('history:continue-from-records')!({}, original.id, '/other') as { info: ConversationInfo }
-  assert.equal(carried.info.topicId, original.id)
-  const fork = await h.sessions.switchDirectory('/third')
-  assert.equal(fork.topicId, original.id)
-  assert.equal(h.sessions.ready(started('reconnected', '/third'), '/third').topicId, original.id)
-})
-
-test('concurrent new topics share acquisition and commit only after model matching', async t => {
-  const gate = deferred<StartedConversation>(), h = harness(t, { newSession: () => gate.promise }, true)
-  const previous = h.sessions.current()
-  h.model('selected-model')
-  const first = h.sessions.newTopic(), second = h.sessions.newTopic()
-  assert.equal(first, second); assert.equal(h.sessions.isChanging(), true)
-  assert.equal(h.sessions.current(), previous)
-  gate.resolve({ ...started(), models: [{ value: 'selected-model', name: 'selected model' }] })
-  assert.equal((await first).model, 'selected-model')
-  assert.notEqual(h.sessions.current().id, previous.id)
-  assert.equal(h.sessions.current().sessionId, 'new')
-  assert.equal(h.sessions.isChanging(), false)
-  assert.equal(h.db.get(previous.id)?.messages[0]?.text, 'saved words')
-})
-
-test('failed topic preparation releases admission for a retry without replacing saved history', async t => {
-  const gate = deferred<StartedConversation>(), h = harness(t, { newSession: () => gate.promise }, true)
-  const previous = h.sessions.current(), first = h.sessions.newTopic()
-  gate.reject(new Error('transport failed'))
-  await assert.rejects(first, /transport failed/)
-  assert.equal(h.sessions.current(), previous); assert.equal(h.sessions.isChanging(), true, 'keep admission closed until the retry reconciles the runtime')
-  h.live({ ...h.runtime, newSession: async () => started('retry') })
-  await h.sessions.newTopic()
-  assert.equal(h.sessions.current().sessionId, 'retry')
-})
-
-test('a model failure after acquisition keeps prompts and reports gated until a successful retry', async t => {
-  let actualSession = 'old'
-  const h = harness(t, {
-    newSession: async () => { actualSession = 'new'; return { ...started(), models: [{ value: 'chosen', name: 'chosen' }] } },
-    setConfig: async () => { throw new Error('model unavailable') },
-  }, true), previous = h.sessions.current()
-  h.model('chosen')
-  await assert.rejects(h.sessions.newTopic(), /model unavailable/)
-  assert.equal(h.sessions.current(), previous)
-  assert.equal(actualSession, 'new'); assert.equal(h.view().sessionId, 'old')
-  assert.equal(h.sessions.isChanging(), true, 'cached info cannot prove which session the runtime already opened')
-  h.sessions.select(h.db.save(previous, [{ role: 'user', text: 'saved while preparing', receipt: null }]))
-  assert.equal(h.sessions.isChanging(), true, 'a metadata save cannot commit a failed runtime transition')
-  assert.throws(() => h.sessions.switchDirectory('/other'), 'cannot fork an uncommitted runtime as a child of the old segment')
-  await assert.rejects(h.forkBack({ words: 'saved words', occurrence: 0 }))
-  h.model(null); await h.sessions.newTopic()
-  assert.notEqual(h.sessions.current().id, previous.id)
-  assert.equal(h.sessions.isChanging(), false)
 })
 
 test('foreground work rejects every destructive session transition', t => {
   const h = harness(t); h.busy(true)
-  assert.throws(() => h.sessions.newTopic())
+  assert.throws(() => h.sessions.clearContext(assert.fail))
   assert.throws(() => h.switchAgent('other', '/other'))
   assert.throws(() => h.sessions.switchDirectory('/other'))
   assert.throws(() => h.forkBack({ words: 'old', occurrence: 0 }))
@@ -196,8 +146,7 @@ test('offline directory changes preserve the saved parent without fabricating a 
   assert.equal(h.sessions.current().sessionId, null)
   assert.equal(info.conversationId, h.sessions.current().id)
   assert.equal(h.sessions.cwd(), '/other')
-  await h.sessions.newTopic()
-  assert.equal(h.sessions.current().parentId, null)
+  await assert.rejects(h.sessions.clearContext(assert.fail))
 })
 
 test('MCP reload reconciles a replacement session before publishing config and releasing reports', async t => {
@@ -232,8 +181,8 @@ test('MCP reload failure stays gated and a retired runtime cannot commit its rep
 })
 
 test('different transitions cannot overlap with a pending new topic', async t => {
-  const gate = deferred<StartedConversation>(), h = harness(t, { newSession: () => gate.promise })
-  const pending = h.sessions.newTopic()
+  const gate = deferred<StartedConversation>(), h = harness(t, {})
+  const pending = h.sessions.clearContext(async (_, commit) => { const opened = await gate.promise; commit(opened.sessionId!); return opened })
   await assert.rejects(async () => h.sessions.switchDirectory('/other'))
   await assert.rejects(h.switchAgent('other', '/other'))
   await assert.rejects(h.forkBack({ words: 'old', occurrence: 0 }))
@@ -244,12 +193,12 @@ test('different transitions cannot overlap with a pending new topic', async t =>
 })
 
 test('a retired runtime cannot publish a late new topic or model result', async t => {
-  const gate = deferred<StartedConversation>(), h = harness(t, { newSession: () => gate.promise }, true)
-  const previous = h.sessions.current(), pending = h.sessions.newTopic()
+  const gate = deferred<StartedConversation>(), h = harness(t, {}, true)
+  const previous = h.sessions.current(), pending = h.sessions.clearContext(async (_, commit) => { const opened = await gate.promise; commit(opened.sessionId!); return opened })
   h.live({ ...h.runtime }); gate.resolve(started('stale'))
   await assert.rejects(pending)
   assert.equal(h.sessions.current(), previous); assert.equal(h.view().sessionId, 'old')
-  assert.equal(h.sessions.isChanging(), true)
+  assert.equal(h.sessions.isChanging(), false)
   h.sessions.ready(started('reconnected'), '/work')
   assert.equal(h.sessions.isChanging(), false)
 })
@@ -279,9 +228,9 @@ test('saving the selected conversation keeps its directory and one-time records'
   assert.equal(h.sessions.takeCarried(), 'context'); assert.equal(h.changed(), changed + 1)
 })
 
-test('waiting effects resume after a committed new topic; a failed preparation waits for its retry', async t => {
+test('waiting effects resume after a committed new topic; a failed clear releases the original session', async t => {
   for (const fail of [false, true]) {
-    const gate = deferred<StartedConversation>(), h = harness(t, { newSession: () => gate.promise }, true)
+    const gate = deferred<StartedConversation>(), h = harness(t, {}, true)
     const app = openAppDb({ file: ':memory:' }), effects = createEffects({ db: app.db })
     t.after(() => { app.close() })
     const sent: string[] = []
@@ -291,15 +240,13 @@ test('waiting effects resume after a committed new topic; a failed preparation w
       return [entry.key, outcome]
     })))
     h.onChanged(() => { void effects.wake() })
-    const pending = h.sessions.newTopic()
+    const pending = h.sessions.clearContext(async (_, commit) => { const opened = await gate.promise; commit(opened.sessionId!); return opened })
     effects.queue('report', 'task:run', {})
     await effects.wake(); assert.equal(effects.list().length, 1)
     if (fail) {
       gate.reject(new Error('unavailable')); await assert.rejects(pending)
       await new Promise<void>(resolve => setImmediate(resolve))
-      assert.equal(effects.list().length, 1); assert.deepEqual(sent, [])
-      h.live({ ...h.runtime, newSession: async () => started('retry') })
-      await h.sessions.newTopic()
+      assert.deepEqual(sent, [h.sessions.current().id])
     }
     else { gate.resolve(started()); await pending }
     await new Promise<void>(resolve => setImmediate(resolve))
@@ -334,7 +281,7 @@ test('history commit keeps effects away between the runtime switch and selecting
   assert.equal(h.sessions.current(), previous)
   assert.equal(h.sessions.isChanging(), true, 'runtime and selected segment must agree before admitting prompts/reports')
   assert.deepEqual(sent, []); assert.equal(effects.list().length, 1)
-  await assert.rejects(h.sessions.newTopic(), /./, 'a second transition cannot bypass the outstanding history commit')
+  await assert.rejects(async () => h.sessions.clearContext(assert.fail), /./, 'a second transition cannot bypass the outstanding history commit')
   commit.resolve(); const next = await pending
   await new Promise<void>(resolve => setImmediate(resolve))
   assert.equal(h.sessions.isChanging(), false)
@@ -372,10 +319,8 @@ test('real history and rewind handlers hold selection admission through their da
   const seen: string[] = []
   h.onChanged(() => { if (!h.sessions.isChanging()) seen.push(h.sessions.current().id) })
   const original = h.sessions.current()
-  await handlers.get('history:resume-topic')?.({}, original.id)
-  const resumed = h.sessions.current()
-  assert.notEqual(resumed.id, original.id); assert.equal(resumed.sessionId, original.sessionId)
-  assert.deepEqual(seen, [resumed.id], 'same-session segment selection must finish before reports may wake')
+  assert.equal(handlers.has('history:resume-topic'), false)
+  const resumed = original
   h.sessions.select(h.db.save(resumed, [{ role: 'user', text: 'rewind these words', receipt: null }]))
   seen.length = 0
   await handlers.get('timeline:rewind')?.({}, { words: 'rewind these words', occurrence: 0, keep: 0, text: 'revised words' })
@@ -403,4 +348,26 @@ test('a selection callback retired by readiness cannot commit, even on the same 
   assert.equal(h.view().sessionId, 'replacement')
   assert.equal(h.sessions.isChanging(), false)
   }
+})
+
+test('context clear keeps the selected conversation available on preparation and storage failures', async t => {
+  const { sessions, db } = harness(t, {}, true)
+  const original = sessions.current()
+  for (const reason of ['create', 'model']) {
+    await assert.rejects(sessions.clearContext(async () => { throw Error(reason) }), new RegExp(reason))
+    assert.equal(sessions.current(), original)
+    assert.equal(sessions.isChanging(), false)
+  }
+  const save = db.rememberMain
+  db.rememberMain = () => { throw Error('disk full') }
+  await assert.rejects(sessions.clearContext(async (_, commit) => { commit('candidate'); return started() }), /disk full/)
+  assert.equal(sessions.current(), original)
+  assert.equal(sessions.isChanging(), false)
+  db.rememberMain = save
+  const next = await sessions.clearContext(async (_, commit) => { commit('new'); return started() })
+  db.save(original, [{ role: 'user', text: 'late receipt' }])
+  sessions.open('/work')
+  assert.equal(sessions.current().id, next.conversationId)
+  assert.equal(sessions.current().sessionId, 'new')
+  assert.deepEqual(db.get(next.conversationId)!.messages, [])
 })

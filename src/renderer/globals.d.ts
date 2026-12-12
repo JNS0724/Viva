@@ -68,7 +68,7 @@ interface Segment {
   [field: string]: any
 }
 /**
- * Where a search found the words (history-db.ts searchMessages), or a link or a star names a message: the segment,
+ * Where a search found the words (history-db.ts searchMessages), or a link names a message: the segment,
  * the message's seq in it, and its id when known (what stays the same while the message is there).
  */
 interface SearchHit { segmentId: string, seq: number, messageId?: number, [field: string]: any }
@@ -84,6 +84,7 @@ interface QuestionItem {
 }
 /** A turn that went on in the background (tasks-state.ts): where it stands, and the view of what it says. */
 interface BackgroundTask {
+  progress?: string
   id: string
   title: string
   model?: string
@@ -176,6 +177,7 @@ interface AgentApi extends DraftApi {
   steer: Invoke<'agent:steer'>
   cancel: Invoke<'agent:cancel'>
   recover: Invoke<'agent:recover'>
+  compactContext: Invoke<'agent:compact'>
   newSession: Invoke<'agent:new-session'>
   setConfig: Invoke<'agent:set-config'>
   respondPermission: Invoke<'agent:permission'>
@@ -188,6 +190,7 @@ interface AgentApi extends DraftApi {
   setDeskIsland: Invoke<'settings:set-desk-island'>
   setWebSearch: Invoke<'settings:set-web-search'>
   setOpenAtLogin: Invoke<'settings:set-open-at-login'>
+  setSummaryModel: Invoke<'models:summary'>
   getModels: Invoke<'models:get'>
   addModelProvider: Invoke<'models:add'>
   updateModelProvider: Invoke<'models:update'>
@@ -196,12 +199,8 @@ interface AgentApi extends DraftApi {
   loadHistory: Invoke<'history:load'>
   listHistory: Invoke<'history:list'>
   searchHistory: Invoke<'history:search'>
-  resumeTopic: Invoke<'history:resume-topic'>
-  resumeCheck: Invoke<'history:resume-check'>
-  continueFromRecords: Invoke<'history:continue-from-records'>
   loadTrace: Invoke<'history:trace'>
   loadModelRequest: Invoke<'history:model-request'>
-  renameConversation: Invoke<'history:rename'>
   pinConversation: Invoke<'history:pin'>
   deleteConversation: Invoke<'history:delete'>
   restoreConversation: Invoke<'history:restore'>
@@ -211,9 +210,6 @@ interface AgentApi extends DraftApi {
   reviewTimeline: Invoke<'history:review'>
   readHistory: Invoke<'history:read'>
   locateMessage: Invoke<'history:locate'>
-  starMessage: Invoke<'history:star'>
-  starsIn: Invoke<'history:stars-in'>
-  starredMessages: Invoke<'history:starred'>
   rewind: Invoke<'timeline:rewind'>
   finishedTasks: Invoke<'task:finished'>
   closeTask: Invoke<'task:close'>

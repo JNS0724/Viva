@@ -485,3 +485,11 @@ onLocaleChange(() => {
   },
 }
 })
+
+/** An earlier row's or a 回顾 row's `data-msg` (selectors.ts earlierRows: `<segment id>-<seq>`). */
+export function rowPlace(msgId: string): { segmentId: string, seq: number } | null {
+  const at = msgId.lastIndexOf('-')
+  const seq = Number(msgId.slice(at + 1))
+  if (at <= 0 || !/^\d+$/.test(msgId.slice(at + 1)) || !Number.isSafeInteger(seq)) return null
+  return { segmentId: msgId.slice(0, at), seq }
+}

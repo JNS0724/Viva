@@ -10,7 +10,6 @@ export function diagnosticOperationForChannel(channel: string): DiagnosticOperat
     case 'memory:create-file': case 'memory:edit-file': case 'memory:set-file-enabled': return 'memory.write'
     case 'agent:prompt': return 'conversation.send'
     case 'agent:cancel': case 'agent:steer': return 'conversation.cancel'
-    case 'history:resume-topic': return 'conversation.resume'
   }
   if (channel.startsWith('memory:')) return 'memory.recall'
   if (channel.startsWith('task:')) return 'task'

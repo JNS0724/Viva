@@ -56,7 +56,7 @@ test('a background request while idle adds only its card; the original words sta
   assert.equal(showsHome(closed), true, 'closing the only card leaves no ghost conversation')
   const failed = reduce(empty, { type: 'task_end', taskId: 'bg', stopReason: 'error', message: 'offline', at: 4 })
   assert.equal(cardedTasks(failed).length, 1, 'a failure is visible on the same card')
-  const late = reduce(reduce(initialState, { type: 'new_session_pending', at: 1 }), {
+  const late = reduce(reduce(initialState, { type: 'new_session', at: 1 }), {
     type: 'task_started', task: { id: 'late', title: '旧话题的任务' }, text: '旧请求', origin: null, at: 2,
   })
   assert.deepEqual(late.taskCards, [], 'an old pending submission cannot attach to the new topic before its session id changes')

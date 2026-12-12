@@ -19,6 +19,8 @@ const LAYOUT = `(() => {
   const main = document.querySelector('.main')
   const rail = document.getElementById('turn-rail')
   return {
+    leftGrip: box(document.getElementById('col-grip-left')), rightGrip: box(document.getElementById('col-grip-right')),
+    thread: box(document.getElementById('thread')),
     composer: box(document.getElementById('composer')), main: box(main),
     rail: rail.hidden ? null : box(rail), lane: parseFloat(getComputedStyle(main).getPropertyValue('--rail-lane')),
   }
@@ -66,6 +68,8 @@ async function widestSteps(win: Sized, outDir: string, expect: Expect) {
   const widest = await run(win, LAYOUT)
   const overflow = await run(win, `(() => { const scroll = document.getElementById('scroll'); const wide = [...scroll.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().right > scroll.getBoundingClientRect().right + 1).slice(0, 5).map((el) => el.className || el.tagName); return { scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth, wide } })()`)
   expect(overflow.scrollWidth <= overflow.clientWidth, 'at its widest the column should not scroll sideways', overflow)
+  expect(widest.thread.left - widest.leftGrip.right >= 16 && widest.rightGrip.left - widest.thread.right >= 16,
+    'both grips should clear the text even with a scrollbar', widest)
   const railClear = !widest.rail || widest.rail.right <= widest.composer.left
   expect(widest.composer.left >= widest.main.left + widest.lane && railClear, 'at its widest the column should leave the rail\'s lane free', widest)
   await capture(win, outDir, 'column-max')
@@ -85,7 +89,7 @@ export async function columnSteps(win: SmokeWindow, outDir: string, expect: Expe
     await run(win, drag(DRAG_PX))
     await wait(UI_WAIT_MS)
     const wider = await run(win, LAYOUT)
-    expect(wider.composer.width >= before + DRAG_PX, 'dragging the column\'s edge should make it wider', { before, after: wider.composer.width })
+    expect(wider.composer.width === before + 2 * DRAG_PX, 'dragging the column\'s edge should make it wider', { before, after: wider.composer.width })
     await capture(win, outDir, 'column-wide')
     await run(win, resetColumn)
     await wait(UI_WAIT_MS)

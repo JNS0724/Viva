@@ -34,14 +34,14 @@ export function createPageElements(page: Document, platform: string) {
     sendBtn: buttonById('send-btn'),
     context: buttonById('composer-context'),
     workdirArea: page.querySelector<HTMLElement>('.workdir-area'),
-    /** 本话题 · N 条 · 已用 X% by the input, and its menu (view/topic-label.js). */
+    /** Context usage and actions beside the input (view/topic-label.ts). */
     ctxArea: byId('ctx-area'),
+    taskProgress: byId('task-progress'),
     /** What the assistant may do without asking, by the input (view/permission-picker.js). */
     permArea: byId('perm-area'),
     workdirMenu: byId('workdir-menu'),
     workdirConfirm: byId('workdir-confirm-root'),
     rewindConfirm: byId('rewind-confirm-root'),
-    resumeDialog: byId('resume-root'),
     toggleDrawer: byId('toggle-drawer'),
     settings: byId('settings-root'),
     capabilities: byId('capabilities-root'),

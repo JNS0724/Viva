@@ -60,7 +60,7 @@ export type KeptTask = ({
   worktrees?: readonly TaskWorktreeRef[]
 }) & (
   | { task: TaskSummary, status: string, endedAt: number, messages: readonly KeptMessage[] }
-  | { task: TaskSummary, status: 'running' | 'waiting', endedAt: null, startedAt: number | null, messages: readonly KeptMessage[],
+  | { task: TaskSummary, status: 'running' | 'waiting', progress?: string, endedAt: null, startedAt: number | null, messages: readonly KeptMessage[],
     waits: { permissions: readonly unknown[], questions: readonly unknown[] }, tools: readonly ActiveTool[] }
   | { task: TaskSummary, status: 'interrupted', endedAt: number, messages: readonly KeptMessage[] })
 
@@ -92,6 +92,7 @@ export interface IpcResults {
   'agent:steer': import('./agent-info.ts').SteerResult
   'agent:cancel': boolean
   'agent:recover': import('./agent-info.ts').AgentInfo | null
+  'agent:compact': boolean,
   'agent:new-session': import('./agent-info.ts').AgentInfo
   'agent:set-config': import('./agent-info.ts').AgentInfo
   'agent:permission': boolean
@@ -105,6 +106,7 @@ export interface IpcResults {
   'task:finished': KeptTask[]
   /** Said on the live channel (`waits`, a SessionWaits), in its place among the pushes. */
   'agent:waits': true
+  'models:summary': { summaryModel: string }
   'history:model-request': import('./trace.ts').ModelCallDetail | null
   'task:close': void
   'task:stop': void
@@ -142,4 +144,4 @@ export interface TaskSnapshot {
   goal?: string, lastTouchAt?: number, explicitStage?: ExplicitTaskStage, stageAt?: number,
   hasFileWrites?: boolean, worktrees?: readonly TaskWorktreeRef[],
 }
-export type WindowSnapshot = TaskSnapshot & { taskSeq: number, opening?: TaskOpening }
+export type WindowSnapshot = TaskSnapshot & { progress?: string, taskSeq: number, opening?: TaskOpening }

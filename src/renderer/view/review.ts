@@ -9,18 +9,17 @@ import { reconcileChildren } from './reconcile.ts'
 
 /**
  * 回顾: the 搜索 page with nothing typed (view/history-panel.ts). The topics by month and day of when each was last
- * talked in, a topic a line (its first question, turns, time, when it began if another day, files, stars), its
- * background tasks under it; a topic or task opens in place to read (查看记录), with 继续这个话题 for a topic.
- * Filtered to topics with background tasks or files, or the starred messages. A message opened from a search hit,
- * a link or a star is read at the top. More comes in at the bottom.
+ * talked in, a topic a line (its first question, turns, time, when it began if another day, files), its
+ * background tasks under it; a topic or task opens in place to read (查看记录).
+ * Filtered to topics with background tasks or files. A message opened from a search hit or
+ * a link is read at the top. More comes in at the bottom.
  */
-const FILTER_NAMES = (): Readonly<Record<string, string>> => ({ all: t("review.filter.all"), tasks: t("tasks-page.background.tasks"), files: t("review.filter.files"), stars: t("review.filter.bookmarks") })
+const FILTER_NAMES = (): Readonly<Record<string, string>> => ({ all: t("review.filter.all"), tasks: t("tasks-page.background.tasks"), files: t("review.filter.files") })
 const EMPTY = (): Readonly<Record<string, string>> => ({
   all: t("review.empty.conversations"),
   tasks: t("review.empty.tasks"),
   files: t("review.empty.files"),
 })
-const SPEAKERS = (): Readonly<Record<string, string>> => ({ user: t("history-panel.you"), assistant: 'Viva' })
 
 const hint = (text: string) => h('div', { class: 'history-hint', text })
 const clock = (at: number) => new Date(at).toTimeString().slice(0, 5)
@@ -49,7 +48,7 @@ function readRecord(record: ReaderRecord, handlers: Handlers): HTMLElement {
   return view
 }
 
-/** A message read, marked with where it is kept; `found`, the one a hit, link or star named. */
+/** A message read, marked with where it is kept; `found`, the one a hit or link named. */
 function readMessage(message: ReaderMessage, found: string | null, handlers: Handlers): View {
   const msgId = `${message.segmentId}-${message.seq}`
   let view = readViews.get(message)
@@ -74,7 +73,7 @@ function readerEdge(edge: ReaderEdge, count: number, handlers: Handlers) {
   })
 }
 
-/** What is open read: the part of its messages drawn, each with its star, and where more is; or that it is being read. */
+/** What is open read: the part of its messages drawn, and where more is; or that it is being read. */
 function readerBody(key: string, review: State['review'], handlers: Handlers, found: string | null): View[] {
   const reading = review.reading?.key === key ? review.reading : null
   if (reading === null) return [hint(t("earlier.loading"))]
@@ -143,13 +142,10 @@ function readerBody(key: string, review: State['review'], handlers: Handlers, fo
   return rows
 }
 
-/** What a reader holds: the part read, and for a topic 继续这个话题 (the only thing here that changes the conversation). */
+/** History is read-only. */
 function readerParts(key: string, head: string | null, review: State['review'], handlers: Handlers, found: string | null): Array<Node | string> {
   return [
     ...readerBody(key, review, handlers, found),
-    head ? h('div', { class: 'review-reader-actions' },
-      h('span', { class: 'review-reader-note', text: t("review.reader.context.note") }),
-      h('button', { class: 'btn btn-outline btn-small', type: 'button', text: t("review.continue.topic"), onClick: () => handlers.resumeFromReview(head) })) : null,
   ].flat(2).filter((part): part is Node | string => part instanceof Node || (typeof part === 'string' && part !== ''))
 }
 
@@ -159,7 +155,7 @@ function reader(key: string, head: string | null, review: State['review'], handl
 }
 
 /**
- * A part read on (or a star changed) and nothing else on the page: the reader on screen takes it in place, the
+ * A part read on and nothing else on the page: the reader on screen takes it in place, the
  * messages it had kept where they are rather than drawn again (a long topic reads on without the page being redrawn).
  * @returns false when there is no such reader on screen, and the page is drawn again instead
  */
@@ -172,7 +168,7 @@ export function patchReader(list: HTMLElement, state: State, handlers: Handlers)
   return true
 }
 
-/** A message opened from a search hit, a link or a star: its topic or task, read at the top, until closed. */
+/** A message opened from a search hit or a link: its topic or task, read at the top, until closed. */
 export function focusView(state: State, handlers: Handlers, now = Date.now()): View {
   const { focus } = state.review
   if (!focus) return null
@@ -191,7 +187,7 @@ export function focusView(state: State, handlers: Handlers, now = Date.now()): V
 function taskItem(task: ReviewTask, review: State['review'], handlers: Handlers) {
   const key = segmentKey(task.id)
   const open = review.open === key && !review.focus
-  const marks = [task.hasFiles ? t("review.filter.files") : null, task.stars ? `★ ${task.stars}` : null].filter(Boolean).join(' · ')
+  const marks = task.hasFiles ? t("review.filter.files") : null
   return h('li', { class: 'review-task', 'data-open': String(open) },
     h('button', { class: 'review-row review-task-row', type: 'button', 'aria-expanded': String(open), onClick: () => handlers.reviewOpen(key) },
       h('span', { class: 'review-kind', text: t("island-tasks.background") }),
@@ -206,7 +202,6 @@ function topicItem(topic: ReviewTopic, review: State['review'], handlers: Handle
   const open = review.open === key && !review.focus
   const marks = [
     topic.hasFiles ? t("review.filter.files") : null,
-    topic.stars ? `★ ${topic.stars}` : null,
     topic.cwds.length > 1 ? t("review.folder.changed", { p0: topic.cwds.map((cwd) => workspaceName(cwd)).join(' → ') }) : null,
   ].filter(Boolean).join(' · ')
   const began = begunEarlier(topic) ? t("review.topic.started", { p0: dayLabel(topic.startedAt, now) }) : ''
@@ -232,30 +227,10 @@ function topicList(review: State['review'], handlers: Handlers, now: number): Vi
   return [...(months.length ? months : [hint(EMPTY()[review.filter] ?? EMPTY().all)]), more]
 }
 
-type StarredItem = { segmentId: string, seq: number, messageId?: number, role: string, text: string, at: number, title: string, deleted?: boolean }
-
-/**
- * The starred messages, newest star first: who said it, when, in which topic; 详情 reads it where it is kept. A star
- * whose record was just deleted shows so, greyed, until the record is gone for good (or comes back with 撤销).
- */
-function starredList(review: State['review'], handlers: Handlers, now: number): View[] {
-  if (review.starred === null) return [hint(t("earlier.loading"))]
-  if (!review.starred.length) return [hint(t("bookmarks.empty"))]
-  return [h('ul', { class: 'review-items review-stars' }, review.starred.map((item: StarredItem) =>
-    h('li', { class: 'review-star', 'data-deleted': String(Boolean(item.deleted)) },
-      h('span', { class: 'history-meta mono' }, h('b', { class: 'history-title', text: SPEAKERS()[item.role] ?? t("history-panel.record") }),
-        `${formatListTime(item.at, now)} · ${item.title}${item.deleted ? t("review.deleted.suffix") : ''}`),
-      h('div', { class: 'review-star-text', text: item.text }),
-      item.deleted ? null : h('div', { class: 'review-star-actions' },
-        h('button', { class: 'btn btn-text btn-small', type: 'button', text: t("bookmarks.remove"), onClick: () => handlers.toggleStar({ segmentId: item.segmentId, seq: item.seq }, false) }),
-        h('button', { class: 'btn btn-outline btn-small', type: 'button', text: t("history-panel.details"),
-          onClick: () => handlers.openStarred({ segmentId: item.segmentId, seq: item.seq, messageId: item.messageId }) })))))]
-}
-
 export function reviewView(state: State, handlers: Handlers, now = Date.now()): View[] {
   const { review } = state
   return [focusView(state, handlers, now), filterBar(review.filter, handlers),
-    ...(review.filter === 'stars' ? starredList(review, handlers, now) : topicList(review, handlers, now))]
+    ...topicList(review, handlers, now)]
 }
 
 onLocaleChange(() => {

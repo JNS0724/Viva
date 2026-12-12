@@ -101,7 +101,7 @@ Closing the window keeps Viva in the tray and places the optional **Viva desktop
 - **Capabilities (Skills · MCP · Plugins) & browser tools:** ask in chat to connect a stdio or Streamable HTTP MCP server or save a workflow as a skill—credentials stay in an encrypted local card and never reach the model. Validate and import skills or MCP configs from Claude Desktop, Claude Code, Codex, Cursor, or standalone dsh, and manage dsh plugins via bundled `pnpm` (including private company registries). Background tasks also have sandboxed Chrome automation with approval-gated, site-scoped saved logins (`viva-browser`).
 - **Multi-model access & adaptive pool:** configure custom OpenAI (Chat Completions / Responses) or Anthropic Messages providers alongside DeepSeek API, with vision auto-detection (`Images`), model priority ordering, per-provider request body limits, and session model badges. Background tasks, subagents, and memory consolidation prefer idle higher-priority routes, back off on 429/quota errors, and auto-switch to a vision model for images.
 - **Ask when uncertain:** uses structured choice cards instead of guessing when key details are missing and not in memory.
-- **Review & local diagnostics:** `⌘F` / `Ctrl+F` full-text search, assistant history recall with jump links, topic/task/file/bookmark filters, Markdown export, and redacted local JSONL diagnostics with ZIP export.
+- **Review & local diagnostics:** `⌘F` / `Ctrl+F` full-text search, assistant history recall with jump links, conversation/task/file filters, Markdown export, and redacted local JSONL diagnostics with ZIP export.
 
 ## How it works
 

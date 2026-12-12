@@ -45,9 +45,9 @@ test('real dsh: an isolated report turn registered by token confirms report_writ
   assert.ok(carrying(secret) >= 1, 'the model received the report in its own turn')
   assert.equal(await bridge.reportStatus(session(), reportId, token()), 'none', 'another token: not this report')
 
-  // Switching to another topic keeps the original session's read receipt queryable on disk:
+  // Clearing context keeps the original session's read receipt queryable on disk:
   const first = session()
-  await bridge.newSession()
+  await bridge.clearContext(null, () => {})
   assert.notEqual(session(), first)
   assert.equal(await bridge.reportStatus(first, reportId, secret), 'read', 'asked where it went, after the switch')
   assert.equal(await bridge.reportStatus(session(), reportId, secret), 'none', 'not in the new session')

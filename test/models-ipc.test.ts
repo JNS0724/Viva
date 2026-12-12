@@ -16,7 +16,7 @@ const crypto: Encryption = {
 const FORM = { name: 'Gateway', api: 'openai-completions', baseURL: 'https://gw.example/v1', key: KEY, models: [{ id: 'glm-5.2', contextWindow: '131072', maxTokens: '', image: true }] }
 
 /** What the section's channels answer. */
-type View = { providers: Array<{ models: ModelEntry[], keyHint: string, maxRequestMb?: number }>, defaults: object, updated?: string }
+type View = { summaryModel: string, providers: Array<{ models: ModelEntry[], keyHint: string, maxRequestMb?: number }>, defaults: object, updated?: string }
 
 function setup(t: TestContext, discover: (request: DiscoveryRequest) => Promise<never[]> = async () => []) {
   const { dir } = scratch(t, 'models-ipc-')
@@ -24,7 +24,7 @@ function setup(t: TestContext, discover: (request: DiscoveryRequest) => Promise<
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   let restarts = 0
   registerModelsIpc({ handle: (channel, fn) => handlers.set(channel, fn as (...args: unknown[]) => unknown) }, {
-    store, restart: async () => { restarts += 1; return {} }, discover,
+    store, offered: () => [{ value: '["custom-a","small"]' }], restart: async () => { restarts += 1; return {} }, discover,
   })
   const invoke = async (channel: string, ...args: unknown[]) => await handlers.get(channel)!({}, ...args) as View
   return { invoke, restarts: () => restarts, channels: [...handlers.keys()].sort() }
@@ -32,7 +32,7 @@ function setup(t: TestContext, discover: (request: DiscoveryRequest) => Promise<
 
 test('the section is listed with what dsh assumes of a model left unsized; adding and editing restart dsh', async (t) => {
   const { invoke, restarts, channels } = setup(t)
-  assert.deepEqual(channels, ['models:add', 'models:discover', 'models:get', 'models:remove', 'models:update'])
+  assert.deepEqual(channels, ['models:add', 'models:discover', 'models:get', 'models:remove', 'models:summary', 'models:update'])
   assert.deepEqual((await invoke('models:get')).defaults, { contextWindow: 262144, maxTokens: 32768 })
 
   const added = await invoke('models:add', { ...FORM, maxRequestMb: '3.5' })
@@ -79,4 +79,15 @@ test('获取可用模型 uses the key typed, else the edited provider\'s own; th
 test('why discovery failed reads in words, the key refused named as such', async (t) => {
   const { invoke } = setup(t, async () => { throw new DiscoveryError('refused', 'https://gw.example/v1/models', 401) })
   await assert.rejects(invoke('models:discover', { api: 'openai-completions', baseURL: 'https://gw.example/v1', key: '' }), /401.*API key/)
+})
+
+test('global summary model is independent of provider edits and requires no restart', async t => {
+  const { invoke, restarts } = setup(t)
+  assert.equal((await invoke('models:get')).summaryModel, 'main')
+  await assert.rejects(invoke('models:summary', '["other","bad"]'))
+  for (const value of ['["custom-a","small"]', 'off', 'main']) {
+    await invoke('models:summary', value)
+    assert.equal((await invoke('models:get')).summaryModel, value)
+  }
+  assert.equal(restarts(), 0)
 })

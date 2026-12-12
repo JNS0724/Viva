@@ -18,7 +18,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
   const steerLost = () => t("app.your.message.did.not.reach.the.assistant")
   const context = (): ConversationContext => ({ conversationId: getState().conversationId ?? getState().info.conversationId ?? null, sessionId: getState().info.sessionId ?? null })
   const belongsHere = (origin: ConversationContext) => sameContext(origin, context())
-  const selectionPending = () => getState().initialization.status !== 'ready' || getState().newTopicPending || getState().switching || getState().workDir.switching || getState().rewind.busy || getState().settings.busy
+  const selectionPending = () => getState().initialization.status !== 'ready' || getState().switching || getState().workDir.switching || getState().rewind.busy || getState().settings.busy
   const canReply = (origin: ConversationContext, epoch: number) => belongsHere(origin) && epoch === sendEpoch
     && !selectionPending()
   const promptFailed = (origin: ConversationContext, epoch: number) => (error: unknown) => {

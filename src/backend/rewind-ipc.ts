@@ -7,7 +7,7 @@ import { t } from '../shared/i18n/translate.ts'
 import type { openTraceDb } from '../../plugins/trace/lib/store.ts'
 import type { HistoryCarry } from './history-carry.ts'
 import type { Conversation, openHistoryDb } from './history-db.ts'
-import type { StartedAgent } from './history-ipc.ts'
+import type { StartedConversation } from './conversation-session.ts'
 import type { IpcRegistry } from '../shared/ipc-contract.ts'
 import { sideEffectsOf } from './side-effects.ts'
 import type { ReadNativeTrace } from './dsh-log.ts'
@@ -17,6 +17,7 @@ import { CONVERSATION_WINDOW_MESSAGES } from '../shared/renderer-sync.ts'
 import { randomUUID } from 'node:crypto'
 
 const MAX_TEXT_CHARS = 20_000
+type StartedAgent = Omit<Partial<StartedConversation>, 'cwd' | 'sessionId'> & { sessionId: string | null, cwd?: string | null }
 type SelectionOps = {
   select: (conversation: Conversation) => void
   forkAgent: (request: { words: string, occurrence: number, sourceId?: string }) => Promise<{ ok: true, info: StartedAgent } | { ok: false, reason: string }>

@@ -5,20 +5,20 @@
     {
       "en": "README.md",
       "zh": "README.zh-CN.md",
-      "enHash": "76ff28529abc6785b147c0099e0df1df88ce2f5e4a23df530e43c025f113fe90",
-      "zhHash": "4d1ba3cc9b93fe81feb6257e8133b8ef1b5cbef7c300daa515f18e9a02879775"
+      "enHash": "413ea65a7b98861e418485a87eee794a694cb6775ce9facf2cb1ab1c5a7ccc4b",
+      "zhHash": "88a574a4d1cfa1df78f0a66d62c0434e258b77c291418af1e6b38fff76419371"
     },
     {
       "en": "docs/development.md",
       "zh": "docs/development.zh-CN.md",
-      "enHash": "8918521614e35a612cb60e280fa7c470585f70c57074aa9f458b784d4d072bfd",
-      "zhHash": "15cacc29b87631d65b2d3172c24a10c3999b24705b879e311885c19707ba8ab7"
+      "enHash": "7860c7c6acb690d4b47529cb9ad72f66a7891a05ab974992328c56a64ed303ee",
+      "zhHash": "dabba88d4bcf8b56708162f62550ad8f2323916d69709b68eeb961cf88a1a2f3"
     },
     {
       "en": "docs/features.md",
       "zh": "docs/features.zh-CN.md",
-      "enHash": "985eb654c6946252ee71d067d8d0885367804803994735547e0e2d0059f8d176",
-      "zhHash": "4adaee66cf59d0bb676c46a7858764eb359e122615e5735535119ed933aff792"
+      "enHash": "219b0f4c6d18d6f27a442890cccb25daf62e8bc7f6b4011cf31a96fd9285abcc",
+      "zhHash": "6fc47e25963b657e9358fe70447fd3809b0be0169ca6ec547842f13ba39f7cb1"
     },
     {
       "en": "docs/live-check.md",
@@ -65,14 +65,14 @@
     {
       "en": "docs/ui-guidelines.md",
       "zh": "docs/ui-guidelines.zh-CN.md",
-      "enHash": "09afbee53f98ff8b0d20ccc3816e218cf18a0f4630119ba88820583190b707c8",
-      "zhHash": "018067a787a946d88df29ece2a922bccd599f52655856661f4cb171e0ad9da5c"
+      "enHash": "17af3a10874a414fc9e8e68f8f5fb182a43bbec74451ed9a2cac927ec4a5ab42",
+      "zhHash": "f1eda4f80dd35765b7627e547e3710457bad9f0243696d3962cc9fc51070938e"
     },
     {
       "en": "docs/system-design.md",
       "zh": "docs/system-design.zh-CN.md",
-      "enHash": "53d4addcbb872112b0fda27020e3ff14333833c44daa7ffd9233242a0b69ae54",
-      "zhHash": "5d2c2a28913ff1ada7f055d2d89750bbc8f732fd18287aa95e019dde70668a24"
+      "enHash": "0cac6d0a4ed6dc13e19e74817c0406810ff1469425ed7e55c7e60bb86f5fd9b1",
+      "zhHash": "b999f7dfe2cb7cba1bc04621ece81bc8abbf24acf6d2ca63df1502fe013401c5"
     },
     {
       "en": "docs/agent-routing-design.md",
@@ -103,6 +103,12 @@
       "zh": "docs/memory-runtime-decoupling.zh-CN.md",
       "enHash": "82b08cdfe02225a54ce07df3c019d86f24827d74dd0d38c4bedaf867b000f20a",
       "zhHash": "2d6ccd6f09ff2e430e7a5b82a9df8efe7d538b86ffb2fe1fb7a7a6928356bcfa"
+    },
+    {
+      "en": "docs/context-and-task-progress-plan.md",
+      "zh": "docs/context-and-task-progress-plan.zh-CN.md",
+      "enHash": "b5e3adf2230d899da6a9e295d43b639786ba8b3f922e7da61ca57f8645bb9256",
+      "zhHash": "dd1f45f5927498031f1145a622a5b8797cc53aa0a5e9a75d6cdbcb880d0f14c0"
     }
   ],
   "bilingual": [

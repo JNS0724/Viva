@@ -93,6 +93,7 @@ const SCHEMA = `
     INSERT INTO messages_fts (rowid, text) VALUES (new.id, new.text);
   END;
   -- Host-owned admission receipts. Renderer saves cannot change delivery authority.
+  CREATE TABLE IF NOT EXISTS main_selection (slot INTEGER PRIMARY KEY CHECK(slot=1), conversation_id TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS prompt_deliveries (source TEXT PRIMARY KEY,state TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS native_session_projects (session TEXT PRIMARY KEY, scope TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS id_counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -121,13 +122,13 @@ const SCHEMA = `
   END;
 `
 /**
- * A message's id is what a link, a search hit or a star names it by. SQLite gives a new row the largest id plus one,
+ * A message's id is what a link or a search hit names it by. SQLite gives a new row the largest id plus one,
  * so after the last messages are cut off the next one would take an id a link still names; the ids are counted here
  * instead, never given twice.
  */
 const COUNT_MESSAGE_IDS = "INSERT OR IGNORE INTO id_counters (name, value) VALUES ('messages', 0);"
 
-/** A message as a link, a search hit or a star names it: its segment and place, and its id when known. */
+/** A message as a link or a search hit names it: its segment and place, and its id when known. */
 export type MessageRef = { segmentId: string, seq: number, messageId?: number }
 /** Where such a message is now (history-db.ts locate). */
 export type Located =
@@ -240,6 +241,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
   if (!given) db.exec(APP_DB_PRAGMAS)
   db.exec(SCHEMA)
   inTransaction(db, () => {
+    db.exec('DROP TABLE IF EXISTS stars')
     const names = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name))
     if (!names.has('source_key')) db.exec('ALTER TABLE messages ADD COLUMN source_key TEXT')
     if (!names.has('foreground_only')) db.exec('ALTER TABLE messages ADD COLUMN foreground_only INTEGER NOT NULL DEFAULT 0')
@@ -251,7 +253,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
   db.exec("UPDATE prompt_deliveries SET state = 'not-sent' WHERE state = 'queued'")
   db.exec('CREATE INDEX IF NOT EXISTS messages_source ON messages(source_id) WHERE source_id IS NOT NULL')
   db.exec('CREATE INDEX IF NOT EXISTS messages_key ON messages(conversation_id, source_key) WHERE source_key IS NOT NULL')
-  const reviewing = reviewQueries(db, now)
+  const reviewing = reviewQueries(db)
   const reading = readerQueries(db, reviewing.reviewTopic)
 
   /** A row is a record of what its query selects; each function below says what it returns. */
@@ -266,7 +268,6 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     topicOf: db.prepare('SELECT topic_id FROM conversations WHERE id = ?'),
     storedMessage: db.prepare('SELECT role, text, images, quote, source_key, source_id, session_id, foreground_only FROM messages WHERE conversation_id = ? AND seq = ?'),
     dropMessage: db.prepare('DELETE FROM messages WHERE conversation_id = ? AND seq = ?'),
-    dropStar: db.prepare('DELETE FROM stars WHERE conversation_id = ? AND seq = ?'),
     messageById: db.prepare(`SELECT m.id, m.conversation_id, m.seq, c.deleted_at FROM messages m
       JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?`),
     messageAt: db.prepare(`SELECT m.id, m.conversation_id, m.seq, c.deleted_at FROM messages m
@@ -313,9 +314,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     promptState: db.prepare('SELECT state FROM prompt_deliveries WHERE source=?'),
     promptText: db.prepare("SELECT text FROM messages WHERE source_id=? AND role='user' LIMIT 1"),
     shiftMessagesUp: db.prepare('UPDATE messages SET seq = -seq WHERE conversation_id = ? AND seq < 0'),
-    shiftStarsUp: db.prepare('UPDATE stars SET seq = -seq WHERE conversation_id = ? AND seq < 0'),
     shiftMessagesDown: db.prepare('UPDATE messages SET seq = -seq - 2 WHERE conversation_id = ? AND seq < 0'),
-    shiftStarsDown: db.prepare('UPDATE stars SET seq = -seq - 2 WHERE conversation_id = ? AND seq < 0'),
     shiftRecordsUp: db.prepare('UPDATE report_records SET after_seq = after_seq + 1 WHERE conversation_id = ? AND after_seq > ?'),
     shiftRecordsDown: db.prepare('UPDATE report_records SET after_seq = after_seq - 1 WHERE conversation_id = ? AND after_seq > ?'),
     shiftSidesUp: db.prepare("UPDATE conversations SET folded_at = folded_at + 1 WHERE folded_into = ? AND fold_kind = 'side' AND folded_at > ?"),
@@ -331,12 +330,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     bySession: db.prepare('SELECT * FROM conversations WHERE session_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT 1'),
     neighbour: db.prepare('SELECT role, text FROM messages WHERE conversation_id = ? AND seq = ?'),
     trim: db.prepare('DELETE FROM messages WHERE conversation_id = ? AND seq >= ?'),
-    // A message cut off (going back, a turn redone) takes its star along: the next one there is another message.
-    trimStars: db.prepare('DELETE FROM stars WHERE conversation_id = ? AND seq >= ?'),
     stageMessagePositions: db.prepare('UPDATE messages SET seq = -seq - 1 WHERE conversation_id = ? AND seq >= ?'),
-    stageStarPositions: db.prepare('UPDATE stars SET seq = -seq - 1 WHERE conversation_id = ? AND seq >= ?'),
     moveMessagePosition: db.prepare('UPDATE messages SET seq = ? WHERE conversation_id = ? AND seq = ?'),
-    moveStarPosition: db.prepare('UPDATE stars SET seq = ? WHERE conversation_id = ? AND seq = ?'),
     moveRecordPosition: db.prepare('UPDATE report_records SET after_seq = ? WHERE report_id = ?'),
     sidePositions: db.prepare("SELECT id, folded_at FROM conversations WHERE folded_into = ? AND fold_kind = 'side'"),
     moveSidePosition: db.prepare('UPDATE conversations SET folded_at = ? WHERE id = ?'),
@@ -373,9 +368,8 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
 
   /**
    * Skip the unchanged prefix, including when committed output repairs an earlier message. An insertion preserves
-   * retained message identities, stars and report anchors. A message keeps its id while it is finishing: same speaker,
-   * its text going on from what was kept. Said again differently (a turn redone), it is another message: a new id,
-   * and a star on the old one goes with it.
+   * retained message identities and report anchors. A message keeps its id while it is finishing: same speaker,
+   * its text going on from what was kept. Said again differently (a turn redone), it is another message with a new id.
    */
   function syncMessages(id: string, messages: ReturnType<typeof normalizeMessages>, sessionId: string | null | undefined, at: number,
     copy?: { from: string, count: number }) {
@@ -398,17 +392,14 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
         && old.quote === (next.quote ? JSON.stringify(next.quote) : null))
       if (positions) {
         sql.stageMessagePositions.run(id, start)
-        sql.stageStarPositions.run(id, start)
         for (let index = start; index < positions.length; index += 1) {
           sql.moveMessagePosition.run(positions[index], id, -index - 1)
-          sql.moveStarPosition.run(positions[index], id, -index - 1)
         }
         for (const record of sql.records.all(id)) sql.moveRecordPosition.run(retainedMessageBoundary(record.after_seq, positions), record.report_id)
         for (const side of sql.sidePositions.all(id)) sql.moveSidePosition.run(retainedMessageBoundary(side.folded_at, positions), side.id)
       }
     }
     sql.trim.run(id, messages.length)
-    sql.trimStars.run(id, messages.length)
     for (let seq = start; seq < messages.length; seq += 1) {
       const { role, text, receipt, images, quote, key, sourceId } = messages[seq]
       const json = receipt ? JSON.stringify(receipt) : null
@@ -423,7 +414,6 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
         continue
       }
       if (kept) {
-        sql.dropStar.run(id, seq)
         sql.dropMessage.run(id, seq)
       }
       const copied = copy && seq < copy.count ? sql.storedMessage.get(copy.from, seq) : null
@@ -646,12 +636,9 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
           sourceSession ?? null, at, message.key ?? null, message.sourceId ?? null, Number(foregroundOnly))
       }
       const deleteAt = (seq: number) => {
-        sql.dropStar.run(id, seq)
         sql.dropMessage.run(id, seq)
         sql.stageMessagePositions.run(id, seq + 1)
         sql.shiftMessagesDown.run(id)
-        sql.stageStarPositions.run(id, seq + 1)
-        sql.shiftStarsDown.run(id)
         sql.shiftRecordsDown.run(id, seq)
         sql.shiftSidesDown.run(id, seq)
       }
@@ -684,8 +671,6 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
             if (anchor) {
               sql.stageMessagePositions.run(id, anchor.seq)
               sql.shiftMessagesUp.run(id)
-              sql.stageStarPositions.run(id, anchor.seq)
-              sql.shiftStarsUp.run(id)
               sql.shiftRecordsUp.run(id, anchor.seq)
               sql.shiftSidesUp.run(id, anchor.seq)
               insertAt(anchor.seq, normalized, op.foregroundOnly)
@@ -736,8 +721,16 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     return row ? get(row.id) : null
   }
 
+  const mainSelection = db.prepare('SELECT conversation_id AS id FROM main_selection WHERE slot=1')
+  const selectMain = db.prepare('INSERT OR REPLACE INTO main_selection VALUES (1, ?)')
+  function rememberMain(next: Conversation) {
+    transaction(() => {
+      if (!sql.conversation.get(next.id)) save(next, [], { keepEmpty: true })
+      selectMain.run(next.id)
+    })
+  }
   function latestConversation(): Conversation | null {
-    const row = sql.latest.get()
+    const row = mainSelection.get() ?? sql.latest.get()
     const found = row ? sql.conversation.get(row.id) : null
     return found ? toConversation(found) : null
   }
@@ -827,7 +820,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
   }
 
   /**
-   * Where a message named by a link, a search hit or a star is now, read straight from the history (no paging):
+   * Where a message named by a link or a search hit is now, read straight from the history (no paging):
    * - 'found': it is there (by its id when the reference has one, else by its place);
    * - 'missing': its segment is there but it is not (cut off, or said again differently): `seq` is the nearest
    *   message left, or null when the segment has none;
@@ -994,7 +987,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     create, save, commit, get, getTail, sliceMessages, streamKeysBefore, workspaceOf: (id: string) => {
       const row = conversationOf(id)
       return row ? { cwd: row.cwd, sessionId: row.session_id } : null
-    }, latest, latestConversation, list, search, rename, setPinned, softDelete, restore, purgeDeleted, sessionIds, topicOf, locate, sourceLink, messageLink,
+    }, latest, latestConversation, rememberMain, list, search, rename, setPinned, softDelete, restore, purgeDeleted, sessionIds, topicOf, locate, sourceLink, messageLink,
     questionTimes, segmentsBefore, searchMessages, timelineOf, fold, unfold, foldsOf, sideTaskHost, ...reviewing, ...reading,
     // The app database is the backend's to close.
     close: () => { if (!given) db.close() },

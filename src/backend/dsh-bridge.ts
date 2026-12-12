@@ -1111,6 +1111,38 @@ export function createDshBridge({
     }
   }
 
+  /** Keep the current binding until the replacement and its durable selection are ready. */
+  async function clearContext(model: string | null, commit: (id: string) => void) {
+    if (switching || recoveryRequired) throw new Error(t('context.busy'))
+    switching = true
+    const leaving = sessionId
+    const measure = sessionTiming(onTiming)
+    let candidate: string | null = null
+    try {
+      const { response } = await fresh.take(freshKey(sessionCwd), sessionCwd, {})
+      candidate = response.sessionId
+      let options = response.configOptions
+      if (model && describeConfig(options ?? null).modelValue !== model) {
+        options = (await hostConnection.setSessionConfigOption({ sessionId: candidate, configId: 'model', value: model })).configOptions
+        if (describeConfig(options ?? null).modelValue !== model) throw new Error(t('context.failed'))
+      }
+      if (disposed || leaving !== sessionId) throw new Error(t('context.failed'))
+      onSessionCreated?.(candidate, sessionCwd)
+      commit(candidate)
+      sessionId = candidate
+      candidate = null
+      resetSessionEpoch()
+      noteForeground(sessionId)
+      if (leaving) { broker.cancelAll(leaving); retire(leaving, measure) }
+      configNow = null
+      return { ...infoFrom(options), resumed: false }
+    } finally {
+      switching = false
+      if (candidate) retire(candidate, measure)
+      prepareFresh()
+    }
+  }
+
   const newSession = () => switchSession(null)
   const reloadSession = () => { fresh.reset(); return switchSession(sessionId) }
 
@@ -1159,7 +1191,20 @@ export function createDshBridge({
   async function reportStatus(session: string, reportId: string, token: string): Promise<ReportState> {
     if (!session || !peer?.isConnected()) return NO_PLUGIN
     try {
-      const reply = await callHost('report.status', { sessionId: session, reportId, token }, { timeoutMs: STEER_TIMEOUT_MS })
+      // A retiring session is handing its receipt history back to storage. Only its own
+      // receipt query waits for that handoff, within the original request budget.
+      const cleanup = closing.get(session)
+      let timeoutMs = STEER_TIMEOUT_MS
+      if (cleanup) {
+        const deadline = Date.now() + timeoutMs
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([cleanup, new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs) })])
+        } finally { clearTimeout(timer) }
+        timeoutMs = deadline - Date.now()
+        if (timeoutMs <= 0) return 'failed'
+      }
+      const reply = await callHost('report.status', { sessionId: session, reportId, token }, { timeoutMs })
       return VALID_REPORT_STATES.has(reply?.status) ? reply.status : NO_PLUGIN
     } catch {
       return NO_PLUGIN
@@ -1274,6 +1319,23 @@ export function createDshBridge({
     closeTask,
     steerTask,
     cancel,
+    taskProgress: async (request: import('../shared/task-progress.ts').ProgressRequest, signal: AbortSignal, selected = 'main') => {
+      if (selected === 'off' || disposed || recoveryRequired || !taskSessions.has(request.sessionId)) return null
+      const current = () => selected === 'main' ? configNow?.find(option => option.id === 'model')?.currentValue : selected
+      const value = current()
+      const target = typeof value === 'string' ? parseModelValue(value) : null
+      if (!target) return null
+      const text = await callHost('task.progress', { ...request, target }, { signal })
+      if (value !== current()) return null
+      return typeof text === 'string' && text.length <= 2000 ? text : null
+    },
+    clearContext,
+    async compactContext() {
+      const id = opened(sessionId)
+      await bindMain(id)
+      if (id !== sessionId) throw new Error(t('context.failed'))
+      return (await callHost('session.compact', { sessionId: id }, { signal: sessionEpoch.signal })).compacted
+    },
     newSession,
     switchSession,
     reloadSession,

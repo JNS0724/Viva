@@ -36,6 +36,14 @@ export function createModelActions({ api, getState, dispatch, errorMessage }: Pi
   }
 
   return {
+    async setSummaryModel(value: string) {
+      if (getState().models.busy) return
+      dispatch({ type: 'models_busy' })
+      try {
+        const view = await api.setSummaryModel(value)
+        dispatch({ type: 'models_loaded', view })
+      } catch (err) { fail(err) }
+    },
     async loadModels() {
       try {
         dispatch({ type: 'models_loaded', view: await api.getModels() })

@@ -180,6 +180,18 @@ test('a new topic without MCP does not wait for old cleanup; late updates and pe
   assert.equal(events.length, 0, 'what the old session says reaches nothing')
   assert.ok(timings.some(s => s.stage === 'session.switch' && s.ok))
   assert.equal(timings.some(s => s.stage === 'session.close'), false, 'switch finished before cleanup')
+  const queried: string[] = []
+  hostPeer.onRequest('report.status', raw => {
+    queried.push((raw as { sessionId: string }).sessionId)
+    return { status: 'read' }
+  })
+  const receipt = bridge.reportStatus(old.sessionId, 'report', 'token')
+  assert.ok(next.sessionId)
+  assert.equal(await bridge.reportStatus(next.sessionId, 'other', 'token'), 'read')
+  assert.deepEqual(queried, [next.sessionId])
+  releaseClose()
+  assert.equal(await receipt, 'read')
+  assert.deepEqual(queried, [next.sessionId, old.sessionId])
 })
 
 test('a ready spare bypasses a slow old close', { timeout: 5000 }, async t => {

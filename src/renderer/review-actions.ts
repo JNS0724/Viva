@@ -1,11 +1,10 @@
 import { t } from '../shared/i18n/translate.ts'
 import type { ReaderEdge, ReaderMessage, ReaderRecord } from './review-state.ts'
-import type { MessagePlace } from './stars.ts'
 
 /**
  * 回顾 (review-state.ts, view/review.ts): the topics a page at a time; a topic or a task read in place; a message
- * named by a search hit, a link or a star read where it is kept (history-db.ts locate: straight there, however far
- * back); the 收藏 list; and stars put on or taken off anywhere, with the stars of what is on screen read back.
+ * named by a search hit or a link read where it is kept (history-db.ts locate: straight there, however far
+ * back).
  * Reading never touches the agent: the conversation and its directory stay as they are.
  */
 const missingNotice = () => t("review.notice.missing")
@@ -15,8 +14,8 @@ const TITLE_CHARS = 40
 /** How many messages are read on at a time, at either end of what is read (review-state.ts READER_MAX keeps it bounded). */
 const READ_ON = 30
 
-/** A message named by a hit, a link or a star. */
-export type MessageRef = MessagePlace & { messageId?: number }
+/** A message named by a hit or a link. */
+export type MessageRef = { segmentId: string, seq: number, messageId?: number }
 type Read = { title: string, at: number | null, head: string | null, total: number, from: number, messages: ReaderMessage[], records?: ReaderRecord[] }
 type ReadRequest = { from?: number, around?: { segmentId: string, seq: number }, count?: number, whole?: boolean }
 
@@ -26,7 +25,7 @@ const titleFrom = (messages: readonly ReaderMessage[]) => {
 }
 
 export function createReviewActions({ api, getState, dispatch, showToast, errorMessage, reveal, keepPlace = (change) => change() }: Pick<ActionDeps, 'getState' | 'dispatch' | 'errorMessage'> & {
-  api: Pick<AgentApi, 'reviewTimeline' | 'readHistory' | 'locateMessage' | 'starMessage' | 'starsIn' | 'starredMessages'>,
+  api: Pick<AgentApi, 'reviewTimeline' | 'readHistory' | 'locateMessage'>,
   showToast: (text: string, options?: { action?: ToastAction | null, ms?: number }) => void,
   /** Scrolls to a message read in 回顾 (its `data-msg`). False when it is not there. */
   reveal: (msgId: string) => boolean,
@@ -34,7 +33,6 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
   keepPlace?: (change: () => void) => void,
 }) {
   const report = (what: string) => (err: unknown) => showToast(`${what}：${errorMessage(err)}`)
-  let starsAsked = ''
   /** Counts the lists asked for: an answer to any but the latest is out of date (another filter, the page opened again). */
   let asked = 0
 
@@ -59,14 +57,6 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
       if (mine !== asked) return
       dispatch({ type: 'review_failed' })
       report(t("review.load.failed"))(err)
-    }
-  }
-
-  async function loadStarred() {
-    try {
-      dispatch({ type: 'review_starred', items: await api.starredMessages() })
-    } catch (err) {
-      report(t("bookmarks.load.failed"))(err)
     }
   }
 
@@ -128,10 +118,10 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
   }
 
   /**
-   * A message named by a search hit, a link or a star, read in 回顾 at the top: its topic (or its task) read
+   * A message named by a search hit or a link, read in 回顾 at the top: its topic (or its task) read
    * straight from where it is kept, and the message marked. Not there any more: the messages near where it was,
    * said so, none marked; its segment deleted: said so. A read that failed says that, apart, with 重试. Opened
-   * again (another hit, link or star) before this one came back: this one shows nothing.
+   * again (another hit or link) before this one came back: this one shows nothing.
    */
   async function openRef(ref: MessageRef) {
     const mine = ++reads
@@ -145,7 +135,7 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
       const around = located.seq === null ? undefined : { segmentId: located.segmentId, seq: located.seq }
       let read = await fetchRead(key, around ? { around } : { from: 0 })
       let whole = false
-      // A star or link on the talk a moved turn shares with the conversation: read that segment whole.
+      // A link on the talk a moved turn shares with the conversation: read that segment whole.
       if (read && located.status === 'found' && !read.messages.some((m) => m.segmentId === located.segmentId && m.seq === located.seq)) {
         read = await fetchRead(key, { around, whole: true })
         whole = true
@@ -165,17 +155,15 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
   }
 
   return {
-    /** The page opened (or opened again): the newest first, and the 收藏 list when that is what it shows. */
+    /** The page opened (or opened again): the newest first. */
     refreshReview() {
       loadReview(true)
-      if (getState().review.filter === 'stars') loadStarred()
     },
     reviewMore: () => loadReview(false),
     reviewFilter(filter: string) {
       const before = getState().review.filter
       dispatch({ type: 'review_filter', filter })
-      if (filter === 'stars') loadStarred()
-      else if (getState().review.filter !== before) loadReview(true)
+      if (getState().review.filter !== before) loadReview(true)
     },
     /** A topic of the list or one of its tasks (review-state.ts topicKey, segmentKey) opened to read, or closed. */
     reviewOpen(key: string) {
@@ -186,24 +174,5 @@ export function createReviewActions({ api, getState, dispatch, showToast, errorM
     reviewCloseFocus: () => dispatch({ type: 'review_unfocus' }),
     readerMore: readMore,
     openRef,
-    /** 详情 on a starred message: read where it is kept, marked (a star names its place; its id says it is still it). */
-    openStarred: (place: MessageRef) => openRef(place),
-    async toggleStar(place: MessagePlace, starred: boolean) {
-      try {
-        const changed = await api.starMessage(place.segmentId, place.seq, starred)
-        dispatch({ type: 'star_changed', ...place, starred, changed })
-      } catch (err) {
-        report(starred ? t("bookmarks.add.failed") : t("bookmarks.remove.failed"))(err)
-      }
-    },
-    /** After a render: the stars of the segments now shown, read once for each set of them. */
-    refreshStars(segmentIds: readonly string[]) {
-      const ids = [...new Set(segmentIds.filter(Boolean))]
-      const asked = ids.join(',')
-      if (!ids.length || asked === starsAsked) return
-      starsAsked = asked
-      api.starsIn(ids).then((places) => dispatch({ type: 'stars_loaded', places }))
-        .catch((err) => console.error('[stars] could not read the stars back:', errorMessage(err)))
-    },
   }
 }

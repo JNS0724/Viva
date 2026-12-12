@@ -45,7 +45,6 @@ for (const kind of ['timeline', 'performance'] as const) {
       assert.ok(typeof row.source_key === 'string' && row.source_key.length > 0)
       assert.match(String(row.session_id), /^seeded-session-/u, 'synthetic history retains its source identity while the original native session stays unavailable')
     }
-    if (kind === 'timeline') assert.ok(Number(db.prepare('SELECT count(*) AS n FROM stars').get()?.n) > 0)
-    else assert.ok(rows.some(row => Buffer.byteLength(String(row.text), 'utf8') >= 200_000))
+    if (kind !== 'timeline') assert.ok(rows.some(row => Buffer.byteLength(String(row.text), 'utf8') >= 200_000))
   })
 }

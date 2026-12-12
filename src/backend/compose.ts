@@ -122,7 +122,7 @@ type Bridge = ReturnType<typeof createDshBridge>
 type AgentInfo = import('../shared/agent-info.ts').AgentInfo
 
 /** The writes of the stores on the app database, each recorded with its event (journal.ts). */
-const HISTORY_WRITES = Object.freeze(['save', 'commit', 'addRecord', 'moveRecords', 'rename', 'setPinned', 'softDelete', 'restore', 'purgeDeleted', 'archiveLegacyFeed', 'fold', 'unfold', 'setStar', 'queuePromptDelivery', 'reservePromptDelivery', 'settlePromptDelivery'] as const)
+const HISTORY_WRITES = Object.freeze(['save', 'commit', 'rememberMain', 'addRecord', 'moveRecords', 'rename', 'setPinned', 'softDelete', 'restore', 'purgeDeleted', 'archiveLegacyFeed', 'fold', 'unfold', 'queuePromptDelivery', 'reservePromptDelivery', 'settlePromptDelivery'] as const)
 
 const isFolder = (dir: string) => {
   try {
@@ -234,7 +234,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     setInfo: (info) => { lastInfo = info },
     isBusy: () => coordinator.turn().active || coordinator.stoppedContext() !== null,
     folderExists: isFolder,
-    selectedModel: () => { const last = modelStore.lastModel(); return last ? modelValue(last) : null },
+    flushHistory: () => foregroundHistory?.flush() ?? true,
     changed: () => {
       foregroundHistory?.retryPending()
       wakeEffects()
@@ -318,7 +318,11 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const old = sessions.current()
       const sameProject = (old.sessionId && historyDb.nativeProject(old.sessionId) || projectScopeKey(old.cwd)) === projectScopeKey(context.cwd)
       const info = sessions.ready(started, context.cwd)
-      if (!sameProject) sessions.select(historyDb.create({ sessionId: started.sessionId, mode: started.mode, model: started.model, cwd: context.cwd }))
+      if (!sameProject) {
+        const next = historyDb.create({ sessionId: started.sessionId, mode: started.mode, model: started.model, cwd: context.cwd })
+        historyDb.rememberMain(next)
+        sessions.select(next)
+      }
       if (sameProject && context.carryHistory) await storeSessionCarry(old.id)
       coordinator.clearStopped()
       emitToRenderer({ type: 'ready', info: sameProject ? info : { ...info, conversationId: sessions.current().id, topicId: sessions.topicId(), remembersHistory: false } })
@@ -1011,11 +1015,14 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       })()
       try { return await foregroundRecovery } finally { foregroundRecovery = undefined }
     })
+    ipcMain.handle('agent:compact', async () => {
+      if (coordinator.busy() || sessions.isChanging()) throw new Error(switchingMessage())
+      return sessions.compact(() => requireBridge().compactContext())
+    })
     ipcMain.handle('agent:new-session', async () => {
       if (coordinator.stoppedContext()) throw new Error(t('conversation.stop.unconfirmed'))
-      // The bridge's onSessionCreated binds owner metadata before returning the acquired session.
-      // Repeating it after selection commits can turn a successful switch into an unrelated recovery failure.
-      return sessions.newTopic()
+      if (coordinator.busy() || sessions.isChanging()) throw new Error(switchingMessage())
+      return sessions.clearContext(requireBridge().clearContext)
     })
     ipcMain.handle('agent:set-config', async (_event, configId, value) => {
       if (!CONFIG_IDS.includes(configId)) throw new Error(`invalid config option: ${configId}`)
@@ -1413,7 +1420,10 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       cwd: () => config.cwd,
       chooseDocs: () => host.dialogs.chooseFiles({ title: t("main.main.choose.reference.documents"), multiple: true }),
     })
-    registerModelsIpc(ipcMain, { store: modelStore, restart: restartKeepingConversation })
+    registerModelsIpc(ipcMain, {
+      store: modelStore, offered: () => lastInfo.models ?? [], restart: restartKeepingConversation,
+      onSummaryChanged: () => taskRuntime?.resetProgress(),
+    })
     // The 插件 section: dsh's plugin manager, inside the running dsh (viva-plugins); nothing to ask while it is down.
     const pluginProfileDir = () => path.join(dshHomeOf(config), 'profiles', DSH_PROFILE)
     registerPluginsIpc(ipcMain, {
@@ -1556,16 +1566,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       traceDb: () => traceDb,
       readNativeTrace,
       current: sessions.current,
-      // A report waiting for this conversation (task-reports.ts) may go now.
-      setCurrent: sessions.select,
-      agentInfo: () => lastInfo,
-      selectSession: sessions.withSelection,
       chooseExportPath,
-      isBusy: () => coordinator.turn().active,
-      filteredCarry,
-      publishCarry,
-      folderExists: (dir) => isFolder(dir),
-      workDir: () => workDirNow() ?? null,
       retainTombstones: () => (effects?.listByKind<ReportPayload>(REPORT) ?? [])
         .map((effect) => effect.payload.deliveredConversation?.id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0),
@@ -1607,6 +1608,14 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       current: sessions.current,
       agentInfo: () => lastInfo,
       agent: taskAgent,
+      summariesEnabled: () => modelStore.summaryModel() !== 'off',
+      summarizeProgress: async (request, signal) => {
+        const selected = modelStore.summaryModel()
+        const bridge = dsh.current
+        if (!bridge) return null
+        const result = await bridge.taskProgress(request, signal, selected)
+        return dsh.current === bridge && modelStore.summaryModel() === selected ? result : null
+      },
       waitsOf: (taskId) => dsh.current?.taskWaits(taskId) ?? { permissions: [], questions: [] },
       stepsOf: (taskId, options) => traceDb ? traceDb.toolStepsOf(taskId, options) : [],
       apply: applyChange,

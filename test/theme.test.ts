@@ -118,7 +118,7 @@ test('theme reducer transitions remain immutable across saving, failure, broadca
   assert.deepEqual(s3.theme, { theme: 'light', resolved: 'light', pending: null, failed: false })
 
   // Starting a new topic preserves the user's appearance preference
-  const s4 = reduce(s3, { type: 'new_session_pending', at: 123 })
+  const s4 = reduce(s3, { type: 'new_session', at: 123 })
   assert.deepEqual(s4.theme, { theme: 'light', resolved: 'light', pending: null, failed: false })
 })
 

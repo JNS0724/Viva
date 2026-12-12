@@ -63,7 +63,7 @@ export function renderHistoryPanel(dom: { historyList: HTMLElement }, state: Sta
   if (!state.history.open) return
   const before = drawn
   drawn = { history: state.history, review: state.review }
-  // Only the part read changed (read on at an end, or the stars of what is shown): the reader takes it in place.
+  // Only the part read changed (read on at an end): the reader takes it in place.
   if (before && before.history === state.history && onlyReadingChanged(before.review, state.review) && patchReader(dom.historyList, state, handlers)) return
   // replaceChildren would turn a null into the text "null", unlike h()
   dom.historyList.replaceChildren(...searchView(state, handlers, now).filter((view): view is Node | string => Boolean(view)))
@@ -72,7 +72,7 @@ export function renderHistoryPanel(dom: { historyList: HTMLElement }, state: Sta
 /** What the page was last drawn from. */
 let drawn: { history: State['history'], review: State['review'] } | null = null
 /** What changes as a long topic is read on, without anything else on the page changing (view/review.ts patchReader). */
-const READING_ONLY = new Set(['reading', 'starKeys'])
+const READING_ONLY = new Set(['reading'])
 const onlyReadingChanged = (before: State['review'], after: State['review']) =>
   (Object.keys(after) as Array<keyof State['review']>).every((key) => READING_ONLY.has(key) || before[key] === after[key])
 

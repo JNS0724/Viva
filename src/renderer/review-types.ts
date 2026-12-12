@@ -1,11 +1,11 @@
 
 
 /** A background task of a topic (history-review.ts ReviewTask). */
-export type ReviewTask = { id: string, createdAt: number, title: string, turns: number, hasFiles: boolean, stars: number }
+export type ReviewTask = { id: string, createdAt: number, title: string, turns: number, hasFiles: boolean }
 
 /** A topic as the history lists it (history-review.ts ReviewTopic). */
 export type ReviewTopic = {
-  id: string, title: string, startedAt: number, lastAt: number, turns: number, hasFiles: boolean, stars: number,
+  id: string, title: string, startedAt: number, lastAt: number, turns: number, hasFiles: boolean,
   cwds: readonly string[], segments: readonly string[], head: string | null, tasks: readonly ReviewTask[],
 }
 
@@ -16,7 +16,7 @@ export type ReaderMessage = SegmentMessage & { segmentId: string }
 export type ReaderRecord = ReportRecord & { segmentId: string }
 
 /**
- * What is read at the top: opened from a hit, a link or a star; `found`, the message it named (its `data-msg`),
+ * What is read at the top: opened from a hit or a link; `found`, the message it named (its `data-msg`),
  * marked while it is open; `notice` when that message itself is not there.
  */
 export type ReviewFocus = { key: string, title: string, at: number | null, head: string | null, found: string | null, notice: string | null }

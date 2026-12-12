@@ -73,8 +73,12 @@ export async function smokeStep<T>(hooks: Pick<SmokeHooks, 'step'>, name: string
 /** What the page code returns; the code is the smoke run's own, so what comes back is what it was written to return. */
 export const run = (win: SmokeWindow, code: string): Promise<any> => win.webContents.executeJavaScript(code)
 export const click = (win: SmokeWindow, id: string) => run(win, `document.getElementById(${JSON.stringify(id)}).click()`)
-/** ⌘N / Ctrl+N: a new topic, the timeline kept above it (there is no button for it). */
-export const newTopic = (win: SmokeWindow) => run(win, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))`)
+/** Clear only the active context and retain history. */
+export const newTopic = (win: SmokeWindow) => run(win, `(() => {
+  document.querySelector('.ctx-chip[aria-expanded="false"]')?.click()
+  document.querySelector('[data-context="clear"]').click()
+  document.querySelector('[data-context="confirm"]').click()
+})()`)
 /** Runtime startup, topic switches, and draft lease handoff are asynchronous; a fixed boot delay is not a readiness signal. */
 export async function submit(win: SmokeWindow, text: string) {
   await until(win, `(async () => {

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openHistoryDb as openRawHistory } from '../src/backend/history-db.ts'
 import { openIndependentHistory as openHistoryDb } from './fixtures/independent-history.ts'
 
-/** 回顾: the topics, the one last talked in first, the background tasks in them, and the messages starred. */
+/** 回顾: the topics, the one last talked in first, the background tasks in them. */
 
 type Db = ReturnType<typeof openHistoryDb>
 type Message = { role: string, text: string, receipt: null | Record<string, unknown>, images?: Array<{ id: string }> }
@@ -111,15 +111,6 @@ test('a topic is read segment after segment, each message with its segment and i
   assert.equal(db.readerOf(b.id), null)
 })
 
-test('starring a message already starred changes nothing, and says so', () => {
-  const { db } = freshDb()
-  const a = segment(db, [user('一'), answer('答')])
-  assert.equal(db.setStar(a.id, 1, true), true)
-  assert.equal(db.setStar(a.id, 1, true), false)
-  assert.equal(db.setStar(a.id, 1, false), true)
-  assert.equal(db.setStar(a.id, 1, false), false)
-})
-
 test('words apart in the search are each looked for: a message has them all, long or short', () => {
   const { db } = freshDb()
   segment(db, [user('报销模板放哪里'), answer('报销用的模板在行政共享盘'), user('周报模板呢')])
@@ -131,43 +122,25 @@ test('words apart in the search are each looked for: a message has them all, lon
   assert.equal(db.searchMessages('报销 模板').every((hit) => Number.isInteger(hit.messageId)), true)
 })
 
-test('a star is kept per message, counted on its topic, and listed with the message it marks', () => {
-  const { db } = freshDb()
-  const a = segment(db, [user('报销模板放哪了'), answer('在 共享盘/行政/报销.xlsx')])
-  db.setStar(a.id, 1, true)
-
-  assert.deepEqual(db.starsIn([a.id, 'other']), [{ segmentId: a.id, seq: 1 }])
-  assert.equal(db.review().topics[0].stars, 1)
-  const [starred] = db.starredMessages()
-  assert.deepEqual([starred.segmentId, starred.seq, starred.role, starred.text, starred.title, starred.deleted], [a.id, 1, 'assistant', '在 共享盘/行政/报销.xlsx', '报销模板放哪了', false])
-
-  db.setStar(a.id, 1, false)
-  assert.deepEqual(db.starsIn([a.id]), [])
-  assert.deepEqual(db.starredMessages(), [])
-})
-
-test('a star on a deleted record is listed as deleted until the record is gone for good, then goes with it', () => {
-  const { db } = freshDb()
-  const a = segment(db, [user('一'), answer('答')])
-  db.setStar(a.id, 1, true)
-  db.save(a, [user('一')])
-  assert.deepEqual(db.starredMessages(), [], 'a message cut off takes its star along')
-
-  const b = segment(db, [user('二')])
-  db.setStar(b.id, 0, true)
-  db.softDelete(b.id)
-  assert.deepEqual(db.starredMessages().map((item) => [item.segmentId, item.deleted]), [[b.id, true]])
-  assert.equal(db.review().topics.some((t) => t.id === b.topicId), false)
-  db.restore(b.id)
-  assert.equal(db.starredMessages()[0].deleted, false)
-  db.softDelete(b.id)
-  db.purgeDeleted({ olderThanMs: 0 })
-  assert.deepEqual(db.starredMessages(), [])
-})
-
-test('a star on a message that does not exist is refused', () => {
-  const { db } = freshDb()
-  assert.throws(() => db.setStar('nope', 0, true), /找不到这条消息/)
+test('removing the legacy stars table preserves messages, search and review across reopen', () => {
+  const sqlite = new DatabaseSync(':memory:')
+  try {
+    const db = openRawHistory({ db: sqlite })
+    const saved = db.save(db.create({ sessionId: 'session' }), [user('报销模板')])
+    sqlite.exec('CREATE TABLE stars (conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER, created_at INTEGER)')
+    sqlite.prepare('INSERT INTO stars VALUES (?, 0, 1)').run(saved.id)
+    for (let i = 0; i < 2; i++) {
+      const reopened = openRawHistory({ db: sqlite })
+      assert.equal(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name = 'stars'").get(), undefined)
+      assert.equal(reopened.searchMessages('报销模板').length, 1)
+      assert.equal(reopened.review().topics.length, 1)
+      assert.equal(reopened.timelineOf(saved.id)[0].text, '报销模板')
+    }
+    db.softDelete(saved.id)
+    assert.equal(db.review().topics.length, 0)
+    db.restore(saved.id)
+    assert.equal(db.review().topics.length, 1)
+  } finally { sqlite.close() }
 })
 
 test('a provisional message keeps its id when its committed text arrives and a new reply gets a new id', () => {
@@ -179,10 +152,8 @@ test('a provisional message keeps its id when its committed text arrives and a n
     const first = idOf(1)
     db.save(a, [user('写首诗'), { ...answer('春眠不觉晓'), key: 'provisional' }])
     assert.equal(idOf(1), first, 'the settled reply retains its provisional identity')
-    db.setStar(a.id, 1, true)
     db.save(a, [user('写首诗'), { ...answer('床前明月光'), key: 'replacement' }])
     assert.notEqual(idOf(1), first)
-    assert.deepEqual(db.starsIn([a.id]), [])
     const before = idOf(1)
     db.save(a, [user('写首诗')])
     db.save(a, [user('写首诗'), { ...answer('白日依山尽'), key: 'last' }])
@@ -190,7 +161,7 @@ test('a provisional message keeps its id when its committed text arrives and a n
   } finally { sqlite.close() }
 })
 
-test('a message named by a link or a star is found where it is now, or said to be missing or deleted', () => {
+test('a message named by a link is found where it is now, or said to be missing or deleted', () => {
   const { db } = freshDb()
   const a = segment(db, [user('写首诗'), answer('春眠不觉晓'), user('再来一首'), answer('床前明月光')])
   const named = db.timelineOf(a.id).find((m) => m.seq === 3)!

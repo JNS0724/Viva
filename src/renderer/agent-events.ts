@@ -24,7 +24,7 @@ export function createAgentEvents({ getState, dispatch, holdTask, afterTurn, cle
     current: () => {
       const state = getState()
       return {
-        pending: state.newTopicPending || state.switching || state.workDir.switching || state.rewind.busy || state.settings.busy,
+        pending: state.switching || state.workDir.switching || state.rewind.busy || state.settings.busy,
         context: { conversationId: state.conversationId ?? state.info.conversationId ?? null, sessionId: state.info.sessionId ?? null },
       }
     },

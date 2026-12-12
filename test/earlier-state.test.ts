@@ -19,12 +19,11 @@ test('archiving a windowed conversation preserves its absolute message seq offse
     messages: [{ role: 'user', text: 'windowed question', receipt: null }],
     savedAt: NOW,
   })
-  const pending = reduce(loaded, { type: 'new_session_pending', at: 10 })
+  const pending = reduce(loaded, { type: 'new_session', at: 10 })
   assert.equal(pending.earlier.segments[0]?.id, 'persisted-old')
   assert.equal(pending.earlier.segments[0]?.messages[0]?.seq, 120)
   assert.equal(pending.conversationId, null)
   assert.equal(pending.historyOffset, 0)
-  assert.equal(pending.newTopicPending, true)
   const paged = reduce(pending, { type: 'earlier_loaded', segments: [{ ...pending.earlier.segments[0]! }], hasMore: false })
   assert.equal(paged.earlier.segments.length, 1, 'later history pages cannot duplicate the archived segment')
 })

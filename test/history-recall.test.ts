@@ -49,7 +49,7 @@ test('a search within days finds only what was said then, each hit with its topi
   assert.match(all, /找到 2 条/)
   const early = await ask({ query: '付款期限', since: '2026-10-01', until: '2026-10-10' })
   assert.match(early, /找到 1 条/)
-  assert.match(early, /话题「审一下合同的付款期限」 · 你：/)
+  assert.match(early, /对话「审一下合同的付款期限」 · 你：/)
   assert.match(early, /read_conversation/)
   assert.doesNotMatch(early, /目录：/)
   db.save(db.create({ sessionId: 's-dir', cwd: '/repo/alpha' }), [said('user', '付款期限改到 15 天')])
@@ -64,7 +64,7 @@ test('reading around a hit gives what was said before and after it, who said it,
   const found = await ask({ query: '对方要', until: '2026-10-10' })
   const link = /原文：(viva:\/\/timeline\/\S+)/.exec(found)![1]
   const read = await ask({ action: 'read', link, around: 2 })
-  assert.match(read, /话题「审一下合同的付款期限」里的 4 条记录/)
+  assert.match(read, /对话「审一下合同的付款期限」里的 4 条记录/)
   assert.match(read, /→ 2026-10-03 10:00 · 你：对方要 60 天/)
   assert.match(read, / 2026-10-03 10:00 · Viva：那就 60 天，违约金按 0\.05% 每天/)
   assert.match(read, /以最后的为准/)

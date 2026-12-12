@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { initialState, reduce } from '../src/renderer/state.ts'
-import { contextShare, rememberedIds, topicBlocks, topicCount, topicStart, topicTitle, turnsOf } from '../src/renderer/topics.ts'
+import { contextShare, rememberedIds, topicBlocks, topicStart, topicTitle, turnsOf } from '../src/renderer/topics.ts'
 import { reachedRecentEnd, RECENT_DAYS } from '../src/renderer/earlier-state.ts'
 
 test('a folded topic is named by its first question, on one line, without the files named after it', () => {
@@ -47,26 +47,14 @@ test('earlier segments group into topics; the one the conversation goes on from 
   assert.deepEqual(fresh.map((block) => block.remembered), [false, false], 'after a new topic, nothing above is remembered')
 })
 
-test('a new topic says where it starts, and can be undone until something is said', () => {
-  assert.deepEqual(topicStart(withTimeline({ parentId: null, startedAt: at(40) })), { kind: 'new', at: at(40), undo: 'd' })
-  const said = withTimeline({ parentId: null, startedAt: at(40) }, [{ id: 'm0', role: 'user', text: '你好' }])
-  assert.equal(topicStart(said).undo, null)
-})
-
-test('going on from the segment just above says nothing; going back to an older topic says which', () => {
+test('only a fresh context has a boundary above it', () => {
+  assert.deepEqual(topicStart(withTimeline({ parentId: null, startedAt: at(40) })), { at: at(40) })
   assert.equal(topicStart(withTimeline({ parentId: 'd' })), null)
-  assert.deepEqual(topicStart(withTimeline({ parentId: 'b' })), { kind: 'back', at: at(0), carried: null })
-  assert.equal(topicStart({ ...initialState }), null, 'nothing above: nothing to say')
+  assert.equal(topicStart(withTimeline({ parentId: 'b' })), null)
+  assert.equal(topicStart(initialState), null)
 })
 
-test('a topic gone on from its saved records in a new session says so, even right under the segment it goes on from', () => {
-  const start = topicStart(withTimeline({ parentId: 'd', carried: 20 }))
-  assert.deepEqual([start?.kind, start?.carried], ['back', 20])
-})
-
-test('the label counts the topic\'s earlier messages and the ones on screen; the share once the agent said it', () => {
-  assert.equal(topicCount(withTimeline({ parentId: 'd' }, [{ id: 'm0' }, { id: 'm1' }])), 6)
-  assert.equal(topicCount(withTimeline({ parentId: null })), 0)
+test('context share is unknown before usage arrives and capped at the limit', () => {
   assert.equal(contextShare(null), null)
   assert.equal(contextShare({ used: 86, size: 100 }), 0.86)
   assert.equal(contextShare({ used: 120, size: 100 }), 1)
@@ -80,9 +68,6 @@ test('a new topic, a change of folder and going back each set where the topic on
 
   const moved = reduce(said, { type: 'workdir_switched', info: initialState.info })
   assert.equal(moved.topic.parentId, 'c1', 'a change of folder goes on from the conversation before')
-
-  const back = reduce(fresh, { type: 'topic_resumed', info: initialState.info, parentId: 'c1', at: 9 })
-  assert.deepEqual([back.topic.parentId, back.topic.startedAt], ['c1', 9])
 
   const opened = reduce(initialState, { type: 'history_loaded', conversationId: 'c2', messages: [{ role: 'user', text: 'x' }], parentId: 'c1', createdAt: 3 })
   assert.deepEqual([opened.topic.parentId, opened.topic.startedAt], ['c1', 3])
