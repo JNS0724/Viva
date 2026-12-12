@@ -54,7 +54,10 @@ export function attachColumnResize(area: HTMLElement, grips: readonly HTMLElemen
     const available = area.clientWidth
     const column = clampColumn(width, available)
     root.style.setProperty('--col', `${column}px`)
-    for (const grip of grips) grip.setAttribute('aria-valuenow', String(column))
+    for (const grip of grips) {
+      grip.hidden = available <= COLUMN.min + COLUMN.margin
+      grip.setAttribute('aria-valuenow', String(column))
+    }
   }
   const reset = () => {
     width = COLUMN.default

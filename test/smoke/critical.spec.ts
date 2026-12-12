@@ -638,4 +638,10 @@ test('task progress stays compact and opens the selected worker', async ({ scena
     await expect(area).toBeHidden()
     console.log('Progress render, 100 iterations', count, metrics)
   }
+  // At high zoom a narrow window no longer has room for either resize grip.
+  const grips = page.locator('.col-grip:visible')
+  await mainWindow.evaluate(win => win.webContents.setZoomFactor(1.5))
+  await expect(grips).toHaveCount(0)
+  await mainWindow.evaluate(win => win.webContents.setZoomFactor(1))
+  await expect(grips).toHaveCount(2)
 })
