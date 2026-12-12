@@ -21,7 +21,6 @@ import { checkMessageFold } from './smoke-message-fold.ts'
 import { checkDoneFace } from './smoke-done-notice.ts'
 import { checkStreamMarkdown } from './smoke-streaming.ts'
 import { checkMarkdownLists } from './smoke-markdown-lists.ts'
-import { checkStarLayouts } from './smoke-star-layout.ts'
 import { checkAnswerExpansion } from './smoke-answer-expansion.ts'
 
 const DRAWER_PARK_AFTER_MS = 2200
@@ -533,7 +532,7 @@ export async function runSmoke(win: SmokeAppWindow, { smokeOut: outDir, smokePha
     if (smokePhase === 'language') problems.push(...await checkLanguage(win, outDir, hooks))
     else if (smokePhase === 'setup') problems.push(...await checkSetup(win, outDir))
     else if (smokePhase === 'relaunch') {
-      problems.push(...await checkRelaunch(win, outDir), ...await checkHistoryPanel(win, outDir), ...await checkMarkdown(win, outDir), ...await checkStarLayouts(win, outDir))
+      problems.push(...await checkRelaunch(win, outDir), ...await checkHistoryPanel(win, outDir), ...await checkMarkdown(win, outDir))
       // Last on this profile: they add questions to the conversation the checks above look at.
       problems.push(...await checkDeskAsk(win, outDir, hooks.desk?.()))
       problems.push(...await checkPictures(win, outDir, hooks.desk?.()))

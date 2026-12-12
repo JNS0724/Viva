@@ -16,7 +16,6 @@ type Replies = {
   'history:list': ReturnType<HistoryDb['list']>,
   'history:delete': ReturnType<HistoryDb['softDelete']>,
   'history:restore': ReturnType<HistoryDb['restore']>,
-  'history:rename': ReturnType<HistoryDb['rename']>,
   'history:pin': ReturnType<HistoryDb['setPinned']>,
   'history:search': ReturnType<HistoryDb['search']>,
   'history:export': { saved: false } | { saved: true, file: string },
@@ -33,7 +32,6 @@ function setup(t: TestContext, { exportPath = null, traceDb, readNativeTrace }: 
   const scheduled: Array<{ fn: () => void, ms: number }> = []
   const switches: Array<string | null> = []
   let conversation = db.create({ sessionId: 'live-1' })
-  let info = { mode: 'live', model: 'V4', sessionId: 'live-1', resumed: false }
   const ipc: Pick<IpcRegistry, 'handle'> = { handle(channel, listener) {
     handlers.set(channel, (...args) => listener({}, ...(args as ChannelArgs<typeof channel>)))
   } }
@@ -42,13 +40,6 @@ function setup(t: TestContext, { exportPath = null, traceDb, readNativeTrace }: 
     dshHome: path.join(dir, 'no-dsh'),
     traceDb, readNativeTrace,
     current: () => conversation,
-    setCurrent: (next) => { conversation = next },
-    agentInfo: () => info,
-    selectSession: async work => work({ select: next => { conversation = next }, switchAgent: async (sessionId) => {
-      switches.push(sessionId)
-      info = { ...info, sessionId: sessionId ?? 'live-new', resumed: sessionId !== null }
-      return info
-    } }),
     chooseExportPath: async () => (exportPath ? path.join(dir, exportPath) : null),
     schedule: (fn, ms) => scheduled.push({ fn, ms }),
   })
@@ -96,18 +87,17 @@ test('delete hides at once and purges after the undo window; restore brings it b
   assert.notEqual(db.get(doomed.id), null, 'a restored conversation survives the scheduled purge')
 })
 
-test('rename, pin, search and export go through to the database', async t => {
+test('pin, search and export go through to the database', async t => {
   const { call, db, dir } = setup(t, { exportPath: 'out.md' })
   const notes = db.save(db.create({}), [question('整理接口联调的待办')])
 
-  await call('history:rename', notes.id, '联调待办')
   await call('history:pin', notes.id, true)
   const results = await call('history:search', '接口联调')
   const exported = await call('history:export', notes.id)
 
-  assert.deepEqual(results.map((r) => [r.title, r.pinned]), [['联调待办', true]])
+  assert.deepEqual(results.map((r) => [r.title, r.pinned]), [['整理接口联调的待办', true]])
   assert.deepEqual(exported, { saved: true, file: path.join(dir, 'out.md') })
-  assert.match(fs.readFileSync(exported.file, 'utf8'), /^# 联调待办\n/)
+  assert.match(fs.readFileSync(exported.file, 'utf8'), /^# 整理接口联调的待办\n/)
   // @ts-expect-error Exercise the handler's refusal of malformed input as well as its static contract.
   await assert.rejects(call('history:search', 42), /invalid/)
 })

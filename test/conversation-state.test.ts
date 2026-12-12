@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { initialConversation, reduceConversation } from '../src/renderer/conversation-state.ts'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { decodeAgentEvent } from '../src/renderer/agent-event-decoder.ts'
-import { topicCount } from '../src/renderer/topics.ts'
 import { threadState } from '../src/renderer/view/tasks-page.ts'
 
 /**
@@ -82,7 +81,7 @@ test('project switches and reconnects keep old messages in history outside the n
     type: 'workdir_switched', info: { ...info, cwd: '/project-a/nested', sessionId: 'session-a-2', conversationId: 'segment-a-2' },
   })
   assert.equal(within.topic.parentId, 'segment-a')
-  assert.equal(topicCount(within), 1)
+  assert.equal(within.earlier.segments[0].messages.length, 1)
   const moved = { ...info, cwd: '/project-b', sessionId: 'session-b', conversationId: 'segment-b', topicId: 'topic-b' }
   const push = decodeAgentEvent({ type: 'workdir', info: moved })
   assert.equal(push?.type, 'workdir')
@@ -92,7 +91,6 @@ test('project switches and reconnects keep old messages in history outside the n
     assert.equal(next.conversationId, 'segment-b')
     assert.equal(next.topic.parentId, null)
     assert.deepEqual(next.messages, [])
-    assert.equal(topicCount(next), 0)
     assert.deepEqual(next.earlier.segments.map(segment => segment.id), ['segment-a'])
   }
   const loaded = reduce(initialState, { type: 'history_loaded', conversationId: 'segment-a', messages: [{ role: 'user', text: '查一下' }] })

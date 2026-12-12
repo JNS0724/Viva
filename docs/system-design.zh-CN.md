@@ -112,7 +112,7 @@ flowchart TB
 
 | 文件 | 内容 | 谁写 | 事件 |
 | --- | --- | --- | --- |
-| `app.db` | `app_events`、`meta`；定时（`schedules`，以及还没跑完的 `schedule_runs`）；历史（`conversations`、`messages` 及全文索引、`stars`）；留给下次启动的后台任务（`background_tasks`）；还要在外面做的事（`effects`，§11.4）；对话里的结果记录（`report_records`，§11.5）；主对话的请求、决策和动作（`routing_requests`、`routing_decisions`、`routing_actions`，见[路由设计](agent-routing-design.zh-CN.md)第 12 节） | 后端 | 和写入在同一个事务里 |
+| `app.db` | `app_events`、`meta`；定时（`schedules`，以及还没跑完的 `schedule_runs`）；历史（`conversations`、`messages` 及全文索引）；留给下次启动的后台任务（`background_tasks`）；还要在外面做的事（`effects`，§11.4）；对话里的结果记录（`report_records`，§11.5）；主对话的请求、决策和动作（`routing_requests`、`routing_decisions`、`routing_actions`，见[路由设计](agent-routing-design.zh-CN.md)第 12 节） | 后端 | 和写入在同一个事务里 |
 | `memory/memory.db` | 核验过的原文与版本、文档目录和来源映射、操作与变更回执、停用和遗忘记录、daily/dream 工作、检索索引及文件清理回执 | 记忆插件持有的 Node owner | 提交后通过宿主通道通知 Viva，供记忆页刷新 |
 | `memory/memory-files/` | 会话记录、`daily/` 笔记与日索引、`digest/` Markdown 文档 | Node 文件适配器，经文档 journal 写入 | journal 协调文件发布与 SQLite 回执，崩溃后恢复 |
 | `trace.db` | 每轮的“过程”：工具调用、思考和每次模型调用的完整提示词 | 过程插件（dsh 进程） | 无 |

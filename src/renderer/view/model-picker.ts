@@ -50,7 +50,7 @@ export function renderModelPicker(dom: { modelArea: HTMLElement, modelBtn: HTMLB
   // No agent yet (setup state): there is nothing to choose from, so the switcher is not shown at all.
   dom.modelArea.hidden = info.mode === 'setup'
   const hasChoices = (info.models?.length ?? 0) > 0
-  const disabled = !hasChoices || isBusy(state) || state.switching || state.newTopicPending
+  const disabled = !hasChoices || isBusy(state) || state.switching
   const effort = effortName(info)
   dom.modelBtn.disabled = disabled
   dom.modelBtn.title = isBusy(state) ? t("model-picker.you.can.switch.models.after.this.turn") : t("model-picker.switch.model.and.reasoning.effort")

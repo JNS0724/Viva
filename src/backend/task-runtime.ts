@@ -1,3 +1,4 @@
+import { createTaskProgress, type SummarizeProgress } from './task-progress.ts'
 import { randomUUID } from 'node:crypto'
 import { emitDiagnostic, emitDiagnosticFailure, withDetachedOperation, withOperation } from '../diagnostics/node/context.ts'
 import { t } from '../shared/i18n/translate.ts'
@@ -141,6 +142,8 @@ export interface TaskRuntimeDeps {
   current: () => Conversation
   agentInfo: () => { mode?: string, model?: string }
   agent: TaskAgent
+  summariesEnabled?: () => boolean
+  summarizeProgress?: SummarizeProgress
   /** Timers for saving what tasks say along the way (tests pass their own). */
   timers?: Pick<TaskWordsDeps, 'later' | 'cancel'>
   /** What a task held still waits on the user for (acp-bridge.ts taskWaits), for a window that opens meanwhile. */
@@ -177,7 +180,7 @@ export type TaskPush = { type: 'task_snapshot', taskId: string, snapshot: Window
 
 type PendingEnd = { runId: string, event: Record<string, unknown>, timer?: unknown }
 
-export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, agent, timers = {},
+export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, agent, summarizeProgress, summariesEnabled, timers = {},
   waitsOf = () => ({ permissions: [], questions: [] }), stepsOf = () => [], apply = NO_EVENTS, publish = () => {}, onEnd = () => {}, effects = null,
   now = Date.now, timezone = () => DAILY_MEMORY_DEFAULTS.timezone, newRunId = randomUUID }: TaskRuntimeDeps) {
   const later = timers.later ?? setTimeout
@@ -196,11 +199,31 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
   /** taskId → what the run a change begins starts with, for the snapshot that goes out once it commits. */
   let openings = new Map<string, TaskOpening>()
   const seqOf = (taskId: string) => seqs.get(taskId) ?? 0
+  const progress = createTaskProgress(summarizeProgress, (taskId, runId) => {
+    const snapshot = registry.progressSnapshot(taskId, runId)
+    if (snapshot && !disposed && !pendingEnds.has(taskId)) sendSnapshot(snapshot)
+  }, { enabled: summariesEnabled })
+  function sendSnapshot(snapshot: TaskSnapshot, opening?: TaskOpening) {
+    const { taskId, runId, status } = snapshot
+    if (opening || (status !== 'running' && status !== 'waiting')) progress.drop(taskId)
+    const line = status === 'running' ? progress.text(taskId, runId) : undefined
+    publish({ type: 'task_snapshot', taskId, snapshot: { ...snapshot, taskSeq: seqOf(taskId),
+      ...(line ? { progress: line } : {}), ...(opening ? { opening } : {}) } })
+  }
   /** A piece of a task's stream to the window, numbered; the run it is of. */
   function pushPiece(taskId: string, runId: string, event: Record<string, unknown>) {
     const taskSeq = seqOf(taskId) + 1
     seqs.set(taskId, taskSeq)
+    const update = event.type === 'task_update' && event.update && typeof event.update === 'object'
+      ? event.update as Record<string, unknown> : null
+    if (update && 'progressTurn' in update) {
+      const { progressTurn: _private, ...visible } = update
+      event = { ...event, update: visible }
+    }
     publish({ ...event, type: String(event.type), taskId, runId, taskSeq })
+    if (update && !disposed && !pendingEnds.has(taskId) && registry.runOf(taskId) === runId) {
+      progress.accept(taskId, runId, taskSeq, update)
+    }
   }
   const readQuestion = (taskId: string): PendingTaskQuestion | null => {
     const first = waitsOf(taskId).questions[0]
@@ -234,7 +257,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
         ...(snapshot.status === 'error' ? { outcome: 'failed', reason: 'unknown_error' } as const : {}) })
       const opening = openings.get(snapshot.taskId)
       if (opening) openings = new Map([...openings].filter(([id]) => id !== snapshot.taskId))
-      publish({ type: 'task_snapshot', taskId: snapshot.taskId, snapshot: { ...snapshot, taskSeq: seqOf(snapshot.taskId), ...(opening ? { opening } : {}) } })
+      sendSnapshot(snapshot, opening)
     }
   }
   /** What a run a change begins starts with: on its snapshot, once the change commits. */
@@ -706,7 +729,6 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     if (tasks.has(snapshot.taskId)) tasks.set(snapshot.taskId, nextEntry)
 
     const saved = storeGet(snapshot.taskId)
-    const hostTitle = typeof entry.next === 'string' ? (db.conversationMeta(entry.next)?.title || null) : null
     const verifiedOutput = resultFromTerminal ? null : fullOutputOf(snapshot.taskId)
     const reportOutput = terminalMessage ?? (resultFromTerminal ? snapshot.resultPreview : (verifiedOutput?.text ?? ''))
     const persistedTranscript = !resultFromTerminal
@@ -721,9 +743,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       ...(effectiveModel ? { model: effectiveModel } : {}),
       host: typeof entry.next === 'string' ? entry.next : null, output: windowedOutput.text,
       ...(windowedOutput.truncated ? { outputTruncated: true } : {}), token: randomUUID().replaceAll('-', ''),
-      // Its background, for a note given while the conversation is on another topic.
       request: typeof entry.words === 'string' ? entry.words.slice(0, REQUEST_CHARS) : '',
-      topic: hostTitle,
       startedAt: typeof entry.startedAt === 'number' ? entry.startedAt : null, by: entry.by === 'agent' || entry.by === 'user' ? entry.by : null,
       ...(branches.length ? { branches } : {}) }
     effects?.queue(REPORT, reportId(snapshot.taskId, snapshot.runId), report, now() + GATHER_MS)
@@ -738,6 +758,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       store.remove(taskId)
       registry.remove(taskId)
     })
+    progress.drop(taskId)
     letEndGo(taskId)
     unconfirmedStops.delete(taskId)
     notifyTurnSettled(taskId)
@@ -788,6 +809,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
         ...(entry.worktrees?.length ? { worktrees: entry.worktrees } : {}),
       }
       if (status === 'running' || status === 'waiting') {
+        const line = status === 'running' && entry.runId ? progress.text(entry.id, entry.runId) : undefined
         const waits = waitsOf(entry.id)
         const withArrival = (value: unknown, kind: 'p' | 'q', field: 'requestId' | 'questionId') => {
           if (!value || typeof value !== 'object') return value
@@ -795,7 +817,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
           const arrival = waitArrivals.get(`${kind}:${wait[field]}`)
           return arrival?.taskId === entry.id ? { ...wait, requestedAt: arrival.at } : value
         }
-        return { task: restoredSummary(entryWithModel), status, endedAt: null, startedAt: stands?.startedAt ?? entry.startedAt ?? null, messages,
+        return { task: restoredSummary(entryWithModel), status, ...(line ? { progress: line } : {}), endedAt: null, startedAt: stands?.startedAt ?? entry.startedAt ?? null, messages,
           waits: { permissions: waits.permissions.map(wait => withArrival(wait, 'p', 'requestId')),
             questions: waits.questions.map(wait => withArrival(wait, 'q', 'questionId')) }, tools: registry.activeTools(entry.id), ...mark, ...lifecycle }
       }
@@ -1353,7 +1375,12 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     const activeThreadId = topicForTask(activeEntry.next, kept.segmentId)
     if (!isEnded(kept) && attached.has(targetId) && dispatch.threadOwner === 'caller') {
       const callerThreadId = dispatch.callerTopicId ?? topicForTask(dispatch.callerConversationId, kept.segmentId)
-      if (callerThreadId !== activeThreadId) {
+      // A context clear leaves the task in its original memory thread. Only the current
+      // host in the same known workspace can add to that run across context boundaries.
+      const caller = current()
+      const sameWorkspace = activeEntry.next && caller.id === dispatch.callerConversationId &&
+        caller.cwd && caller.cwd === kept.cwd && caller.cwd === db.conversationMeta(activeEntry.next)?.cwd
+      if (callerThreadId !== activeThreadId && !sameWorkspace) {
         throw new Error(t('main.task-ipc.busy.in.other.topic'))
       }
     }
@@ -1527,6 +1554,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     if (event.stopUnconfirmed === true) unconfirmedStops.add(taskId)
     else unconfirmedStops.delete(taskId)
     const pending: PendingEnd = { runId, event }
+    progress.drop(taskId)
     pendingEnds.set(taskId, pending)
     endRun(taskId, pending, 0)
   }
@@ -1576,6 +1604,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
    * already is not: that end is still kept, on its next try.
    */
   function gone() {
+    progress.clear()
     taskWords.flush()
     attached = new Set()
     unconfirmedStops.clear()
@@ -1606,8 +1635,10 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
   }
 
   return {
+    resetProgress: progress.reset,
     dispose() {
       disposed = true
+      progress.clear()
       notifyTurnSettled()
       for (const [taskId, pending] of pendingEnds) {
         if (pending.timer !== undefined) cancel(pending.timer)

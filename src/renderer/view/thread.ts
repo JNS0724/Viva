@@ -528,12 +528,23 @@ export function renderThread(container: HTMLElement, state: ThreadView, handlers
   const cards = new Map(cardedTasks(state).map((task) => [task.id,
     part(`task:${task.id}`, taskCardInputs(task, now), () => taskCard(task, handlers, now))]))
   const anchors = restoredTaskAnchors(state)
-  const takeCards = (ids: readonly (string | undefined)[]) => ids.flatMap((id) => {
-    const card = id ? cards.get(id) : undefined
-    if (!card || !id) return []
-    cards.delete(id)
-    return Array.isArray(card) ? card : [card]
-  })
+  const takeCards = (ids: readonly (string | undefined)[]) => {
+    const items = ids.flatMap((id) => {
+      const card = id ? cards.get(id) : undefined
+      if (!card || !id) return []
+      cards.delete(id)
+      return Array.isArray(card) ? card : [card]
+    })
+    // Group only records sharing this anchor. Keep interrupted recovery buttons visible.
+    if (items.length < 2 || !items.every(item => item instanceof HTMLElement && item.classList.contains('task-card'))) return items
+    const key = 'task-group:' + JSON.stringify(ids)
+    const group = part(key, [items.length], () => h('details', { class: 'task-group' },
+      h('summary', { class: 'task-line' }, h('span', { 'aria-hidden': 'true', text: '↗' }),
+        t('task.progress.group', { count: items.length }), h('span', { 'aria-hidden': 'true', text: '›' })),
+      h('div'))) as HTMLElement
+    reconcileChildren(group.lastElementChild as HTMLElement, items as HTMLElement[])
+    return [group]
+  }
   const hostedBy = (i: number) => takeCards([state.messages[i].taskId, ...(state.messages[i].cardsAfter ?? []),
     ...anchors.filter(anchor => anchor.at === offset + i + 1).map(anchor => anchor.taskId)])
   // The cards of messages not drawn stay in sight, at the top of what is.

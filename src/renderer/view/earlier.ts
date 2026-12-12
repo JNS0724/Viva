@@ -1,9 +1,7 @@
 import { onLocaleChange, localeRevision } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { reachedRecentEnd } from '../earlier-state.ts'
-import { earlierRowsBySegment, formatListTime, workspaceName, type EarlierRow } from '../selectors.ts'
-import { isBusy } from '../state.ts'
-import { rowPlace } from '../stars.ts'
+import { earlierRowsBySegment, rowPlace, formatListTime, workspaceName, type EarlierRow } from '../selectors.ts'
 import { topicBlocks, topicStart, topicTitle, turnsOf } from '../topics.ts'
 import { h } from './dom.ts'
 import { markMessage, pastMessageView } from './thread.ts'
@@ -17,13 +15,10 @@ import { reconcileChildren } from './reconcile.ts'
  * starts, a line says so. More comes in when the user scrolls up to the top, or asks for it with the button there.
  */
 let NEW_TOPIC_NOTE = t("earlier.the.assistant.starts.here.without.the.content")
-let BACK_NOTE = t("earlier.the.assistant.continues.that.topic.without.the")
 /** Its own session gone: a new conversation, the topic's latest turns going with the first question as records. */
-const carriedNote = (turns: number) => t("topic.carried.context", { p0: turns })
 
 type RowOf<K extends EarlierRow['kind']> = Extract<EarlierRow, { kind: K }>
 type TopicBlock = ReturnType<typeof topicBlocks>[number]
-type Options = { now: number, busy: boolean }
 
 function workdirLine(row: RowOf<'workdir'>) {
   return h('div', { class: 'timeline-workdir', role: 'separator', title: row.cwd },
@@ -86,10 +81,10 @@ function openedRows(rows: readonly EarlierRow[], handlers: Handlers, cachedRows:
 
 /**
  * An earlier topic the assistant no longer has: folded to one line (its first question, how many turns, when),
- * opened in place; 回到这个话题 takes it up again from its last segment. Folded, its messages are not drawn: they are
+ * opened in place for reading. Folded, its messages are not drawn: they are
  * drawn when it is first opened (by hand, or by openEarlierRow to show a message in it).
  */
-function oldTopic(block: TopicBlock, build: () => View[], handlers: Handlers, { now, busy }: Options) {
+function oldTopic(block: TopicBlock, build: () => View[], now: number) {
   const messages = messagesOf(block)
   const title = topicTitle(messages)
   const when = topicTime(block.at, now)
@@ -108,14 +103,6 @@ function oldTopic(block: TopicBlock, build: () => View[], handlers: Handlers, { 
       h('b', { class: 'topic-title', text: title }),
       // The day is on the line above it; the line itself says when in the day.
       h('span', { class: 'topic-meta mono', text: t("topic.turns.time", { p0: turnsOf(messages), p1: new Date(block.at ?? 0).toTimeString().slice(0, 5) }) }),
-      h('button', {
-        class: 'topic-back', type: 'button', disabled: busy, title: busy ? t("earlier.wait.for.this.turn.to.finish.before") : null, text: t("earlier.return.to.this.topic"),
-        onClick: (event: MouseEvent) => {
-          // A button in the folded line: it takes the topic up, it does not open or close it.
-          event.preventDefault()
-          handlers.resumeTopic(block.segments.at(-1)?.id)
-        },
-      }),
       h('span', { class: 'topic-chevron', 'aria-hidden': 'true' })),
     body) as HTMLDetailsElement
   fillers.set(fold, fill)
@@ -147,35 +134,21 @@ export function openEarlierRow(container: HTMLElement, msgId: string): HTMLEleme
 /** The day a folded topic began stays outside it, so the folded lines still read by day. */
 const leadingDay = (rows: readonly EarlierRow[]) => (rows[0]?.kind === 'day' ? 1 : 0)
 
-/** Where the topic on screen starts: a new one (undoable until something is said), or back to an earlier one. */
-function startLine(start: ReturnType<typeof topicStart>, handlers: Handlers, { now, busy }: Options): View[] {
+function startLine(start: ReturnType<typeof topicStart>, now: number): View[] {
   if (!start) return []
   const when = topicTime(start.at, now)
-  if (start.kind === 'back') {
-    const note = start.carried === null ? BACK_NOTE : carriedNote(start.carried)
-    return [h('div', { class: 'topic-start', role: 'separator' }, t("topic.return.timestamp", { p0: when })), h('div', { class: 'topic-note', text: note })]
-  }
   return [
-    h('div', { class: 'topic-start', role: 'separator' }, t("earlier.new.topic"), when ? h('time', { text: when }) : null,
-      start.undo ? h('button', { class: 'topic-back', type: 'button', disabled: busy, text: t("memory-actions.undo"), onClick: () => handlers.resumeTopic(start.undo) }) : null),
+    h('div', { class: 'topic-start', role: 'separator' }, t('context.reset'), when ? h('time', { text: when }) : null),
     h('div', { class: 'topic-note', text: NEW_TOPIC_NOTE }),
   ]
 }
 
 /**
  * @param state the renderer state (its `earlier` slice, the topic and the current directory)
- * @param handlers loadEarlier, and resumeTopic (segmentId)
+ * @param handlers loadEarlier, and history navigation
  */
 type BlockView = { inputs: unknown[], views: View[] }
 const earlierViews = new WeakMap<HTMLElement, { inputs: unknown[], nodes: (Node | string)[], blocks: Map<string, BlockView>, rows: WeakMap<EarlierRow, View> }>()
-
-export function updateEarlierControls(container: HTMLElement, state: State) {
-  const busy = isBusy(state) || state.switching
-  for (const button of container.querySelectorAll<HTMLButtonElement>('.topic-back')) {
-    button.disabled = busy
-    button.title = busy ? t("earlier.wait.for.this.turn.to.finish.before") : ''
-  }
-}
 
 export function renderEarlier(container: HTMLElement, state: State, handlers: Handlers, now = Date.now()) {
   const recentEnd = reachedRecentEnd(state.earlier, now)
@@ -191,8 +164,7 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
       const label = state.earlier.loading ? t("earlier.loading") : t("earlier.earlier.conversations")
       if (cached.nodes[0].textContent !== label) cached.nodes[0].textContent = label
     }
-    reconcileChildren(container, [...cached.nodes, ...startLine(topicStart(state), handlers, { now, busy: isBusy(state) || state.switching })].filter((view): view is Node | string => Boolean(view)))
-    updateEarlierControls(container, state)
+    reconcileChildren(container, [...cached.nodes, ...startLine(topicStart(state), now)].filter((view): view is Node | string => Boolean(view)))
     return
   }
   const { earlier } = state
@@ -203,7 +175,6 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
   const grouped: ReadonlyArray<EarlierRow>[] = blocks.map(block => block.segments.length === 1
     ? (bySegment.get(block.segments[0].id) ?? [])
     : block.segments.flatMap(segment => bySegment.get(segment.id) ?? []))
-  const options = { now, busy: isBusy(state) || state.switching }
   // Scrolling up reads back the recent part only; what is older is read in 回顾 (view/review.ts), by day.
   const more = !earlier.hasMore || earlier.segments.length === 0 ? null
     : reachedRecentEnd(earlier, now)
@@ -224,14 +195,14 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
     const day = leadingDay(grouped[i])
     const views = hit ? previous.views : block.remembered
       ? cachedRows(grouped[i])
-      : [...cachedRows(grouped[i].slice(0, day)), oldTopic(block, () => openedRows(grouped[i].slice(day), handlers, cachedRows, block), handlers, options)]
+      : [...cachedRows(grouped[i].slice(0, day)), oldTopic(block, () => openedRows(grouped[i].slice(day), handlers, cachedRows, block), now)]
     blockCache.set(key, { inputs, views })
     return views
   })
   container.hidden = !hasRows
   const nodes = [more, ...views, ...rowViews(tail, handlers)].filter((view): view is Node | string => Boolean(view))
   earlierViews.set(container, { inputs, nodes, blocks: blockCache, rows: rowCache })
-  reconcileChildren(container, [...nodes, ...startLine(topicStart(state), handlers, options)].filter((view): view is Node | string => Boolean(view)))
+  reconcileChildren(container, [...nodes, ...startLine(topicStart(state), now)].filter((view): view is Node | string => Boolean(view)))
   if (opened?.size) {
     for (const fold of container.querySelectorAll<HTMLDetailsElement>('details.topic-old')) {
       if (!opened.has(fold.dataset.segments)) continue
@@ -239,10 +210,8 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
       fillers.get(fold)?.()
     }
   }
-  updateEarlierControls(container, state)
 }
 
 onLocaleChange(() => {
   NEW_TOPIC_NOTE = t("earlier.the.assistant.starts.here.without.the.content")
-  BACK_NOTE = t("earlier.the.assistant.continues.that.topic.without.the")
 })

@@ -43,15 +43,14 @@ export async function checkLanguage(win: SmokeAppWindow, outDir: string, hooks: 
     const { setLocale, getLocale } = await import('../shared/i18n/locale.js');
     const { initialState, reduce } = await import('./state.js');
     const { renderTasksPage } = await import('./view/tasks-page.js');
-    const { renderResumeDialog } = await import('./view/resume-dialog.js');
+    const { renderTopicLabel } = await import('./view/topic-label.js');
     const { reviewView } = await import('./view/review.js');
     const { renderEarlier, openEarlierRow } = await import('./view/earlier.js');
     const original = getLocale();
-    const dock = document.createElement('div'), dialog = document.createElement('div');
+    const dock = document.createElement('div'), controls = document.createElement('div');
     const handlers = new Proxy({}, { get: () => () => {} });
     const taskState = reduce(initialState, {type:'task_snapshot',snapshot:{taskId:'language-test',runId:'run-1',title:'User 标题',status:'running',currentAction:null,waitingFor:null,startedAt:1,updatedAt:1,endedAt:null,resultPreview:'',revision:1,taskSeq:0,opening:{words:'User text',task:{id:'language-test',title:'User 标题',words:'User text'},hostSession:null}}});
     const state = { ...reduce(taskState, { type: 'tasks_page_open', taskId: 'language-test' }), review: { ...initialState.review, loaded: true, hasMore: false } };
-    const asked = { stage: 'gone', segmentId: 'language-test', cwd: '/user/资料' };
     const earlier = document.createElement('div');
     const earlierState = { ...state, earlier: { segments: [{ id: 'old', parentId: null, cwd: '/user/资料', createdAt: 1000,
       messages: [{ seq: 0, role: 'user', text: 'Original 原文', at: 1000 }] }], hasMore: false, loading: false } };
@@ -60,25 +59,30 @@ export async function checkLanguage(win: SmokeAppWindow, outDir: string, hooks: 
       for (const locale of ['en', 'zh-CN', 'en']) {
         setLocale(locale);
         renderTasksPage(dock, state, handlers, 60000);
-        renderResumeDialog(dialog, asked, handlers);
+        renderTopicLabel(controls, { ...state, usage: null, topic: { ...state.topic, menu: true } }, handlers, { ready: true, busy: false });
+        if (!controls.querySelector('.ctx-chip').textContent.includes('—%') || controls.querySelector('.ctx-bar i') || controls.querySelector('.ctx-menu-info > .mono')) throw Error('Unknown usage must not display an estimate');
+        renderTopicLabel(controls, { ...state, usage: { used: 8000, size: 10000 }, topic: { ...state.topic, menu: true } }, handlers, { ready: true, busy: true });
+        const chip = controls.querySelector('.ctx-chip[data-tone="full"]');
+        if (!chip?.textContent.includes('8K / 10K') || !chip.textContent.includes('80%')) throw Error('Context button should show token counts and percentage');
+        if (controls.querySelectorAll('.ctx-item:disabled').length !== 2 || !controls.textContent.includes('8,000 / 10,000')) throw Error('Context usage or busy state mismatch');
         renderEarlier(earlier, earlierState, handlers, 60000);
         if (!results.length) openEarlierRow(earlier, 'old-0');
         const review = document.createElement('div');
         review.replaceChildren(...reviewView(state, handlers, 60000).flat(Infinity).filter(Boolean));
-        results.push({ locale, dock: dock.textContent, dialog: dialog.textContent, review: review.textContent,
+        results.push({ locale, dock: dock.textContent, controls: controls.textContent, review: review.textContent,
           opened: earlier.querySelector('details.topic-old')?.open, original: earlier.querySelector('[data-msg="old-0"]')?.textContent });
       }
-    } finally { setLocale(original); renderResumeDialog(dialog, null, handlers); }
+    } finally { setLocale(original); }
     return results;
   })()`)
   for (const view of mergedViews) {
-    if (!view.dock.includes('User 标题') || !view.dialog.includes('/user/资料')) problems.push('Merged views changed user content')
+    if (!view.dock.includes('User 标题')) problems.push('Merged views changed user content')
     if (!view.opened || !view.original?.includes('Original 原文')) problems.push('Language switching collapsed an open earlier topic')
     const expected = view.locale === 'en'
-      ? ['Background', 'Continue with records', 'Bookmarks']
-      : ['后台', '用记录接着聊', '收藏']
-    if (!view.dock.includes(expected[0]) || !view.dialog.includes(expected[1]) || !view.review.includes(expected[2])) {
-      problems.push('Merged tasks page, resume dialog or review kept stale language: ' + view.locale)
+      ? ['Background', 'Clear context', 'With files']
+      : ['后台', '清空上下文', '带文件']
+    if (!view.dock.includes(expected[0]) || !view.controls.includes(expected[1]) || !view.review.includes(expected[2])) {
+      problems.push('Merged tasks page, context controls or review kept stale language: ' + view.locale)
     }
   }
   const after = await run(win, `window.agent.getInfo()`)

@@ -10,7 +10,7 @@ import { testLevels, type TestLevel } from './test-levels.ts'
 const ROOT = path.resolve(import.meta.dirname, '..')
 const CONTRACTS = /^(?:ipc-contract|window-api|module-boundaries)\.test\.(?:js|ts)$/
 const FEATURES = {
-  conversation: /^(?:renderer-initialization\.|conversation-|composer-draft\.|message-quote\.|foreground-history\.|new-topic-|topic-|history(?:[.-])|resume-|rewind-|work-?dir(?:[.-])|workdir-|waits-|handoff-|text-submit-|assistant-stream|host-stream|report-records|state\.|secret-state\.|agent-events\.|topics\.)/,
+  conversation: /^(?:renderer-initialization\.|conversation-|composer-draft\.|message-quote\.|foreground-history\.|context-|topic-|history(?:[.-])|resume-|rewind-|work-?dir(?:[.-])|workdir-|waits-|handoff-|text-submit-|assistant-stream|host-stream|report-records|state\.|secret-state\.|agent-events\.|topics\.)/,
   runtime: /^(?:diagnostics[.-]|session-timing|browser-runtime|dsh-|host-stream|malformed-tool-json|fresh-sessions|stream-runtime|stop-in-time|tool-call-budget|prewarm-runtime|mcp-bridge|mcp-manager|images-bridge|config-channel|questions(?:[.-])|(?:permission|questions|fork|stream|steer|worktree)-plugin|worktree-guard|tasks-bridge|backend-wire|backend-keeper|question-desk|mcp-import|codex-mcp|fake-dsh|trace-(?:model-calls|v3)|(?:config|policy|trace)-plugin)/,
   tasks: /^(?:tasks?(?:[.-])|session-model-badges\.|work-list\.|worktree-|schedule(?:s|[.-])|unattended-|report-records|steer-reports|waits-|handoff-|event-core|effects|side-effects|agent-events|proposal-state|proposal-draft|source-report-registration)/,
   architecture: /^(?:module-boundaries|backend-boundary|backend-wire(?:-timing)?|main-modules|ipc-contract|window-api|smoke-isolation|smoke-diagnostics|smoke-fixtures|smoke-layout|ci-check|test-feature)\.test\.(?:js|ts)$/,
@@ -19,7 +19,7 @@ const FEATURES = {
   capabilities: /^(?:capabilit|extensions[.-]|plugins?[.-]|app-plugins[.-]|import-flow[.-]|config-actions[.-]|commands[.-])/,
   files: /^(?:file(?:s[.-]|-access)|workspace-files[.-]|attachments[.-]|image-(?:ipc|store)[.-]|paste[.-]|csv[.-]|remove-tree[.-])/,
   memory: /^(?:remote-)?memory[.-]/,
-  rendering: /^(?:column-resize|earlier-(?:row|state)|frame|full-screen|hub-state|island-(?:desk-card|dom|view)|done-notice|long-answer|markdown|prompt-card|reader-control|reconcile|renderer-(?:css|hotpaths)|review-(?:actions|state)|scroll-follow|selectors|settings-view|stars|theme|timeline-search|turn-rail|ui-polish|user-error)\.test\.(?:js|ts)$/,
+  rendering: /^(?:column-resize|earlier-(?:row|state)|frame|full-screen|hub-state|island-(?:desk-card|dom|view)|done-notice|long-answer|markdown|prompt-card|reader-control|reconcile|renderer-(?:css|hotpaths)|review-(?:actions|state)|scroll-follow|selectors|settings-view|theme|timeline-search|turn-rail|ui-polish|user-error)\.test\.(?:js|ts)$/,
   storage: /^(?:app-db|envelope|journal|preferences|settings|history-db|task-store)\.test\.(?:js|ts)$/,
   i18n: /^i18n[.-]/,
   shell: /^(?:desk-(?:island|place)|island-main|theme|tray|window-options)\.test\.(?:js|ts)$/,

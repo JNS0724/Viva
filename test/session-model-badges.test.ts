@@ -472,11 +472,11 @@ test('background task captures assigned and upgraded models, persists across res
     assert.match(pageContainer.querySelector('.tp-head .session-model')?.textContent ?? '', /模型glm-4\.6v/)
     assert.equal(pageContainer.querySelector('.tp-row .session-model-tag')?.textContent, 'glm-4.6v')
 
-    // Inline conversation task card shows model tag without polluting .task-line-text.
+    // Model identity stays on the task page, outside the launch record.
     const cardBeforeInputs = taskCardInputs(state.tasks.list[0]!, 2100)
     const cardNode = taskCard(state.tasks.list[0]!, handlers, 2100) as unknown as FakeElement
-    assert.equal(cardNode.querySelector('.session-model-tag')?.textContent, 'glm-4.6v')
-    assert.notDeepEqual(cardBeforeInputs, taskCardInputs({ ...state.tasks.list[0]!, model: 'glm-5' }, 2100))
+    assert.equal(cardNode.querySelector('.session-model-tag'), null)
+    assert.deepEqual(cardBeforeInputs, taskCardInputs({ ...state.tasks.list[0]!, model: 'glm-5' }, 2100))
 
     // 3. Task finishes: model is persisted in StoredTask, ReportPayload, and reportRecord DOM.
     runtime.dsh.receive({ type: 'task_end', taskId: 'task-1', stopReason: 'end_turn' })
@@ -787,9 +787,9 @@ test('long model IDs keep dedicated sidebar lines, stacked detail headers, and f
     assert.equal(taskRowStanding.textContent, '在后台 · 1 分钟')
     assert.doesNotMatch(taskRowStanding.textContent, /读取文件/, 'sidebar task row omits volatile current step')
 
-    // Inline conversation task card omits volatile current step so model tag and elapsed time stay readable.
+    // A launch record omits the live step and elapsed time.
     const inlineCard = taskCard(task, handlers, 62_000) as unknown as FakeElement
-    assert.equal(inlineCard.querySelector('.task-line-text')?.textContent, '已 1 分钟')
+    assert.match(inlineCard.textContent, /已转入后台/)
     assert.deepEqual(
       taskCardInputs(task, 62_000),
       taskCardInputs({ ...task, now: '运行测试' }, 62_000),

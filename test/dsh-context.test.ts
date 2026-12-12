@@ -186,7 +186,7 @@ test('a cold MCP reattachment publishes the reconciled context before its next f
     setInfo: value => { view = value },
     isBusy: () => false,
     folderExists: () => true,
-    selectedModel: () => null,
+    flushHistory: () => true,
     changed: () => {},
   })
   sessions.open(process.cwd())

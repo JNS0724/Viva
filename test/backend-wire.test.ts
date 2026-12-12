@@ -100,7 +100,7 @@ test('an answer reaches the page only after what the backend pushed before it, e
   const late = { ...remote, listen: (listener: (call: HostCall) => void) => remote.listen((call) => { setTimeout(() => listener(call), 200) }) }
   const server = createRpcServer({
     token: TOKEN,
-    channels: new Map([['history:rename', { kind: 'handle' as const, listener: () => { remote.host.window.send({ type: 'history_renamed', seq: 0 }); return 'renamed' } }]]),
+    channels: new Map([['agent:set-config', { kind: 'handle' as const, listener: () => { remote.host.window.send({ type: 'history_renamed', seq: 0 }); return 'renamed' } }]]),
     controls: {}, remote: late, since: () => [], image: () => new Response(null, { status: 404 }),
   })
   const port = await server.listen()
@@ -110,7 +110,7 @@ test('an answer reaches the page only after what the backend pushed before it, e
   const stop = connection.listen({ host: (call) => { pushed.push(String((call.args[0] as { type: string }).type)) }, ended: () => {} })
   t.after(stop)
   const started = Date.now()
-  assert.equal(await connection.rpc('history:rename', ['c1', '新标题']), 'renamed')
+  assert.equal(await connection.rpc('agent:set-config', ['c1', '新标题']), 'renamed')
   assert.deepEqual(pushed, ['history_renamed'], 'the push came first')
   assert.ok(Date.now() - started >= 150, 'the answer waited for it')
 })

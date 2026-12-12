@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { initialState, reduce } from '../src/renderer/state.ts'
 import { begunEarlier, readOn, reviewDays, topicKey, type ReviewTopic } from '../src/renderer/review-state.ts'
 
-/** 回顾: the topics by day of when each was last talked in; filtered, read in place, opened from a link, starred. */
+/** 回顾: the topics by day of when each was last talked in; filtered, read in place, opened from a linkred. */
 
 const at = (day: number, hour = 9) => new Date(2026, 9, day, hour).getTime()
 const topic = (id: string, fields: Partial<ReviewTopic> = {}): ReviewTopic => ({
-  id, title: id, startedAt: at(25), lastAt: at(25), turns: 1, hasFiles: false, stars: 0, cwds: ['/w'], segments: [id], head: id, tasks: [], ...fields,
+  id, title: id, startedAt: at(25), lastAt: at(25), turns: 1, hasFiles: false, cwds: ['/w'], segments: [id], head: id, tasks: [], ...fields,
 })
 
 test('topics are grouped by month and day of when each was last talked in, today and yesterday by name', () => {
@@ -32,9 +32,6 @@ test('pages add topics; a fresh load starts over; another filter clears them to 
 
   state = reduce(state, { type: 'review_filter', filter: 'files' })
   assert.deepEqual([state.review.filter, state.review.topics.length, state.review.loaded, state.review.hasMore], ['files', 0, false, true])
-  state = reduce(state, { type: 'review_loaded', topics: [topic('z')], hasMore: false, fresh: true })
-  state = reduce(state, { type: 'review_filter', filter: 'stars' })
-  assert.deepEqual(state.review.topics.map((t) => t.id), ['z'], '收藏 keeps the topics; it lists the stars instead')
 })
 
 test('reading a topic opens it, again closes it; a late answer for another is dropped', () => {
@@ -59,17 +56,6 @@ test('a message opened from a link is read at the top until closed; opening a ro
   assert.deepEqual([state.review.focus, state.review.open, state.review.reading], [null, null, null])
 })
 
-test('a star changed anywhere is counted on its topic and its task, and leaves the 收藏 list when taken off', () => {
-  let state = reduce(initialState, { type: 'review_loaded', topics: [topic('a', { segments: ['a', 'a2'], tasks: [{ id: 'task', createdAt: 1, title: '后台', turns: 1, hasFiles: false, stars: 0 }] })], hasMore: false, fresh: true })
-  state = reduce(state, { type: 'review_starred', items: [{ segmentId: 'a', seq: 1, text: '答' }] })
-  state = reduce(state, { type: 'star_changed', segmentId: 'a2', seq: 2, starred: true })
-  state = reduce(state, { type: 'star_changed', segmentId: 'task', seq: 0, starred: true })
-  assert.deepEqual([state.review.topics[0].stars, state.review.topics[0].tasks[0].stars], [2, 1])
-  state = reduce(state, { type: 'star_changed', segmentId: 'a', seq: 1, starred: false })
-  assert.equal(state.review.topics[0].stars, 1)
-  assert.deepEqual(state.review.starred, [])
-})
-
 test('a part that does not join on at its end is not taken', () => {
   const seqs = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ segmentId: 'a', seq: from + i, role: 'user', text: '' }))
   const window = { key: 't:a', read: 1, whole: false, total: 2000, from: 1450, messages: seqs(1450, 100), loading: 'before' as const }
@@ -77,11 +63,4 @@ test('a part that does not join on at its end is not taken', () => {
   assert.deepEqual([stale.from, stale.messages.length, stale.loading], [1450, 100, null])
   const joined = readOn(window, 'before', { total: 2000, from: 1420, messages: seqs(1420, 30) })
   assert.deepEqual([joined.from, joined.messages[0].seq, joined.messages.length], [1420, 1420, 130])
-})
-
-test('a star the history already had marks the message but does not count twice', () => {
-  let state = reduce(initialState, { type: 'review_loaded', topics: [topic('a', { stars: 1 })], hasMore: false, fresh: true })
-  state = reduce(state, { type: 'star_changed', segmentId: 'a', seq: 1, starred: true, changed: false })
-  assert.equal(state.review.topics[0].stars, 1)
-  assert.equal(state.review.starKeys.includes('a:1'), true)
 })

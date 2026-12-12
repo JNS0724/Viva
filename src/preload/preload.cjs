@@ -96,6 +96,7 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   steer: (text, operation = undefined, quote = undefined) => ipcRenderer.invoke('agent:steer', text, operation, quote),
   cancel: (target) => ipcRenderer.invoke('agent:cancel', target),
   recover: () => ipcRenderer.invoke('agent:recover'),
+  compactContext: () => ipcRenderer.invoke('agent:compact'),
   newSession: () => ipcRenderer.invoke('agent:new-session'),
   setConfig: (configId, value) => ipcRenderer.invoke('agent:set-config', configId, value),
   respondPermission: (requestId, optionId) => ipcRenderer.invoke('agent:permission', requestId, optionId),
@@ -109,6 +110,7 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   setDeskIsland: (on) => ipcRenderer.invoke('settings:set-desk-island', on),
   setWebSearch: (on) => ipcRenderer.invoke('settings:set-web-search', on),
   setOpenAtLogin: (on) => ipcRenderer.invoke('settings:set-open-at-login', on),
+  setSummaryModel: (value) => ipcRenderer.invoke('models:summary', value),
   getModels: () => ipcRenderer.invoke('models:get'),
   addModelProvider: (input) => ipcRenderer.invoke('models:add', input),
   updateModelProvider: (id, input) => ipcRenderer.invoke('models:update', id, input),
@@ -117,15 +119,8 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   loadHistory: () => ipcRenderer.invoke('history:load'),
   listHistory: (offset) => ipcRenderer.invoke('history:list', offset),
   searchHistory: (query) => ipcRenderer.invoke('history:search', query),
-  /** 回到这个话题 / 撤销 a new topic: { info, parentId } (history-ipc.js). */
-  resumeTopic: (id) => ipcRenderer.invoke('history:resume-topic', id),
-  /** Before 继续这个话题: its directory, whether it is there, whether it is the one in use. */
-  resumeCheck: (id) => ipcRenderer.invoke('history:resume-check', id),
-  /** Its own session gone: a new conversation in `dir` going on from its saved records. */
-  continueFromRecords: (id, dir) => ipcRenderer.invoke('history:continue-from-records', id, dir),
   loadTrace: (id, until) => ipcRenderer.invoke('history:trace', id, until),
   loadModelRequest: (conversationId, sessionId, turn, step) => ipcRenderer.invoke('history:model-request', conversationId, sessionId, turn, step),
-  renameConversation: (id, title) => ipcRenderer.invoke('history:rename', id, title),
   pinConversation: (id, pinned) => ipcRenderer.invoke('history:pin', id, pinned),
   deleteConversation: (id) => ipcRenderer.invoke('history:delete', id),
   restoreConversation: (id) => ipcRenderer.invoke('history:restore', id),
@@ -135,14 +130,11 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   searchTimeline: (query) => ipcRenderer.invoke('history:search-messages', query),
   /**
    * 回顾: the topics, the one last talked in first ({ topics, hasMore }); a part of a topic or a segment to read
-   * ({ topic, total, from, messages }); where a message named by a link, hit or star is now; starring a message.
+   * ({ topic, total, from, messages }); where a message named by a link or hit is now.
    */
   reviewTimeline: (after, filter) => ipcRenderer.invoke('history:review', after, filter),
   readHistory: (key, request) => ipcRenderer.invoke('history:read', key, request),
   locateMessage: (ref) => ipcRenderer.invoke('history:locate', ref),
-  starMessage: (id, seq, starred) => ipcRenderer.invoke('history:star', id, seq, starred),
-  starsIn: (ids) => ipcRenderer.invoke('history:stars-in', ids),
-  starredMessages: () => ipcRenderer.invoke('history:starred'),
   /**
    * Back to something the user said ({ words, occurrence, keep }) and on with `text`:
    * { ok, info, conversation: { id, messages }, folds } | { ok: false, problem }.

@@ -30,11 +30,10 @@ import { createDiagnosticsActions } from './diagnostics-actions.ts'
 import { createPluginActions } from './plugin-actions.ts'
 import { createCapabilityActions } from './capability-actions.ts'
 import { createImportFlowActions } from './import-flow-actions.ts'
-import { createNewTopicAction } from './new-topic-actions.ts'
+import { createContextActions } from './context-actions.ts'
 import { createAgentEvents } from './agent-events.ts'
 import { createInitializationActions } from './initialization-actions.ts'
 import type { AgentEvent } from './agent-event-types.ts'
-import { recordRendererTiming } from './performance-timing.ts'
 import { islandView } from './island-view.ts'
 import { answersFrom } from './question-state.ts'
 import { hubPage } from './hub-state.ts'
@@ -52,12 +51,9 @@ import { render, renderSendButton, renderStream, renderTick } from './view/rende
 import { createPageElements } from './page-elements.ts'
 import { takeReaderControl } from './view/scroll-follow.ts'
 import { attachTurnRail } from './view/turn-rail.ts'
-import { attachStars } from './view/star-buttons.ts'
 import { openEarlierRow } from './view/earlier.ts'
 import { replyQuoteFor } from './view/quote.ts'
-import { createResumeActions } from './resume-actions.ts'
 import { createReviewActions } from './review-actions.ts'
-import { isStarred, placeOf } from './stars.ts'
 import { scheduleFrame } from './view/frame.ts'
 import { attachColumnResize } from './view/column-resize.ts'
 
@@ -113,9 +109,7 @@ let state: State = [
 ].reduce((before: State, action) => reduce(before, action), initialState)
 let agentEvents: ReturnType<typeof createAgentEvents> | undefined
 let beforeSelection = () => {}
-let inheritDraft = false
-let migrateDraft = false
-const SELECTION_STARTS = new Set(['new_session_pending', 'session_switching', 'rewind_busy', 'workdir_switching'])
+const SELECTION_STARTS = new Set(['session_switching', 'rewind_busy', 'workdir_switching'])
 
 // The column's width as the user dragged it, kept within the main area as the window and the drawer change it.
 const column = attachColumnResize(dom.main, [dom.leftGrip, dom.rightGrip])
@@ -123,23 +117,13 @@ new ResizeObserver(column.fit).observe(dom.main)
 let pendingReveal: (() => void) | null = null
 let lastFrameAt = 0
 let pendingRender: (() => void) | null = null
-/** What follows each render once the page is wired (the stars, below). */
+/** What follows each render once the page is wired. */
 let afterRender: (() => void) | null = null
 const LIVE_TEXT_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'viva_stream'])
 
 function dispatch(action: Action) {
-  if (action.type === 'new_session_pending' && !state.newTopicPending) {
-    composerDraft?.changed()
-    inheritDraft = true
-  }
-  if (action.type === 'new_session_ready' && state.newTopicPending) {
-    composerDraft?.changed()
-    migrateDraft = true
-  }
   if (SELECTION_STARTS.has(action.type ?? '')) beforeSelection()
-  const timing = action.type === 'new_session_pending' ? performance.now() : null
   const next = reduce(state, action)
-  if (timing !== null) recordRendererTiming('history-state', performance.now() - timing)
   if (next === state) return
   if (next.tasks.seen !== state.tasks.seen) storeSeen(next.tasks.seen)
   state = next
@@ -148,9 +132,7 @@ function dispatch(action: Action) {
     pendingRender ??= scheduleFrame(() => { pendingRender = null; render(dom, state, handlers) })
   } else {
     if (pendingRender) { pendingRender(); pendingRender = null }
-    const started = timing === null ? null : performance.now()
     render(dom, state, handlers)
-    if (started !== null) recordRendererTiming('new-topic-render', performance.now() - started)
   }
   startReveal()
   publishIsland()
@@ -178,13 +160,10 @@ function publishIsland() {
   const target = pending && draft ? { ...draftTarget(state), key: draft.key } : draftTarget(state)
   composerDraft?.expect(pending ? null : target.key)
   dom.input.readOnly = !composerDraft?.ready()
-  const view = JSON.stringify({ ...islandView(state), target: { ...target, working: isBusy(state), blocked: pending || state.switching || state.newTopicPending || state.stopUnconfirmed || state.phase === 'stopping',
-    ...(inheritDraft ? { inheritDraft: true } : {}), ...(migrateDraft ? { migrateDraft: true } : {}) } })
+  const view = JSON.stringify({ ...islandView(state), target: { ...target, working: isBusy(state), blocked: pending || state.switching || state.stopUnconfirmed || state.phase === 'stopping' } })
   if (view === publishedIsland || !api?.islandView) return
   publishedIsland = view
   api.islandView(JSON.parse(view))
-  inheritDraft = false
-  migrateDraft = false
 }
 
 const requestFocus = {}
@@ -304,7 +283,7 @@ const historyActions = createHistoryActions({
   },
   openInReview: (hit: SearchHit) => reviewActions.openRef(hit),
 })
-/** 回顾 on the 搜索 page, and the stars on messages (review-actions.ts). */
+/** 回顾 on the 搜索 page (review-actions.ts). */
 const reviewActions = createReviewActions({
   api, getState: () => state, dispatch, showToast: historyActions.showToast, errorMessage,
   keepPlace: (change: () => void) => keepReaderPlace(change),
@@ -317,19 +296,6 @@ const reviewActions = createReviewActions({
   },
 })
 
-/** The star by a message, in the timeline (the conversation, or an earlier row) and in a topic read in 回顾. */
-const starViews = [
-  attachStars(dom.scroll, {
-    placeOf: (el) => placeOf(state, el.dataset.msg ?? '', el.closest('#earlier') ? 'row' : 'thread'),
-    isStarred: (place) => isStarred(state, place),
-    toggle: (place, starred) => reviewActions.toggleStar(place, starred),
-  }),
-  attachStars(dom.historyList, {
-    placeOf: (el) => placeOf(state, el.dataset.msg ?? '', 'row'),
-    isStarred: (place) => isStarred(state, place),
-    toggle: (place, starred) => reviewActions.toggleStar(place, starred),
-  }),
-]
 /**
  * A part read on in 回顾 (review-actions.ts readMore): the message at the top of what is seen stays where it is
  * on screen, though messages came in above it or went from above it.
@@ -363,19 +329,9 @@ function watchReaderEdges() {
   watchedEdges = edges
 }
 
-let shownStars: unknown = null
-/** After each render: the stars of the segments on screen read back, and the stars shown in step with them. */
 afterRender = () => {
   syncDreamVisibility()
   watchReaderEdges()
-  reviewActions.refreshStars([
-    ...state.earlier.segments.map((segment) => segment.id), String(state.conversationId ?? ''),
-    // A topic read in 回顾 only, never read back into the timeline.
-    ...(state.review.reading?.messages ?? []).map((message: { segmentId: string }) => message.segmentId),
-  ])
-  if (state.review.starKeys === shownStars) return
-  shownStars = state.review.starKeys
-  for (const view of starViews) view.sync()
 }
 
 const draftImages = createDraftImages({
@@ -452,13 +408,6 @@ const taskActions = createTaskActions({
 })
 const scheduleActions = createScheduleActions({ api, dispatch, errorMessage })
 const timelineActions = createTimelineActions({ api, getState: () => state, dispatch, scroll: dom.scroll })
-const resumeActions = createResumeActions({
-  api, getState: () => state, dispatch, showToast: historyActions.showToast, errorMessage, busy: () => isBusy(state),
-  afterResume: () => {
-    dom.follower.jumpToLatest()
-    dom.input.focus()
-  },
-})
 const workDirActions = createWorkDirActions({ api, getState: () => state, dispatch, errorMessage, showToast: historyActions.showToast })
 const extensionActions = createExtensionActions({ api, getState: () => state, dispatch, errorMessage })
 const proposalActions = createProposalActions({ api, getState: () => state, dispatch, errorMessage })
@@ -512,7 +461,6 @@ const TOAST_ACTIONS: Readonly<Record<string, (toast: NonNullable<State['toast']>
   'open-mcp': () => capabilityActions.openCapabilities('mcp'),
   'open-tasks': () => handlers.openTasks(),
   'open-ref': (toast) => reviewActions.openRef(toast.action.payload),
-  'resume-topic': (toast) => resumeActions.retryResume(toast.action.payload),
 }
 
 const handlers = {
@@ -533,11 +481,6 @@ const handlers = {
     dom.historySearch.value = ''
     historyActions.searchHistory('')
     handlers.openSearch()
-  },
-  /** 回到这个话题 on a topic read in 回顾: back to the conversation, going on from it. */
-  resumeFromReview(segmentId: string) {
-    dispatch({ type: 'history_close' })
-    return handlers.resumeTopic(segmentId)
   },
   ...memoryActions,
   ...extensionActions,
@@ -561,7 +504,6 @@ const handlers = {
     storeFlag(TASK_LIST_KEY, folded)
   },
   /** 恢复默认宽度 in the topic label's menu: the conversation column back to its default width. */
-  resetColumn: () => column.reset(),
   submitTaskAnswer: taskActions.submitTaskAnswer,
   skipTaskQuestion: taskActions.skipTaskQuestion,
   quoteMessage(messageId: string) {
@@ -675,22 +617,16 @@ const handlers = {
       .catch((err) => historyActions.showToast(errorMessage(err)))
       .finally(() => { respondingPermissions.delete(requestId) })
   },
-  /** ⌘N, or 开新话题 in the label's menu: the assistant starts afresh; what was said stays above, dimmed. */
-  newSession: createNewTopicAction({
-    getState: () => state, dispatch, open: () => api.newSession(),
-    jump: () => dom.follower.jumpToLatest(), focus: () => dom.input.focus(),
-    toast: (message) => historyActions.showToast(message), errorMessage,
-    frame: (callback) => { requestAnimationFrame(callback) },
-    measure: ({ stage, durationMs }) => recordRendererTiming(stage, durationMs),
+  ...createContextActions({
+    getState: () => state, dispatch, api,
+    toast: message => historyActions.showToast(message),
+    focus: () => dom.input.focus(), jump: () => dom.follower.jumpToLatest(),
   }),
-  /** 回到这个话题 on an earlier topic, and 撤销 on a new one: the agent goes on from that segment. */
-  /** 继续这个话题, 回到这个话题, 撤销 a new topic (resume-actions.ts): its own session, the directory said first. */
-  ...resumeActions,
   toggleTopicMenu: () => dispatch({ type: 'topic_menu', open: !state.topic.menu }),
   /** The permission picker by the input (view/permission-picker.js): another level restarts dsh on this conversation. */
   togglePermissionMenu: () => dispatch({ type: 'permission_menu', open: !state.settings.permissionMenu }),
   async setPermission(level: string) {
-    if (state.switching || state.newTopicPending) return
+    if (state.switching) return
     if (level === state.settings.permission) return dispatch({ type: 'permission_menu', open: false })
     dispatch({ type: 'permission_busy' })
     try {
@@ -706,7 +642,7 @@ const handlers = {
   setTheme: (theme: ThemePreference) => themeActions.setTheme(theme),
   /** 联网搜索 switched: dsh starts again with or without web_search, keeping the conversation on screen. */
   async setWebSearch(on: boolean) {
-    if (state.switching || state.newTopicPending || state.settings.webSearchBusy) return
+    if (state.switching || state.settings.webSearchBusy) return
     dispatch({ type: 'settings_loaded', view: { webSearchBusy: true } })
     try {
       const { settings } = await api.setWebSearch(on)
@@ -781,7 +717,7 @@ const handlers = {
   clearKey: () => applySettingsChange(() => api.clearApiKey(), () => t("app.saved.key.cleared")),
   togglePicker: () => dispatch({ type: 'picker_toggle' }),
   async setConfig(configId: string, value: string) {
-    if (state.switching || state.newTopicPending) return
+    if (state.switching) return
     try {
       dispatch({ type: 'config_applied', info: await api.setConfig(configId, value) })
     } catch (err) {
@@ -910,8 +846,7 @@ const isHistoryShortcut = (event: KeyboardEvent) => (event.metaKey || event.ctrl
 
 /** Escape closes the innermost thing that is open. */
 function closeTopmost() {
-  if (state.resume) resumeActions.resumeDismiss()
-  else if (state.rewind.confirm) rewindActions.cancelRewindConfirm()
+  if (state.rewind.confirm) rewindActions.cancelRewindConfirm()
   else if (state.rewind.editing) rewindActions.cancelEdit()
   else if (state.workDir.confirm) workDirActions.cancelConfirm()
   else if (state.workDir.menu) workDirActions.closeMenu()
@@ -951,10 +886,6 @@ function wireDismissal(target: Document = document) {
       // ⌘F / Ctrl+F: find anything said in the timeline.
       event.preventDefault()
       handlers.openSearch()
-    } else if (isShortcut(event, 'n')) {
-      // ⌘N / Ctrl+N: a new topic; what was said before stays above it in the timeline.
-      event.preventDefault()
-      handlers.newSession()
     } else if (isShortcut(event, 'o')) {
       // ⌘O / Ctrl+O: the system's folder dialog, as in any desktop app.
       event.preventDefault()

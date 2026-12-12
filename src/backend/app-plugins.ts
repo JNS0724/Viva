@@ -54,7 +54,7 @@ const PARTS = Object.freeze({
     '变更应用设置、执行应用内置维护（如清理空闲工作树）或代交等待回答任务的明确答复（answer_background_task）须先提交同名 app_operation，下一步再调对应工具：代交答复前先查 get_background_task 核对 pendingQuestion，绝不猜答，且 waitingFor="permission" 绝不代批；配置密钥时只填变量名由窗口输入；需卡片确认的提议在用户同意前不承诺已生效。',
   ],
   ownership: [
-    '你负责转达用户的所有后台任务与定时任务结果（不论建于哪个话题）。「【后台任务结束】」不是新请求，无需路由，无论当前在聊什么都要先点明来源与事项、再汇报结果与待办（对外发送须有可核对凭据；schedule: 任务跑完即关闭，不调 get_background_task）。',
+    '你负责转达用户的所有后台任务与定时任务结果。「【后台任务结束】」不是新请求，无需路由，无论当前在聊什么都要先点明来源与事项、再汇报结果与待办（对外发送须有可核对凭据；schedule: 任务跑完即关闭，不调 get_background_task）。',
   ],
   taskQuery: [
     '查询后台任务进度或结果须先用 list_background_tasks，再按需用 get_background_task 或 get_session_state。查询失败须如实说明无法核实（绝不回答没有任务），结果仅代表当前查询范围；interrupted 任务未在运行，提醒用户可继续或交代下一步即可。',

@@ -2,41 +2,39 @@ import type { AgentInfo } from '../shared/agent-info.ts'
 import { t } from '../shared/i18n/translate.ts'
 import type { Conversation, openHistoryDb } from './history-db.ts'
 import { ResumeError } from './resume-failure.ts'
-import { sessionTiming } from './session-timing.ts'
 import type { ConversationContext } from '../shared/conversation-context.ts'
 
 /** The selected session's view; transport-specific fields travel through without being interpreted here. */
 export interface ConversationInfo extends AgentInfo { resumed?: boolean }
 export interface StartedConversation extends ConversationInfo { sessionId: string | null }
 interface ConversationAgent {
-  newSession(): Promise<StartedConversation>
   reloadSession(): Promise<StartedConversation>
-  setConfig(id: string, value: string): Promise<StartedConversation>
   switchSession(id: string | null, cwd?: string, options?: { exactly?: boolean }): Promise<StartedConversation>
   fork(request: { cwd?: string, words?: string, occurrence?: number }): Promise<
     { ok: true, info: StartedConversation } | { ok: false, reason: string }
   >
 }
 type History = Pick<ReturnType<typeof openHistoryDb>, 'get' | 'create' | 'latest' | 'topicOf'> & {
+  rememberMain?: (next: Conversation) => void
   latestConversation?: () => Conversation | null
   hasConversation?: (id: unknown) => boolean
 }
 
 /** Owns the selected segment, directory, carried records and session transitions, never the dsh process. */
-export function createConversationSession({ history, agent, info, setInfo, isBusy, folderExists, selectedModel, changed }: {
+export function createConversationSession({ history, agent, info, setInfo, isBusy, folderExists, flushHistory, changed }: {
   history: () => History
   agent: () => ConversationAgent | null
   info: () => ConversationInfo
   setInfo: (info: ConversationInfo) => void
   isBusy: () => boolean
   folderExists: (dir: string) => boolean
-  selectedModel: () => string | null
+  flushHistory: () => boolean
   changed: () => void
 }) {
   let selected: Conversation | null = null
   let directory: string | null = null, defaultDirectory: string | null = null
   let carry: { conversationId: string, text: string } | null = null
-  let changing = false, uncommitted = false, newTopicPending: Promise<ConversationInfo> | null = null
+  let changing = false, uncommitted = false
   let selectionToken = {}
 
   const current = (): Conversation => {
@@ -72,12 +70,18 @@ export function createConversationSession({ history, agent, info, setInfo, isBus
     selected = saved ?? store.create({ cwd: defaultCwd })
   }
   /** Stores may replace the object while saving; the identity is still its id/sessionId. */
-  function select(next: Conversation) { selected = next; changed() }
-  function commitSelection(next: Conversation) { selected = next; setInfo({ ...info(), conversationId: next.id, topicId: topicId() }); uncommitted = false; changed() }
+  function select(next: Conversation) {
+    selected = next
+    changed()
+  }
+  function commitSelection(next: Conversation) { history().rememberMain?.(next); selected = next; setInfo({ ...info(), conversationId: next.id, topicId: topicId() }); uncommitted = false; changed() }
   function reset() {
     if (agent()) throw new Error('stop the runtime before resetting the selected conversation')
     selectionToken = {}
-    selected = history().create({ cwd: cwd() }); uncommitted = false
+    const next = history().create({ cwd: cwd() })
+    history().rememberMain?.(next)
+    selected = next
+    uncommitted = false
     setInfo({ ...info(), sessionId: null, conversationId: selected.id, topicId: topicId() })
   }
   function startingIn(fallback: string) {
@@ -92,33 +96,6 @@ export function createConversationSession({ history, agent, info, setInfo, isBus
     selected = { ...current(), sessionId: started.sessionId, cwd: dir }
     uncommitted = false
     return { ...started, remembersHistory, conversationId: selected.id, topicId: topicId() }
-  }
-
-  function newTopic(): Promise<ConversationInfo> {
-    if (newTopicPending) return newTopicPending
-    requireIdle()
-    const measure = sessionTiming()
-    newTopicPending = transition(() => measure('new-topic.total', async () => {
-      const runtime = agent(), token = selectionToken
-      if (!runtime) { reset(); return info() }
-      // Acquisition may already have changed the runtime even if later model matching fails.
-      // Retain the gate until a retry or an explicit selection commits a matching segment.
-      uncommitted = true
-      const opened = await runtime.newSession()
-      requireCurrent(runtime, token)
-      const started = await measure('new-topic.model', async () => {
-        const picked = selectedModel()
-        if (!picked || opened.modelValue === picked || !opened.models?.some(model => model.value === picked)) return opened
-        return { ...opened, ...await runtime.setConfig('model', picked) }
-      })
-      requireCurrent(runtime, token)
-      selected = history().create({ sessionId: started.sessionId, cwd: cwd() })
-      const next = { ...started, remembersHistory: true, conversationId: selected.id, topicId: topicId() }
-      setInfo(next)
-      uncommitted = false
-      return next
-    })).finally(() => { newTopicPending = null })
-    return newTopicPending
   }
 
   /** Exactly resumes first, then commits the directory; a failed resume keeps the selected segment. */
@@ -180,6 +157,7 @@ export function createConversationSession({ history, agent, info, setInfo, isBus
       directory = dir
       const next = { ...forked.info, remembersHistory: true }
       selected = history().create({ sessionId: next.sessionId, mode: next.mode, model: next.model, cwd: dir, parentId: stored ? previous.id : null, topicId: previousTopic })
+      history().rememberMain?.(selected)
       const view = { ...next, conversationId: selected.id, topicId: topicId() }
       setInfo(view)
       uncommitted = false
@@ -237,7 +215,33 @@ export function createConversationSession({ history, agent, info, setInfo, isBus
   }
 
   return {
-    open, current, select, reset, cwd, topicId, startingIn, ready, newTopic, switchDirectory, withSelection,
+    open, current, select, reset, cwd, topicId, startingIn, ready, switchDirectory, withSelection,
+    clearContext: (prepare: (model: string | null, commit: (id: string) => void) => Promise<StartedConversation>) => {
+      requireIdle()
+      if (uncommitted) throw preparing()
+      return transition(async () => {
+        const runtime = agent(), token = selectionToken
+        if (!runtime) throw unavailable()
+        const store = history()
+        if (!flushHistory()) throw new Error(t('context.unsaved'))
+        const started = await prepare(info().modelValue ?? null, id => {
+          requireCurrent(runtime, token)
+          const next = store.create({ sessionId: id, cwd: cwd() })
+          if (!store.rememberMain) throw unavailable()
+          store.rememberMain(next)
+          selected = next
+          carry = null
+        })
+        const view = { ...started, remembersHistory: true, conversationId: current().id, topicId: topicId() }
+        setInfo(view)
+        return view
+      })
+    },
+    compact: (run: () => Promise<boolean>) => {
+      requireIdle()
+      if (uncommitted) throw preparing()
+      return transition(run)
+    },
     isChanging: () => changing || uncommitted,
     context: (): ConversationContext => ({ conversationId: current().id, sessionId: current().sessionId }),
     carryNext: (conversationId: string, text: string) => { carry = { conversationId, text } },

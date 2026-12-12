@@ -68,13 +68,13 @@ Sizes:
 | 11px | Times, shortcuts, metadata |
 | 12px | `.label`, secondary notes, chips, menu annotations |
 | 13px | Control text, menu items, help text, toasts |
-| 14px | Body text, fields, topic titles |
+| 14px | Body text, fields, conversation titles |
 | 15–16px | Buttons and the composer (the composer is 16px) |
 | 22px | Card titles, questions, the home subtitle |
 | 28px | Page titles, confirmation titles |
 | 48px | The home greeting |
 
-- Weights are 400 / 500 / 700. Use 600 for titles inside lists (topic names, subheadings). 800 is only for Doto.
+- Weights are 400 / 500 / 700. Use 600 for titles inside lists (conversation names, subheadings). 800 is only for Doto.
 - Line height: 1.6 for body text, 1.7 for help text, 1.2–1.3 for headings, 1 for single-line controls.
 - `.label` is a small heading in sentence case: sans 12px, weight 500, no capitals, no tracking, no monospace. Create it with `label()` from `view/dom.ts`. The same goes for every heading-like label (card heads, group heads, menu sections): tracked capitals and monospace for words read as template chrome. Monospace is for data, and data such as dates keeps no tracking either.
 - Half sizes such as 12.5px, 13.5px and 14.5px exist but shouldn't be added. Use the nearest whole size.
@@ -89,7 +89,7 @@ Spacing roughly follows a 2px step. The most common `gap` values, in order, are 
 | 6–8px | Badges, chips, small tags, `kbd` |
 | 9–10px | Menu items, tabs, icon buttons, small buttons |
 | 12px | Buttons and fields |
-| 14px | Cards, menus, topics, code blocks |
+| 14px | Cards, menus, conversations, code blocks |
 | 16–18px | Empty states and drop zones |
 | 20–22px | The composer, confirmation cards, home cards, key status |
 | 999px | Pills: toasts, jump to latest, the timeline's working directory |
@@ -99,10 +99,11 @@ Nested corners should be concentric: inner radius = outer radius − padding. Th
 
 ## Layout
 
+- **Background progress.** Show the upper-right control only while tasks are active. Open the panel by default when the right margin fits it and no drawer is open. Keep it open during typing and scrolling. In tight spaces, open on request and dismiss on outside click or Escape. Respect manual collapse until all tasks end. Put waiting tasks first and open details from each row. Group launch records at the same message and keep recovery actions visible.
 - **Title bar.** `--titlebar-h` is 72px, housing a centred vertical status badge strictly inside its bottom border: a 46px dedicated portrait (anchored 12px from the top to share the midline of the window controls, with a semantic status ring and a top-right count badge while background tasks run) above a tucked 18px status chin. The badge is display-only when idle, opens the Background page while tasks are running. For a waiting request, it brings the matching card into view and focuses an action. A background question that needs typed input opens the task and focuses its answer field. The bottom border stays hidden on the home and conversation views and appears when a hub page or the right drawer is open; right-side actions share a quiet borderless ghost treatment that reveals `--panel` on hover or active state. The height must match `TITLEBAR_HEIGHT` in the main process's `window-options.ts`.
 - **Room for window buttons.** On macOS, `--reserve-left` keeps 84px on the left for the traffic lights. On Windows and Linux, `env(titlebar-area-width)` gives how much to leave on the right. This value is set only on `.titlebar`, so resizing the window doesn't invalidate the inherited style of every message.
 - **Status capsule.** It is always centered on the whole window. When space runs out it shrinks first, so it never covers the buttons on either side.
-- **Conversation column.** `--col` defaults to 760px and can be resized by dragging its edges. On the left, `--rail-lane` keeps 40px free for the turn rail.
+- **Conversation column.** `--col` defaults to 760px and has resize grips 16px outside its edges to clear the text. On the left, `--rail-lane` keeps 40px free for the turn rail.
 - **Drawer.** `--drawer-width` is 440px. At 1100px and narrower, it floats over the conversation. When a request is waiting in the conversation, the drawer offers **View request** to close it and focus the request.
 - **Activity details.** **View activity** under a conversation receipt opens the right drawer. Every node has a read-only detail view, with long content scrolling across the detail body. A model call exposes its actual prompt, message roles and raw JSON; credential values are never shown. The title-bar badge no longer unfolds activity: it is display-only when idle, opens the matching task when a background task waits on you, opens the Background page while background tasks run, and jumps to the request card when a foreground request waits on you.
 - **Breakpoints.** 720px (pages go to one column), 760px (home cards stack), 1100px (the drawer floats). The minimum window size is 880×600.
@@ -133,13 +134,13 @@ Sizes use the `--desk-*` tokens in `styles.css`. Expansion direction changes pla
 
 The desktop quick input is 112px tall with an empty or single-line draft when no status strip is showing. The panel grows as the text wraps, as files are dragged over the island, or when attachments are added. Focus on the field is shown on the panel's outer border.
 
-When changing topics, the text and attachments stay in the shared draft. The input temporarily shows a dismissible status at most 320px wide and 72px tall, then restores the input when the topic is ready. When a request arrives during input, its notice takes the status strip while the destination stays in the footer.
+While updating context, the text and attachments stay in the shared draft. The input temporarily shows a dismissible status at most 320px wide and 72px tall, then restores the input when ready. When a request arrives during input, its notice takes the status strip while the destination stays in the footer.
 
 Permissions, questions, attachments and background lists share the content card. Long questions, attachments and task lists scroll in the body, avoiding nested scrolling. Content areas support keyboard focus, text selection and scrolling independently of window dragging.
 
 When the scrolling body itself has keyboard focus, show the focus ring on the outer edge of the panel. Inside the body, individual controls keep their own focus rings. Background approvals place the task context above a wrapping row of actions. A pending question has an explicit action that opens that question, and a background panel has at most one filled action. The collapsed request preview stays on one line while the expanded card keeps the task source.
 
-A card says each thing once. Its header holds the state's dot and name, a few words beside them (how long it took, the task that asks, what is missing) and its icons. The body holds only what the state is about and never repeats the header; a state with nothing more to say has no body. Each action appears once: when a button below opens Viva (View reply, Answer in Viva), the header has no ↗; otherwise ↗ opens Viva. × collapses, as Esc does. Header, body and buttons share one surface, separated by space rather than a rule or a banded footer. The input has no header: ↗ and × sit on the strip above the field (what the agent is doing, or a request waiting), or in its corner. The conversation's title appears only in the input's destination line, and only when it says what the topic is about; a greeting such as “Hello” is never shown. Once a request is answered, here or in the window, the card moves to the next request waiting, or folds with a short “Handled” note. Clicking the portrait while disconnected shows what is missing and the way to settings.
+A card says each thing once. Its header holds the state's dot and name, a few words beside them (how long it took, the task that asks, what is missing) and its icons. The body holds only what the state is about and never repeats the header; a state with nothing more to say has no body. Each action appears once: when a button below opens Viva (View reply, Answer in Viva), the header has no ↗; otherwise ↗ opens Viva. × collapses, as Esc does. Header, body and buttons share one surface, separated by space rather than a rule or a banded footer. The input has no header: ↗ and × sit on the strip above the field (what the agent is doing, or a request waiting), or in its corner. The conversation's title appears only in the input's destination line, and only when it says what the conversation is about; a greeting such as “Hello” is never shown. Once a request is answered, here or in the window, the card moves to the next request waiting, or folds with a short “Handled” note. Clicking the portrait while disconnected shows what is missing and the way to settings.
 
 After the conversation delegates work, show “Working in background”. When execution ends and its result reply is pending, show “Preparing results”. Show “Completed” after that reply ends. Permission requests, questions, cancellation and errors retain their respective states.
 
@@ -151,7 +152,9 @@ After a new task or additional instruction is submitted from the desktop island,
 
 Hover only provides feedback. Clicking the portrait consistently expands or collapses the desktop panel; Open Viva is a separate action. Pressing records the grab offset; moving 8 logical pixels starts dragging. Release keeps the panel collapsed; Esc or pointer cancellation restores the original position. Text selection, scrolling and panel controls never drag the island. Every panel supports collapse and Esc, keeping pending requests; collapse never rejects or skips. The right-click menu keeps only Open Viva and Turn off desktop island.
 
-Text, file references, pictures and errors share a topic-scoped draft for the current application run. Explicitly starting a new topic carries the prepared draft. Preparation uses a provisional key that migrates to the backend topic identity, including late attachment completions. Returning to an existing topic or reloading the renderer restores its own draft. Host handoffs carry an ownership epoch so stale hosts cannot overwrite newer edits. Image imports continue through opening Viva, retaining their originating topic and clipboard order. Queued typing preserves newer asynchronous error messages. Incoming requests add a notice while editing and keep the editor connected, preserving focus and IME composition. Explicit clicks open requests. Single-choice questions explain that clicking answers immediately. Enter sends, Shift+Enter inserts a line and IME composition retains candidate selection. A main-window acceptance receipt clears only the sent draft version, preserving later typing. Disconnected input offers settings.
+Keep a single context indicator beside the input. Its popover contains the compact and clear actions. Show used and total tokens and the percentage on the button. Keep the empty bar and show “—%” when usage is unavailable. Double-click either column grip or press Home on a focused grip to reset the width.
+
+The main window and island share a draft for the current conversation. Compacting preserves the draft. Clearing requires confirmation and opens a fresh context only after the backend commits. Cancellation or failure preserves the original draft. Host handoffs carry an ownership epoch so stale hosts cannot overwrite newer edits. Image imports continue through opening Viva, retaining their originating conversation and clipboard order. Queued typing preserves newer asynchronous error messages. Incoming requests add a notice while editing and keep the editor connected, preserving focus and IME composition. Explicit clicks open requests. Single-choice questions explain that clicking answers immediately. Enter sends, Shift+Enter inserts a line and IME composition retains candidate selection. A main-window acceptance receipt clears only the sent draft version, preserving later typing. Disconnected input offers settings.
 
 On macOS and Windows the desktop island uses a fixed transparent host and a fixed local portrait anchor while resting, expanded and dragged. Dragging moves the host without shrinking it. On release the portrait remains the only hit region until the new layout commits. Panels stay within the display work area even when part of the transparent host is offscreen. Other platforms wait for a versioned compact-layout acknowledgement before shrinking their drag host, with a full-size fallback on timeout. Layout reports must follow queued placement. After a layout-version change, the hit region updates only from a ready acknowledgement for that version.
 
@@ -266,7 +269,7 @@ Drawn by `src/renderer/view/maid.ts`:
 - Don't blame the user. Don't show error codes or stack traces. Avoid empty phrases like "Operation failed".
 - Action buttons are verbs and match what they do ("Edit and resend", "Allow and install").
 - No trailing arrows on links and buttons ("View all", not "View all →"), and no leading glyphs like "↗". A path through the menus keeps its arrow ("Capabilities → MCP").
-- Don't join a label and what it labels with a middle dot. Set the parts apart with a gap and a quieter color: "This topic: 2 messages", a group's name with its count beside it, what a turn took and then "View activity". Middle dots may still separate data in one line (times, places).
+- Don't join a label and what it labels with a middle dot. Set the parts apart with a gap and a quieter color: "Context 38%", a group's name with its count beside it, what a turn took and then "View activity". Middle dots may still separate data in one line (times, places).
 - Brand names, tool and protocol ids, paths, user input and model output stay as they are and aren't translated.
 
 ## Platforms

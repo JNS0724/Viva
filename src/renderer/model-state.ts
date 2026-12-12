@@ -7,6 +7,7 @@ const NO_DISCOVERY: Discovery = Object.freeze({ busy: false, error: null, found:
 /** The 模型 section of settings: providers the user added besides DeepSeek. */
 export const initialModels = Object.freeze({
   loaded: false,
+  summaryModel: 'main' as string,
   providers: [],
   /** Protocol id → what the form calls it. */
   protocols: {},

@@ -122,7 +122,7 @@ The external Playwright runner in `test/smoke/` owns launch, isolated profiles, 
 | `smoke:memory` | Real dsh, local fake model, memory injection/reasons, questions, MCP/skills, provider switching, crash recovery, tasks and their interactions |
 | `smoke:resume` | Independently prepare two completed tasks and one waiting task through the product API, quit and restart, resume the interrupted task and ask a restored task again |
 | `smoke:schedules` | Independently propose, keep, pause/resume and run a schedule on its real one-minute timer, and deliver the result to the main conversation |
-| `smoke:timeline` | Seeded long history, search, review, stars and resume paths |
+| `smoke:timeline` | Seeded long history, search, review and resume paths |
 | `smoke:language` | English/Chinese, input/focus/selection, IME and open reading state |
 | `smoke:package` | Installed artifact, real embedded dsh, local fake model, memory and restart; requires `VIVA_SMOKE_EXECUTABLE` |
 | `smoke:perf` | Separate performance project with full accessibility, original budgets and no trace overhead |

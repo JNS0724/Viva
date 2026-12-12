@@ -447,6 +447,13 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     const task = tasks.get(id)
     return task ? snapshot(task) : null
   }
+  /** Advance the window revision without changing task lifecycle or queueing a report. */
+  const progressSnapshot = (id: string, runId: string): TaskSnapshot | null => {
+    const task = tasks.get(id)
+    if (!task || task.runId !== runId || task.status !== 'running') return null
+    task.revision++
+    return snapshot(task)
+  }
   /** How many times a task has changed (its snapshots' `revision`), or null for one unknown. */
   const revisionOf = (id: string): number | null => tasks.get(id)?.revision ?? null
   const resultKeyOf = (id: string) => tasks.get(id)?.resultKey
@@ -466,7 +473,7 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
   const running = () => [...tasks.values()].filter((task) => task.status === 'running').length
   /** Tasks at work or waiting on the user, this launch. */
   const live = () => [...tasks.values()].filter((task) => task.status === 'running' || task.status === 'waiting').length
-  return { put, updateLifecycle, restart, remove, resultKeyOf, resultTruncatedOf, resultFromTerminalOf, receive, interrupt, query, workListEntries, taskOfWait, waitCountOf, running, live, runOf, revisionOf, snapshotOf, activeTools, checkpoint }
+  return { put, updateLifecycle, restart, remove, resultKeyOf, resultTruncatedOf, resultFromTerminalOf, receive, interrupt, query, workListEntries, taskOfWait, waitCountOf, running, live, runOf, revisionOf, snapshotOf, progressSnapshot, activeTools, checkpoint }
 }
 export type TaskRegistry = ReturnType<typeof createTaskRegistry>
 

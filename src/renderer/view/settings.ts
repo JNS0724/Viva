@@ -100,6 +100,23 @@ function modelAccessSection(settings: Settings, models: State['models'], form: H
       deepseekSection(settings, form)))
 }
 
+function summarySection(models: State['models'], offered: NonNullable<State['info']['models']>, handlers: Handlers) {
+  const value = models.summaryModel
+  const options = [
+    { value: 'main', text: t('models.summary.main') },
+    { value: 'off', text: t('models.summary.off') },
+    ...offered.map(m => ({ value: m.value, text: m.group ? [m.group, m.name].join(' · ') : m.name })),
+  ]
+  if (!options.some(o => o.value === value)) options.push({ value, text: t('models.summary.invalid') })
+  return h('section', { class: 'ext' },
+    h('label', { class: 'intro-item' }, label(t('models.summary.label')),
+      h('select', {
+        class: 'field', id: 'model-summary', disabled: models.busy, 'aria-label': t('models.summary.label'),
+        onChange: (event: Event) => handlers.setSummaryModel((event.target as HTMLSelectElement).value),
+      }, options.map(o => h('option', { ...o, selected: value === o.value })))),
+    h('p', { class: 'help', text: t('models.summary.help') }))
+}
+
 /** The shortcut as the keyboard of this platform writes it. */
 const shortcutKeys = () => (document.documentElement.dataset.platform === 'darwin' ? '⌘ ⇧ Space' : 'Ctrl + Shift + Space')
 
@@ -246,6 +263,7 @@ export function renderSettings(
   handlers: Handlers,
   diagnostics: State['diagnostics'] = initialDiagnostics,
   theme: ThemeSlice = initialTheme,
+  offered: State['info']['models'] = [],
 ) {
   latestTheme.set(container, theme)
   if (!settings.open) {
@@ -260,6 +278,7 @@ export function renderSettings(
       languageControl(),
       themeControl(latestTheme.get(container) ?? theme, handlers),
       modelAccessSection(settings, models, form, handlers),
+      models.loaded ? summarySection(models, offered, handlers) : null,
       deskSection(settings, handlers),
       webSearchSection(settings, handlers),
       imagesSection(settings, handlers),

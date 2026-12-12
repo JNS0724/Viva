@@ -50,7 +50,7 @@ function setup({ resumable, stored = [], steerable = true, waits, admitResume, s
 } = {}) {
   let n = 0
   const db = openHistoryDb({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tasks-')), 'history.db'), newId: () => `c${++n}` })
-  const current = db.save(db.create({ sessionId: 's1', cwd: '/w' }), [user('做周报'), answer('写好了'), user('整理发布说明')])
+  let current = db.save(db.create({ sessionId: 's1', cwd: '/w' }), [user('做周报'), answer('写好了'), user('整理发布说明')])
   let kept = stored
   const queuedReports: Array<{ key: string, payload: ReportPayload }> = []
   const effects = {
@@ -151,7 +151,11 @@ function setup({ resumable, stored = [], steerable = true, waits, admitResume, s
   const first = register()
   const texts = (segmentId: string) => db.get(segmentId)?.messages.map(m => m.text)
   const runPending = () => { const runs = pending; pending = []; runs.forEach((run) => run()) }
-  return { db, ...first, relaunch: register, current: () => current, kept: () => kept, writes, events, writtenIn, pushedInside: () => pushedInside, texts, runPending, pending: () => pending.length, queuedReports }
+  const switchContext = (cwd: string) => {
+    current = db.create({ sessionId: 'fresh', cwd })
+    db.rememberMain(current)
+  }
+  return { db, switchContext, ...first, relaunch: register, current: () => current, kept: () => kept, writes, events, writtenIn, pushedInside: () => pushedInside, texts, runPending, pending: () => pending.length, queuedReports }
 }
 
 test('what the task says is saved along the way, once however much it says meanwhile, and at once when it ends', async () => {
@@ -416,6 +420,51 @@ test(`at most ${MAX_RUNNING} tasks work at once: one more is refused, not queued
   await assert.rejects(tasks.agent.start('再来一个'), /最多 5 个/)
   ends(ids[0])
   assert.equal((await tasks.agent.start('现在可以了')).status, 'running', 'one ended: room for another')
+})
+
+test('five active tasks keep their run and reporting identity through a context clear', async () => {
+  const { tasks, switchContext, ends, kept, queuedReports } = setup()
+  const ids = []
+  for (let i = 0; i < MAX_RUNNING; i++) ids.push((await tasks.agent.start('task ' + i)).taskId)
+  const runs = kept().map(task => [task.id, task.runId, task.next])
+  switchContext('/elsewhere')
+  await assert.rejects(tasks.agent.message(ids[0], 'other project'))
+  switchContext('/w')
+  for (const id of ids) {
+    assert.equal((await tasks.agent.message(id, 'follow up')).delivered, 'into its turn')
+    assert.equal((await tasks.window.message(id, 'from details')).delivered, 'into its turn')
+  }
+  assert.deepEqual(kept().map(task => [task.id, task.runId, task.next]), runs)
+  for (const id of ids) ends(id)
+  assert.deepEqual(queuedReports.map(report => report.key), runs.map(([id, run]) => id + ':' + run))
+})
+
+test('five tasks split across a clear and restart retain their original cards and report once per completed run', async () => {
+  const app = setup()
+  const origin = app.current().id
+  const ids: string[] = []
+  for (let i = 0; i < MAX_RUNNING; i++) ids.push((await app.tasks.agent.start('job ' + i)).taskId)
+  app.ends(ids[0])
+  app.switchContext('/w')
+  app.ends(ids[1])
+  app.ends(ids[2])
+  app.tasks.dsh.flush()
+  const later = app.relaunch()
+  const records = await later.call<Kept[]>('task:finished')
+  assert.equal(records.length, MAX_RUNNING)
+  for (const id of ids) {
+    const record = records.find(item => item.task.id === id)!
+    assert.equal(record.task.host.conversationId, origin)
+    assert.equal(record.status, ids.indexOf(id) < 3 ? 'done' : 'interrupted')
+  }
+  assert.equal(app.db.latestConversation()?.id, app.current().id)
+  assert.equal(app.queuedReports.length, 3)
+  for (const id of ids.slice(3)) {
+    assert.equal((await later.tasks.agent.message(id, 'resume')).delivered, 'taken up again')
+    later.ends(id)
+  }
+  assert.equal(app.queuedReports.length, MAX_RUNNING)
+  assert.equal(new Set(app.queuedReports.map(report => report.key)).size, MAX_RUNNING)
 })
 
 test('the agent messages a task: into its turn while it works, its next question once it ended', async () => {

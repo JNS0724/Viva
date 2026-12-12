@@ -469,7 +469,7 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
   const steersBeforeRefusal = dispatchedMeta.length
   await assert.rejects(
     () => taskRuntime.agent.message(taskSid, '话题 A 试图半路抢绑正在跑的话题 B 任务'),
-    /另一个话题|another topic/u,
+    /其他工作目录|another working directory/u,
     'cross-topic mid-turn router steer must be refused to preserve single-topic turn boundary',
   )
   assert.equal(dispatchedMeta.length, steersBeforeRefusal, 'refused cross-topic router steer must never reach steerTask')
@@ -766,7 +766,7 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
   assert.equal(legacyPromptMeta?.hostDay, todayAt(utcEvening18, DAILY_MEMORY_DEFAULTS.timezone), 'default task-runtime timezone must match DAILY_MEMORY_DEFAULTS.timezone')
   await assert.rejects(
     () => legacyRuntime.agent.message(legacyTaskId, '跨话题抢绑无 next 的旧任务'),
-    /另一个话题|another topic/u,
+    /其他工作目录|another working directory/u,
     'legacy running task without next must also refuse cross-topic router steer',
   )
 })

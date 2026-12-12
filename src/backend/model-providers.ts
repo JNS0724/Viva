@@ -289,22 +289,38 @@ interface StoredProvider {
 export function createModelStore({ file, crypto, onError = () => {}, newId = () => `${ID_PREFIX}${randomBytes(4).toString('hex')}` }: {
   file: string, crypto: Encryption, onError?: (err: Error) => void, newId?: () => string,
 }) {
-  function read(): { stored: StoredProvider[], lastModel: ModelChoice | null } {
+  let summary: string | undefined
+  function read(forWrite = false): { stored: StoredProvider[], lastModel: ModelChoice | null, selected: string } {
     try {
       const data = JSON.parse(fs.readFileSync(file, 'utf8'))
-      return { stored: Array.isArray(data?.providers) ? data.providers : [], lastModel: data?.lastModel ?? null }
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') onError(err)
-      return { stored: [], lastModel: null }
+      if (!Array.isArray(data?.providers)) throw new Error(t('models.summary.readFailed'))
+      const selected = data.summaryModel === undefined ? 'main' :
+        typeof data.summaryModel === 'string' && (data.summaryModel === 'main' || parseModelValue(data.summaryModel))
+          ? data.summaryModel : 'off'
+      summary = selected
+      return { stored: data.providers, lastModel: data.lastModel ?? null, selected }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        summary = 'main'
+        return { stored: [], lastModel: null, selected: summary }
+      }
+      summary = undefined
+      onError(err instanceof Error ? err : new Error(String(err)))
+      if (forWrite) throw new Error(t('models.summary.readFailed'))
+      return { stored: [], lastModel: null, selected: 'off' }
     }
   }
 
+  // Cache only successful reads. An unreadable file must never enable a model or seed a write.
+  const summaryModel = () => summary ?? read().selected
+
   /** Keys stay encrypted on disk; rewriting the file never needs to decrypt the ones it keeps. */
-  function write({ stored, lastModel }: { stored: StoredProvider[], lastModel: ModelChoice | null }): void {
+  function write({ stored, lastModel, selected }: { stored: StoredProvider[], lastModel: ModelChoice | null, selected: string }): void {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, providers: stored, lastModel }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, providers: stored, lastModel, ...(selected === 'main' ? {} : { summaryModel: selected }) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
+    summary = selected
   }
 
   function decryptKey(stored: StoredProvider): string {
@@ -334,7 +350,7 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
   }
 
   function add(config: ProviderInput): Provider {
-    const { stored, lastModel } = read()
+    const { stored, lastModel, selected } = read(true)
     if (stored.length >= MAX_PROVIDERS) throw new Error(t("main.model-providers.up.to.model.providers.allowed", { MAX_PROVIDERS: MAX_PROVIDERS }))
     if (config.key && !crypto.isEncryptionAvailable()) throw new Error(t("main.model-providers.system.keychain.unavailable.the.key.cannot.be"))
     const id = newId()
@@ -348,13 +364,13 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
       key,
       ...(config.maxRequestMb !== undefined ? { maxRequestMb: config.maxRequestMb } : {}),
     }
-    write({ stored: [...stored, next], lastModel })
+    write({ stored: [...stored, next], lastModel, selected })
     return { ...config, id }
   }
 
   /** The provider changed as the form says; a key left blank keeps the one it has. */
   function update(id: string, config: ProviderInput): Provider {
-    const { stored, lastModel } = read()
+    const { stored, lastModel, selected } = read(true)
     const before = stored.find((provider) => provider.id === id)
     if (!before) throw new Error(t("main.model-providers.model.provider.not.found"))
     if (config.key && !crypto.isEncryptionAvailable()) throw new Error(t("main.model-providers.system.keychain.unavailable.the.key.cannot.be"))
@@ -368,25 +384,29 @@ export function createModelStore({ file, crypto, onError = () => {}, newId = () 
       key,
       ...(config.maxRequestMb !== undefined ? { maxRequestMb: config.maxRequestMb } : {}),
     }
-    write({ stored: stored.map((provider) => (provider.id === id ? next : provider)), lastModel })
+    write({ stored: stored.map((provider) => (provider.id === id ? next : provider)), lastModel, selected })
     return { ...config, id, key: config.key || decryptKey(before) }
   }
 
   function remove(id: string): void {
-    const { stored, lastModel } = read()
+    const { stored, lastModel, selected } = read(true)
     const next = stored.filter((provider) => provider.id !== id)
     if (next.length === stored.length) throw new Error(t("main.model-providers.model.provider.not.found"))
-    write({ stored: next, lastModel: lastModel?.provider === id ? null : lastModel })
+    write({ stored: next, selected, lastModel: lastModel?.provider === id ? null : lastModel })
   }
 
   const lastModel = (): ModelChoice | null => read().lastModel
 
   /** Remembers the model the user picked, for the next conversation and the next launch. */
   function setLastModel(choice: ModelChoice): void {
-    write({ stored: read().stored, lastModel: choice })
+    write({ ...read(true), lastModel: choice })
   }
 
-  return { list, add, update, remove, lastModel, setLastModel }
+  function setSummaryModel(selected: string) {
+    write({ ...read(true), selected })
+  }
+
+  return { list, add, update, remove, lastModel, setLastModel, summaryModel, setSummaryModel }
 }
 
 onLocaleChange(() => {

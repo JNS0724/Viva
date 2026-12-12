@@ -49,7 +49,7 @@ test('the committed session recovers a final answer missing from live stream fra
   assert.equal(next.reconcile(events), false, 'a new operation cannot borrow the previous answer')
 })
 
-test('recovering earlier and middle messages preserves final order, saved identities, stars, report anchors and task previews', () => {
+test('recovering earlier and middle messages preserves final order, saved identities, report anchors and task previews', () => {
   const updates: ConversationUpdate[] = []
   const events: StreamableEventLike[] = []
   const sessionStream = createSessionTurnStream({
@@ -90,7 +90,6 @@ test('recovering earlier and middle messages preserves final order, saved identi
     const conversation = history.create({ sessionId: 'session' })
     history.save(conversation, historyMessages(state, { keys: true }))
     history.addRecord({ conversationId: conversation.id, reportId: 'report', text: 'Task output', at: 3 })
-    history.setStar(conversation.id, 1, true)
     const originalId = sqlite.prepare('SELECT id FROM messages WHERE conversation_id = ? AND seq = 1').get(conversation.id)!.id
     state = reduce(state, { type: 'user_steer', text: 'Additional instruction' })
     history.save(conversation, historyMessages(state, { keys: true }))
@@ -111,7 +110,6 @@ test('recovering earlier and middle messages preserves final order, saved identi
     assert.deepEqual(history.get(conversation.id)!.messages.map(message => message.text), state.messages.map(message => message.text))
     assert.equal(history.get(conversation.id)!.records[0]!.after, 4)
     assert.equal(sqlite.prepare('SELECT id FROM messages WHERE conversation_id = ? AND seq = 3').get(conversation.id)!.id, originalId)
-    assert.equal(sqlite.prepare('SELECT seq FROM stars WHERE conversation_id = ?').get(conversation.id)!.seq, 3)
   } finally {
     sqlite.close()
   }
@@ -126,7 +124,6 @@ test('committed identities distinguish recovered text with the same prefix or id
       const question = { role: 'user', text: 'Question' }
       const final = { role: 'assistant', text: 'Result', key: 'final' }
       history.save(conversation, [question, final])
-      history.setStar(conversation.id, 1, true)
       history.addRecord({ conversationId: conversation.id, reportId: 'report', text: 'Task output', at: 1 })
       const side = history.create({ sessionId: 'side' })
       history.save(side, [question])
@@ -139,7 +136,6 @@ test('committed identities distinguish recovered text with the same prefix or id
       assert.equal(stored.records[0]!.after, 3)
       assert.equal(history.sideTaskHost(side.id)!.at, 3)
       assert.equal(sqlite.prepare('SELECT id FROM messages WHERE conversation_id = ? AND seq = 2').get(conversation.id)!.id, id)
-      assert.equal(sqlite.prepare('SELECT seq FROM stars WHERE conversation_id = ?').get(conversation.id)!.seq, 2)
       const restored = reduce(initialState, { type: 'history_loaded', conversationId: conversation.id, messages: stored.messages, savedAt: 2 })
       assert.equal(restored.messages[2]!.streamKey, 'final')
       const rewound = reduce(initialState, { type: 'rewound', conversation: { id: conversation.id, messages: stored.messages }, info: restored.info, folds: [] })
@@ -147,7 +143,6 @@ test('committed identities distinguish recovered text with the same prefix or id
       history.save(conversation, [question, { role: 'assistant', text: explanation, key: 'intro' },
         { ...final, text: 'Canonical correction' }])
       assert.equal(sqlite.prepare('SELECT id FROM messages WHERE conversation_id = ? AND seq = 2').get(conversation.id)!.id, id)
-      assert.equal(sqlite.prepare('SELECT seq FROM stars WHERE conversation_id = ?').get(conversation.id)!.seq, 2)
     } finally {
       sqlite.close()
     }

@@ -1,13 +1,13 @@
 import { onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { localeRevision } from '../../shared/i18n/locale.ts'
-import { isBusy } from '../state.ts'
+import { contextBusy, isBusy } from '../state.ts'
 import { setupView } from '../selectors.ts'
 import type { SetupCopy } from '../selectors.ts'
 import type { Dom } from '../page-elements.ts'
 import { h } from './dom.ts'
 import { renderDrawer } from './drawer.ts'
-import { renderEarlier, updateEarlierControls } from './earlier.ts'
+import { renderEarlier } from './earlier.ts'
 import { queueLayout } from './reconcile.ts'
 import { renderHistoryPanel, renderToast } from './history-panel.ts'
 import { renderHome } from './home.ts'
@@ -20,14 +20,13 @@ import { renderIsland } from './island.ts'
 import { renderModelPicker } from './model-picker.ts'
 import { renderProfilePanel } from './profile-panel.ts'
 import { renderRewindConfirm } from './rewind.ts'
-import { renderResumeDialog } from './resume-dialog.ts'
 import { renderSettings, updateThemeControl } from './settings.ts'
 import { renderCapabilitiesPage } from './capabilities.ts'
 import { capabilityProblems } from '../capabilities-state.ts'
 import { renderThread } from './thread.ts'
 import { renderDraftQuote } from './quote.ts'
+import { renderTaskProgress } from './task-progress.ts'
 import { renderTopicLabel } from './topic-label.ts'
-import { topicCount } from '../topics.ts'
 import { renderPermissionPicker } from './permission-picker.ts'
 import { renderWorkDir } from './workdir.ts'
 import { cardedTasks } from './task-card.ts'
@@ -43,12 +42,11 @@ let renderedToast: unknown = null
 
 /**
  * The earlier part of the timeline changes only when a page comes in, the conversation moves on, or the topic
- * on screen changes (and with its first words, a new topic can no longer be undone).
+ * on screen changes.
  */
 function renderEarlierIfChanged(container: HTMLElement, state: State, handlers: Handlers) {
-  const inputs = [localeRevision(), state.earlier, state.info.cwd, state.topic.parentId, state.topic.startedAt, state.messages.length === 0]
+  const inputs = [localeRevision(), state.earlier, state.info.cwd, state.topic.parentId, state.topic.startedAt]
   if (inputs.every((value, i) => value === renderedEarlierInputs[i])) {
-    updateEarlierControls(container, state)
     return
   }
   renderedEarlierInputs = inputs
@@ -61,8 +59,8 @@ let renderedTopicInputs: unknown[] = []
 function renderTopicLabelIfChanged(area: HTMLElement | null, state: State, handlers: Handlers) {
   if (!area) return
   const ready = !setupView(state.info) && state.info.mode !== 'connecting'
-  const busy = isBusy(state) || state.phase === 'stopping' || state.stopUnconfirmed
-  const inputs = [localeRevision(), state.topic, state.usage, topicCount(state), ready, busy, state.switching, state.newTopicPending]
+  const busy = contextBusy(state)
+  const inputs = [localeRevision(), state.topic.menu, state.usage, ready, busy, state.switching, state.compacting]
   if (inputs.every((value, i) => value === renderedTopicInputs[i])) return
   renderedTopicInputs = inputs
   renderTopicLabel(area, state, handlers, { ready, busy })
@@ -92,12 +90,12 @@ function renderPermissionIfChanged(area: HTMLElement | null, state: State, handl
 }
 
 function renderSettingsIfChanged(container: HTMLElement, state: State, handlers: Handlers) {
-  const inputs = [localeRevision(), state.settings, state.models, state.diagnostics, state.theme.theme, state.theme.pending, state.theme.failed]
+  const inputs = [localeRevision(), state.settings, state.models, state.diagnostics, state.info.models, state.theme.theme, state.theme.pending, state.theme.failed]
   if (inputs.every((value, i) => value === renderedSettings[i])) return
-  const onlyThemeChanged = renderedSettings.length === inputs.length && inputs.slice(0, 4).every((value, i) => value === renderedSettings[i])
+  const onlyThemeChanged = renderedSettings.length === inputs.length && inputs.slice(0, 5).every((value, i) => value === renderedSettings[i])
   renderedSettings = inputs
   if (onlyThemeChanged && updateThemeControl(container, state.theme)) return
-  renderSettings(container, state.settings, state.models, handlers, state.diagnostics, state.theme)
+  renderSettings(container, state.settings, state.models, handlers, state.diagnostics, state.theme, state.info.models)
 }
 let renderedCapabilities: unknown[] = []
 /** 能力, and how many need looking at by its name in the hub, depend on the skills, servers and plugins, how the servers stand now, and on itself. */
@@ -130,10 +128,8 @@ let renderedThreadInputs: unknown[] = []
 
 function threadInputs(thread: HTMLElement, state: State, now: number): unknown[] {
   const hasWorkingTurn = state.phase === 'working' && Boolean(state.turn)
-  const hasRunningCard = state.tasks.list.some(task => task.status === 'running')
-    && cardedTasks(state).some(task => task.status === 'running')
   const tick = hasWorkingTurn ? Math.floor(now / 1_000)
-    : (hasRunningCard || state.restored) ? Math.floor(now / 60_000) : 0
+    : state.restored ? Math.floor(now / 60_000) : 0
   return [
     thread, localeRevision(), tick, state.initialization,
     state.phase, state.messages, state.historyOffset, state.thoughts, state.tools, state.modelCalls, state.timeline,
@@ -210,10 +206,10 @@ let STEER_PLACEHOLDER = t("render.add.or.change.instructions.for.the.next")
  * While the agent cannot start, the composer is disabled and says why; while switching, only sending waits;
  * while the agent asks, it takes the answer; while it works, what is typed goes into the turn.
  */
-function renderComposerAvailability(dom: Dom, setup: SetupCopy | null, switching: boolean, { asking, busy, failed }: { asking: boolean, busy: boolean, failed: boolean }) {
+function renderComposerAvailability(dom: Dom, setup: SetupCopy | null, switching: boolean, { asking, busy }: { asking: boolean, busy: boolean }) {
   dom.input.dataset.placeholder ??= dom.input.placeholder
   dom.input.disabled = Boolean(setup)
-  const placeholder = failed ? t("render.new.topic.preparation.failed.draft.preserved.click") : switching ? t("render.preparing.a.new.topic.you.can.type") : asking ? ANSWER_PLACEHOLDER : busy ? STEER_PLACEHOLDER : dom.input.dataset.placeholder
+  const placeholder = switching ? t("render.preparing.a.new.topic.you.can.type") : asking ? ANSWER_PLACEHOLDER : busy ? STEER_PLACEHOLDER : dom.input.dataset.placeholder
   dom.input.placeholder = setup?.placeholder ?? placeholder
   dom.sendBtn.disabled = Boolean(setup) || switching
   // A question the agent asks is answered here, not handed to the background.
@@ -233,7 +229,7 @@ export function renderSendButton(dom: Dom, state: State) {
 
 function renderComposer(dom: Dom, state: State, handlers: Handlers) {
   renderDraftQuoteIfChanged(dom.draftQuote, state, handlers)
-  renderComposerAvailability(dom, setupView(state.info), state.initialization.status !== 'ready' || state.switching || state.newTopicPending, { asking: Boolean(state.question), busy: isBusy(state), failed: state.newTopicPending && !state.switching })
+  renderComposerAvailability(dom, setupView(state.info), state.initialization.status !== 'ready' || state.switching, { asking: Boolean(state.question), busy: isBusy(state) })
   if (state.phase === 'stopping' || state.stopUnconfirmed) dom.sendBtn.disabled = true
   renderSendButton(dom, state)
   renderWorkDir(dom, state, handlers, document.documentElement.dataset.platform ?? 'darwin')
@@ -246,7 +242,7 @@ function renderComposer(dom: Dom, state: State, handlers: Handlers) {
 /** Cards are conversation content even when no foreground user bubble was created. */
 export const showsHome = (state: State) => state.messages.length === 0 && state.records.length === 0 && state.earlier.segments.length === 0
   && cardedTasks(state).length === 0 && waitingTaskPrompts(state).length === 0
-  && !state.newTopicPending && !state.stopUnconfirmed && state.phase !== 'stopping' && state.phase !== 'error'
+  && !state.stopUnconfirmed && state.phase !== 'stopping' && state.phase !== 'error'
 
 /** Full render of every region. The composer textarea is static markup, so typing is never interrupted. */
 export function render(dom: Dom, state: State, handlers: Handlers, now = Date.now()) {
@@ -262,6 +258,7 @@ export function render(dom: Dom, state: State, handlers: Handlers, now = Date.no
   } else renderThreadIfChanged(dom, state, handlers, now)
   renderEarlierIfChanged(dom.earlier, state, handlers)
   renderDrawerIfChanged(dom.drawer, state, handlers)
+  if (dom.taskProgress) renderTaskProgress(dom.taskProgress, state, handlers, now, Boolean(hubPage(state)))
   renderComposer(dom, state, handlers)
   renderSettingsIfChanged(dom.settings, state, handlers)
   renderProfileIfChanged(dom.profile, state.memory, handlers)
@@ -272,8 +269,7 @@ export function render(dom: Dom, state: State, handlers: Handlers, now = Date.no
   renderHistoryIfChanged(dom, state, handlers)
   renderToastIfChanged(dom.toast, state.toast, handlers)
   renderRewindConfirm(dom.rewindConfirm, state, handlers)
-  renderResumeDialog(dom.resumeDialog, state.resume, handlers)
-  if (dom.app) dom.app.inert = Boolean(state.workDir.confirm || state.rewind.confirm || state.resume)
+  if (dom.app) dom.app.inert = Boolean(state.workDir.confirm || state.rewind.confirm)
 }
 
 /** Per-frame update while text is being typed out: only the thread and the status island. */

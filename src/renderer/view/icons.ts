@@ -1,6 +1,7 @@
 const NS = 'http://www.w3.org/2000/svg'
 
 const ICONS = {
+  layers: [['path', { d: 'M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5' }]],
   plus: [['path', { d: 'M12 5v14M5 12h14' }]],
   panel: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['path', { d: 'M15 4v16' }]],
   send: [['path', { d: 'M12 19V5M6 11l6-6 6 6' }]],

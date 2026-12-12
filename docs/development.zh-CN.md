@@ -132,7 +132,7 @@ npm run dist:win    # Windows：在 Windows 上运行，dist/Viva-x.y.z-win-x64-
 | `smoke:memory` | 真实 dsh、本地假模型、记忆注入与原因、反问、MCP/技能、模型切换、崩溃恢复、后台任务及其交互 |
 | `smoke:resume` | 通过产品 API 独立准备两条已完成任务和一条等待任务，退出并重启，恢复中断任务并追问旧任务 |
 | `smoke:schedules` | 独立提出、保存、暂停/恢复定时任务，真实等待一分钟到期，并将结果投回主对话 |
-| `smoke:timeline` | 长历史、搜索、回顾、收藏及恢复路径 |
+| `smoke:timeline` | 长历史、搜索、回顾及恢复路径 |
 | `smoke:language` | 中英文、输入/焦点/选区、IME 和展开阅读状态 |
 | `smoke:package` | 安装产物的真实内嵌 dsh、本地假模型、记忆与重启；需指定 `VIVA_SMOKE_EXECUTABLE` |
 | `smoke:perf` | 独立性能项目，完整 AX、原有预算，不记录 trace |

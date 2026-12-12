@@ -1,56 +1,70 @@
 import { t } from '../../shared/i18n/translate.ts'
-import { contextShare, NEAR_FULL, topicCount } from '../topics.ts'
+import { contextShare, NEAR_FULL } from '../topics.ts'
 import { h } from './dom.ts'
+import { icon } from './icons.ts'
 
-const NEW_TOPIC_KEY = () => (document.documentElement.dataset.platform === 'darwin' ? '⌘N' : 'Ctrl+N')
+const shortTokens = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 
-/** The page's Content-Security-Policy refuses style attributes; set through the DOM, the width is allowed. */
-function barFill(percent: number) {
+function usageBar(percent: number | null) {
+  if (percent === null) return h('span', { class: 'ctx-bar', 'aria-hidden': 'true' })
   const fill = h('i')
   fill.style.width = `${percent}%`
-  return fill
+  return h('span', { class: 'ctx-bar', 'aria-hidden': 'true' }, fill)
 }
 
-/**
- * Above the input: what the assistant has in mind now, 本话题 · N 条 and how much of its context that takes
- * (near full it says so), and ＋ 新话题 beside it. A click on the label says what that means.
- * @param area #ctx-area
- * @param handlers toggleTopicMenu, newSession
- * @param options ready: connected to an agent; busy: a turn runs
- */
+function confirmClear(area: HTMLElement, handlers: Handlers) {
+  const dialog = h('dialog', { class: 'ctx-confirm', 'aria-label': t('context.clear'), 'aria-describedby': 'ctx-warning',
+    onKeydown: (event: KeyboardEvent) => event.stopPropagation() },
+    h('strong', { class: 'workdir-sheet-title', text: t('context.clear') }),
+    h('p', { class: 'workdir-sheet-text', id: 'ctx-warning', text: t('context.confirm') }),
+    h('div', { class: 'workdir-sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-outline', text: t('extensions.cancel'), onClick: () => dialog.close() }),
+      h('button', { type: 'button', class: 'btn btn-accent', 'data-context': 'confirm', text: t('context.clear'),
+        onClick: () => { dialog.close(); handlers.clearContext() } })))
+  dialog.addEventListener('close', () => dialog.remove(), { once: true })
+  area.append(dialog)
+  dialog.showModal()
+}
+
 export function renderTopicLabel(area: HTMLElement, state: State, handlers: Handlers, { ready, busy }: { ready: boolean, busy: boolean }) {
   area.hidden = !ready
   if (!ready) return area.replaceChildren()
-  const count = topicCount(state)
-  const share = contextShare(state.usage)
+  const { usage, compacting, switching } = state
+  const share = contextShare(usage)
   const percent = share === null ? null : Math.round(share * 100)
+  const rate = percent === null ? '—%' : percent + '%'
   const full = share !== null && share >= NEAR_FULL
+  const open = state.topic.menu
+  const title = t('topic-label.this.topic')
+  const active = area.ownerDocument.activeElement
+  const restore = area.contains(active)
+  const action = active?.getAttribute('data-context')
   const chip = h('button', {
-    class: 'chip ctx-chip', type: 'button', 'data-tone': full ? 'full' : null, 'aria-haspopup': 'dialog', 'aria-expanded': String(state.topic.menu),
-    title: t("topic-label.what.the.assistant.currently.remembers"), onClick: () => handlers.toggleTopicMenu(),
-  },
-  h('span', { text: full ? t("topic-label.almost.full.consider.a.new.topic") : t("topic-label.this.topic.messages", { count: count }) }),
-  percent === null ? null : h('span', { class: 'ctx-bar', 'aria-hidden': 'true' }, barFill(percent)),
-  percent === null ? null : h('span', { class: 'ctx-pct', text: `${percent}%` }))
-  const newTopic = h('button', {
-    class: 'ctx-new', type: 'button', disabled: busy || state.switching,
-    'aria-busy': String(state.switching),
-    title: state.switching ? t("topic-label.you.can.type.now.and.send.when") : state.newTopicPending ? t("topic-label.retry.preparing.this.new.topic.keep.the") : busy ? t("new-topic-actions.stop.the.current.task.before.starting.a") : t("topic-label.new.topic", { value1: NEW_TOPIC_KEY() }),
-    onClick: () => handlers.newSession(),
-  }, h('span', { 'aria-hidden': 'true', text: '＋' }), state.switching ? t("topic-label.preparing") : state.newTopicPending ? t("topic-label.retry.new.topic") : t("earlier.new.topic"))
-  return area.replaceChildren(...[chip, newTopic, state.topic.menu ? topicInfo(count, percent, handlers) : null].filter((part) => part !== null))
-}
-
-/**
- * What the label means: how much is remembered, what happens when it is full; and the column's width back to
- * its default, for whoever never finds the grips at its edges (view/column-resize.ts).
- */
-function topicInfo(count: number, percent: number | null, handlers: Handlers) {
-  const used = percent === null ? t("topic-label.usage.not.available.yet") : t("topic.context.used", { p0: percent })
-  return h('div', { class: 'ctx-menu', role: 'dialog', 'aria-label': t("topic-label.this.topic") },
-    h('div', { class: 'ctx-menu-info' },
-      h('b', { text: count ? t("topic.context.remembered", { p0: count }) : t("topic-label.new.topic.the.assistant.has.no.conversation") }),
-      h('span', { text: t("topic.context.explanation", { p0: used, p1: NEW_TOPIC_KEY() }) }),
-      h('span', { text: t("column.resize.hint") })),
-    h('button', { class: 'ctx-item', type: 'button', text: t("column.reset"), onClick: () => handlers.resetColumn() }))
+    class: 'chip ctx-chip', type: 'button', 'data-tone': full ? 'full' : null,
+    'aria-label': percent === null && !compacting ? t('context.usageUnknown') : null,
+    'aria-haspopup': 'dialog', 'aria-expanded': String(open), 'aria-controls': open ? 'ctx-menu' : null,
+    'aria-busy': String(switching), disabled: switching,
+    title: full ? t('context.nearLimit') : t('context.manage'), onClick: () => handlers.toggleTopicMenu(),
+  }, h('span', { text: compacting ? t('context.compacting') : title }),
+  usage && percent !== null && !compacting
+    ? h('span', { text: shortTokens.format(usage.used) + ' / ' + shortTokens.format(usage.size) }) : null,
+  usageBar(percent), h('span', { text: rate }), icon('chevron', 14))
+  area.replaceChildren(chip)
+  if (open) {
+    const tokens = usage && percent !== null
+      ? t('context.tokens', { used: usage.used.toLocaleString('en-US'), size: usage.size.toLocaleString('en-US') })
+      : null
+    const info = h('div', { class: 'ctx-menu-info' },
+      h('b', {}, title, h('span', { class: 'mono', text: rate })),
+      usageBar(percent),
+      tokens && h('span', { class: 'mono', text: tokens }),
+      h('span', { text: busy ? t('context.busy') : t('context.info') }))
+    const compact = h('button', { class: 'ctx-item', type: 'button', disabled: busy, 'data-context': 'compact',
+      onClick: () => handlers.compactContext() }, t('context.compact'), h('small', { text: t('context.compactHint') }))
+    const clear = h('button', { class: 'ctx-item', type: 'button', disabled: busy, 'data-context': 'clear',
+      onClick: () => confirmClear(area, handlers) }, t('context.clear'), h('small', { text: t('context.clearHint') }))
+    area.append(h('div', { class: 'ctx-menu', id: 'ctx-menu', role: 'dialog', 'aria-label': title }, info, compact, clear))
+    if (restore && action && !busy) return (action === 'clear' ? clear : compact).focus({ preventScroll: true })
+  }
+  if (restore) chip.focus({ preventScroll: true })
 }

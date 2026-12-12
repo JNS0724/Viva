@@ -64,6 +64,8 @@ import {
   type HostStreamGate,
   type HostWorkerRole,
 } from './lib/service.ts'
+import { progressPermit } from './lib/task-progress.ts'
+import { isProgressRequest } from '../../src/shared/task-progress.ts'
 import { forkSession } from './lib/session-fork.ts'
 import {
   createSessionTurnStream,
@@ -124,6 +126,7 @@ async function sameDirectory(left: string | undefined, right: string): Promise<b
 }
 
 interface InflightTurn {
+  progress?: ReturnType<typeof progressPermit>
   readonly stream: ActiveTurnStream
   readonly resolve: (value: { stopReason: HostStopReason, finalReply: boolean }) => void
   readonly reject: (error: Error) => void
@@ -326,6 +329,7 @@ class HostSessionRecord {
   }
 
   topologyChanged(): void {
+    this.inflight?.progress?.cancel()
     if (this.closing !== undefined) return
     void this.modelControl.options().then(configOptions => {
       if (this.closing !== undefined) return
@@ -355,6 +359,7 @@ class HostSessionRecord {
         return
       }
       if ((event.type === 'assistant/attempt' || event.type === 'assistant/message') && !isReplacementEvent(event)) {
+        if (event.type === 'assistant/message') this.inflight?.progress?.observe(event.data.message.source)
         const streamEvent = event as unknown as StreamableEventLike
         if (this.inflight) {
           this.inflight.stream.onAssistantEvent(streamEvent)
@@ -387,6 +392,7 @@ class HostSessionRecord {
       }
       if (event.type === 'tool/result') {
         const message = event.data.message
+        const progressTurn = this.inflight?.progress?.allowed(this.agent.model.current()) ? this.inflight.messageId : undefined
         this.enqueueAsync(async () => {
           const content = await projectToolResultContent(this.ctx, message.content)
           const status = message.isError === true ? 'failed' as const : 'completed' as const
@@ -396,6 +402,7 @@ class HostSessionRecord {
               sessionUpdate: 'tool_call_update',
               toolCallId,
               status,
+              ...(progressTurn ? { progressTurn } : {}),
               content,
             })
             if (!accepted) {
@@ -480,6 +487,7 @@ class HostSessionRecord {
 
     let admissionFailure: unknown
     const promptSelection = this.agent.model.current()
+    if (params.role === 'task') inflight.progress = progressPermit(promptSelection)
     try {
       if (this.ctx.agents.get(this.agent.id) !== this.agent) {
         throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, 'prompt was not queued: the agent was disposed')
@@ -513,6 +521,7 @@ class HostSessionRecord {
       return completion.promise
     }
     if (admissionFailure !== undefined) {
+      inflight.progress?.cancel()
       this.inflight = undefined
       if (admissionFailure instanceof HostRpcError) {
         throw new HostRpcError(admissionFailure.code, admissionFailure.message, { settled: true })
@@ -538,6 +547,7 @@ class HostSessionRecord {
     if (!inflight) return
     const firstCancellation = !inflight.admissionController.signal.aborted
     if (firstCancellation) inflight.cancelStartedIdle = this.agent.status === 'idle'
+    inflight.progress?.cancel()
     inflight.admissionController.abort(new Error(detail))
     this.settleAfterQuiescence(inflight)
     if (!inflight.messageQueued) {
@@ -580,6 +590,7 @@ class HostSessionRecord {
       )
       await this.outputTail
       if (this.inflight !== inflight) return
+      inflight.progress?.cancel()
       this.inflight = undefined
 
       if (inflight.admissionController.signal.aborted) {
@@ -604,6 +615,7 @@ class HostSessionRecord {
       }
     })().catch(error => {
       if (this.inflight !== inflight) return
+      inflight.progress?.cancel()
       this.inflight = undefined
       inflight.reject(new HostRpcError(HOST_RPC_INTERNAL_ERROR, `prompt settlement failed: ${errorChain(error)}`))
     })
@@ -1271,6 +1283,33 @@ export function apply(
         process.stderr.write(`[${name}] could not steer: ${err instanceof Error ? err.message : String(err)}\n`)
         return { ok: false, reason: 'failed' as const }
       }
+    })
+
+    connected.onRequest('task.progress', async raw => {
+      if (!isProgressRequest(raw) || !('target' in raw)) return null
+      const { target } = raw
+      if (!target || typeof target !== 'object' || !('provider' in target) || !('model' in target) ||
+          typeof target.provider !== 'string' || typeof target.model !== 'string') return null
+      const record = sessions.get(raw.sessionId)
+      const turn = record?.inflight
+      const permit = turn?.progress
+      if (!record || !turn || !permit || turn.messageId !== raw.turn) return null
+      const active = () => sessions.get(raw.sessionId) === record && record.inflight === turn &&
+        !turn.endReason && !!assertRoutingReady().isWorkerBound?.(record.agent, 'task') && permit.allowed(record.agent.model.current())
+      try { return await permit.summarize(ctx.llm, raw.events, { provider: target.provider, model: target.model }, active) }
+      catch { return null }
+    })
+
+    connected.onRequest('session.compact', async raw => {
+      assertOpen()
+      const { sessionId } = raw as BackendToHostRequests['session.compact']['params']
+      const record = requireSession(sessionId)
+      record.assertActive()
+      assertMainSessionBound(sessionId, record)
+      const service = ctx.get('compaction')
+      if (!service) throw new Error('Compaction unavailable')
+      const result = await service.compactNow(record.agent, AbortSignal.timeout(120_000))
+      return { compacted: result !== null }
     })
 
     connected.onRequest('session.fork', async raw => {

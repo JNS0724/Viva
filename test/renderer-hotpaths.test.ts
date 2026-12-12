@@ -1,8 +1,8 @@
+import { rowPlace } from '../src/renderer/selectors.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { initialState } from '../src/renderer/state.ts'
 import { traceItems, traceTail } from '../src/renderer/selectors.ts'
-import { isStarred, placeOf } from '../src/renderer/stars.ts'
 import { cardedTasks, restoredTaskAnchors } from '../src/renderer/view/task-card.ts'
 
 test('the trace tail preserves visible rows and original keys across missing references', () => {
@@ -48,24 +48,6 @@ test('thought lookup is linear and a tool-only tail reads only the last four tim
   assert.equal(entriesRead, 4)
 })
 
-test('saved message indexes count only finished messages and refresh on immutable replacement', () => {
-  const state: State = { ...initialState, conversationId: 'one', messages: [
-    { id: 'a', role: 'user', text: 'hi' },
-    { id: 'b', role: 'assistant', text: 'typing', open: true },
-    { id: 'a', role: 'assistant', text: 'duplicate' },
-    { id: 'c', role: 'assistant', text: 'done' },
-  ] }
-  assert.deepEqual(placeOf(state, 'a', 'thread'), { segmentId: 'one', seq: 0 })
-  assert.equal(placeOf(state, 'b', 'thread'), null)
-  assert.deepEqual(placeOf(state, 'c', 'thread'), { segmentId: 'one', seq: 2 })
-  const completed = { ...state, conversationId: 'two', messages: state.messages.map(message => ({ ...message, open: false })) }
-  assert.deepEqual(placeOf(completed, 'b', 'thread'), { segmentId: 'two', seq: 1 })
-  assert.equal(placeOf(state, 'b', 'thread'), null)
-  const starred = { ...state, review: { ...state.review, starKeys: ['one:0'] } }
-  assert.equal(isStarred(starred, { segmentId: 'one', seq: 0 }), true)
-  assert.equal(isStarred({ ...starred, review: { ...starred.review, starKeys: [] } }, { segmentId: 'one', seq: 0 }), false)
-})
-
 test('cardedTasks and restoredTaskAnchors skip message scans when there are no tasks', () => {
   let reads = 0
   const messages = new Proxy<State['messages']>(
@@ -93,4 +75,10 @@ test('cardedTasks and restoredTaskAnchors skip message scans when there are no t
   }
   assert.deepEqual(cardedTasks(withTasks).map(t => t.id), ['hosted', 'restored'])
   assert.deepEqual(restoredTaskAnchors(withTasks), [{ taskId: 'restored', at: 1 }])
+})
+
+test('an earlier row or a 回顾 row is found by its <segment>-<seq> mark, segment ids with dashes included', () => {
+  assert.deepEqual(rowPlace('3f2a-77c1-9e-12'), { segmentId: '3f2a-77c1-9e', seq: 12 })
+  assert.equal(rowPlace('no-seq-x'), null)
+  assert.equal(rowPlace('12'), null)
 })

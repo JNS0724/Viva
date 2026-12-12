@@ -92,7 +92,7 @@ const tellTask = (win: SmokeWindow, title: string, words: string) => tellAgent(w
 async function agentStartSteps(win: SmokeWindow, outDir: string, expect: Expect, hooks: SmokeHooks) {
   await startInBackground(win, OTHER_ASK)
   const done = await until(win, doneCard(OTHER_ASK), 'the task the agent started answering')
-  expect(done.text.includes(`收到：「${OTHER_ASK}」`), 'the task should answer its brief', done)
+  expect(done.text.includes('已转入后台') && !done.text.includes('收到：「'), 'the launch record omits the answer', done)
   // Its result comes back to the conversation as a turn of the agent's own: no words of the user's for it.
   const asked = await run(win, `${userTexts}.length`)
   const back = await until(win, `[...document.querySelectorAll('#thread > .msg-agent .msg-text')].map((el) => el.textContent).find((text) => text.includes(${JSON.stringify(`已看过后台结果：${OTHER_ASK}`)})) ?? null`, 'the result back in the conversation')
@@ -197,8 +197,8 @@ async function followUpSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'tasks-follow-up')
   await run(win, escape)
-  const card = await until(win, `(() => { const card = ${cardState(BIG_ASK)}; return card?.status === 'done' && card.text.includes(${JSON.stringify(FOLLOW_UP)}) && card })()`, 'the line after the follow-up')
-  expect(card.text.includes('看结果'), 'asked again, the task should report back once more on its line', card)
+  const card = await until(win, `(() => { const card = ${cardState(BIG_ASK)}; return card?.status === 'done' && card })()`, 'the line after the follow-up')
+  expect(!card.text.includes(FOLLOW_UP), 'follow-up stays in task details', card)
   const answers = await run(win, `[...document.querySelectorAll('#thread > .msg-agent .msg-text')].map((el) => el.textContent)`)
   expect(!answers.some((text: string) => text.includes(`收到：「${FOLLOW_UP}」`)), 'the task\'s answer should not land in the conversation on screen', answers)
 }
@@ -209,7 +209,7 @@ async function followUpSteps(win: SmokeWindow, outDir: string, expect: Expect) {
  */
 async function reportSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   const report = await until(win, doneCard(BIG_ASK), 'the task\'s report')
-  expect(report.text.includes('做完了') && report.text.includes('看结果') && report.buttons.length === 0,
+  expect(report.text.includes('已转入后台') && !report.text.includes('看结果') && report.buttons.length === 0,
     'the ended task\'s line should say so and lead to its result, with no buttons of its own', report)
   await run(win, `(${cardOf(BIG_ASK)}).scrollIntoView({ block: 'center' })`)
   await wait(UI_WAIT_MS)
@@ -245,8 +245,8 @@ const ASKS_LATER = '接入演示服务，再问我城市'
 async function laterQuestionSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   await startInBackground(win, ASKS_LATER)
   const asking = await waitingForApproval(win, ASKS_LATER)
-  expect(asking.text.includes('等你处理') && asking.text.includes('去处理') && asking.buttons.length === 0,
-    'the task\'s line should say it waits and lead to where it is answered, with no buttons of its own', asking)
+  expect(asking.text.includes('已转入后台') && !asking.text.includes('去处理') && asking.buttons.length === 0,
+    'the launch record leaves approval to the separate prompt', asking)
   await run(win, `(${cardOf(ASKS_LATER)}).scrollIntoView({ block: 'center' })`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'tasks-line-waiting')
@@ -274,9 +274,9 @@ async function laterQuestionSteps(win: SmokeWindow, outDir: string, expect: Expe
   // Declined there, the task goes on to ask which city.
   await run(win, `${pageButton('拒绝')}.click()`)
   await run(win, escape)
-  // Its name says 城市 too: wait for the question itself on its line, its choices on its page.
-  const card = await until(win, `(() => { const card = ${cardState(ASKS_LATER)}; return card?.status === 'waiting' && card.text.includes('哪个城市') && card })()`, "the task's question")
-  expect(card.text.includes('去处理'), "the task's question should be said on its line", card)
+  // Its name says 城市 too: wait for the question itself on its prompt, its choices on its page.
+  const card = await until(win, `(() => { const card = ${cardState(ASKS_LATER)}; return card?.status === 'waiting' && (${backgroundCard})?.textContent.includes('哪个城市') && card })()`, "the task's question")
+  expect(!card.text.includes('哪个城市'), "the launch record does not duplicate the question", card)
   await openFromLine(win, ASKS_LATER)
   const choices = await until(win, `Boolean(${pageButton('上海')}) && Boolean(${pageButton('北京')})`, "the question's choices on its page")
   expect(choices, "the task's question should be answered on its page")
@@ -288,7 +288,10 @@ async function laterQuestionSteps(win: SmokeWindow, outDir: string, expect: Expe
   await run(win, `[...(${backgroundCard}).querySelectorAll('.ask-option')].find(el => el.textContent === '上海').click()`)
   await run(win, escape)
   const report = await until(win, `(() => { const card = ${cardState(ASKS_LATER)}; return card?.status === 'done' && card.text })()`, "the task's report after the answer")
-  expect(report.includes('按上海来看'), 'answered, the task should carry on and report what it said', report)
+  expect(!report.includes('按上海来看'), 'the launch record omits the reply', report)
+  const detail = await openFromLine(win, ASKS_LATER)
+  expect(detail.said.some((text: string) => text.includes('按上海来看')), 'the task retains its reply', detail)
+  await run(win, escape)
   const asked = await run(win, userTexts)
   expect(!asked.includes('上海'), 'the answer should go to the task, not the conversation on screen', asked)
 }
@@ -309,14 +312,14 @@ async function startSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   })()`, 'the task started on its own')
   expect(started.onlyCard && started.input === '' && started.busy === 'false', '后台做 should show only its task card and leave the conversation free', started)
   const done = await until(win, doneCard(ON_ITS_OWN), 'the task started on its own reporting back')
-  expect(done.text.includes(`收到：「${ON_ITS_OWN}」`), 'the task should answer the words it was given', done)
+  expect(!done.text.includes('收到：「'), 'the launch record omits the result', done)
   const answers = await run(win, `[...document.querySelectorAll('#thread > .msg-agent .msg-text')].map((el) => el.textContent)`)
   expect(!answers.some((text: string) => text.includes(`收到：「${ON_ITS_OWN}」`)), 'its answer should not be in the conversation on screen', answers)
   await run(win, `(${cardOf(ON_ITS_OWN)}).scrollIntoView({ block: 'center' })`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'tasks-started')
   const details = await openFromLine(win, ON_ITS_OWN)
-  expect(details.said.includes(ON_ITS_OWN), 'task details should retain the original request', details)
+  expect(details.said.includes(ON_ITS_OWN) && details.said.some((text: string) => text.includes('收到：「' + ON_ITS_OWN + '」')), 'task details should retain the original request', details)
   await run(win, escape)
 }
 
@@ -383,7 +386,7 @@ export async function checkResume(win: SmokeWindow, outDir: string): Promise<str
       await capture(win, outDir, 'tasks-resume-stuck')
       throw new Error(`${err.message}: ${JSON.stringify(await run(win, cardState(LEFT_ASK)))}`)
     })
-  expect(report.includes('做完了'), 'taken up, the task should carry on to its end', report)
+  expect(report.includes('已转入后台'), 'taken up, the task should carry on to its end', report)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'tasks-resumed')
   await restoredSteps(win, outDir, expect)

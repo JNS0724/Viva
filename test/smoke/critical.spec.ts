@@ -208,16 +208,35 @@ test('desktop drafts retain text, real images and files through collapse and win
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await expect(page.locator('.msg-user').last()).toContainText('主窗口继续发送')
   await expect(page.locator('#send-btn')).toHaveAttribute('data-busy', 'false')
-  const topicDraft = '返回这个话题后恢复文字与附件'
-  await page.locator('#composer-input').fill(topicDraft)
+  const usage = page.locator('.ctx-chip')
+  await expect(usage).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('[data-context="compact"]')).toHaveCount(0)
+  await usage.screenshot({ path: info.outputPath('context-usage.png') })
+  await usage.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.ctx-menu .ctx-item')).toHaveCount(2)
+  await expect(page.locator('[data-context="compact"]')).toBeEnabled()
+  await page.locator('.ctx-menu').screenshot({ path: info.outputPath('context-menu.png') })
+  await page.keyboard.press('Escape')
+  await expect(usage).toBeFocused()
+  await usage.click()
+  const beforeClear = await page.evaluate(async () => (await window.agent.getDraft()).key)
+  await page.locator('[data-context="clear"]').click()
+  const confirmClear = page.getByRole('dialog', { name: '清空上下文' })
+  await expect(confirmClear).toContainText('历史记录、长期记忆和后台任务将保留')
+  await info.attach('clear-context-confirmation', { body: await page.screenshot(), contentType: 'image/png' })
+  await page.keyboard.press('Escape')
+  await expect(confirmClear).toHaveCount(0)
+  await expect(usage).toHaveAttribute('aria-expanded', 'true')
+  await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).key)).toBe(beforeClear)
+  await page.locator('[data-context="clear"]').click()
+  await page.locator('[data-context="confirm"]').click()
+  await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).key)).not.toBe(beforeClear)
+  await expect(page.locator('#earlier .topic-back')).toHaveCount(0)
   const originalKey = await page.evaluate(async () => (await window.agent.getDraft()).key)
-  await page.locator('#ctx-area .ctx-new').click()
-  await expect(page.locator('#send-btn')).toBeEnabled()
-  await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).key)).not.toBe(originalKey)
-  await page.locator('#composer-input').fill('另一个话题自己的草稿')
-  await page.locator('#earlier .topic-start .topic-back').click()
-  await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).key)).toBe(originalKey)
-  await expect(page.locator('#composer-input')).toHaveValue(topicDraft)
+  const topicDraft = '清空后输入的草稿'
+  await page.locator('#composer-input').fill(topicDraft)
+  await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).text)).toBe(topicDraft)
   await page.reload()
   await expect(page.locator('#composer-input')).toHaveValue(topicDraft)
   await expect.poll(() => page.evaluate(async () => (await window.agent.getDraft()).key)).toBe(originalKey)
@@ -508,4 +527,121 @@ test('centred chat avatars and the folded desktop island animate without restart
   expect(stills.every(source => /\/[a-z]+\.webp$/.test(source))).toBe(true)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect.poll(() => avatar.evaluate((image: HTMLImageElement) => image.currentSrc)).toMatch(/-motion\.webp$/)
+})
+
+test('task progress stays compact and opens the selected worker', async ({ scenario }, info) => {
+  const run = await scenario({ phase: 'memory', bridge: 'real' })
+  const { page, application } = await run.start('progress')
+  const mainWindow = await application.browserWindow(page)
+  await page.locator('#open-profile').click()
+  await page.locator('.hub-nav[data-page="settings"]').click()
+  const summary = page.locator('#model-summary')
+  await expect(summary).toHaveValue('main')
+  for (const index of [2, 1, 0]) {
+    const value = await summary.locator('option').nth(index).getAttribute('value')
+    await summary.selectOption({ index })
+    await expect.poll(() => page.evaluate(async () => (await window.agent.getModels()).summaryModel)).toBe(value)
+    await expect(summary).toHaveValue(value!)
+    await expect(summary).toBeEnabled()
+  }
+  await summary.locator('..').locator('..').screenshot({ path: info.outputPath('global-summary.png') })
+  await page.locator('#hub-back').click()
+  await expect(page.locator('#composer')).toBeVisible()
+  for (const count of [1, 5]) {
+    await mainWindow.evaluate(win => win.setSize(1480, 860))
+    const metrics = await page.evaluate(async count => {
+      const { initialState, reduce } = await import(new URL('./state.js', location.href).href) as typeof import('../../src/renderer/state.ts')
+      const { renderTaskProgress } = await import(new URL('./view/task-progress.js', location.href).href) as typeof import('../../src/renderer/view/task-progress.ts')
+      document.querySelector('#progress-fixture')?.remove()
+      const original = document.querySelector<HTMLElement>('#task-progress')!
+      const area = original.cloneNode(false) as HTMLElement
+      area.id = 'progress-fixture'
+      original.before(area)
+      const handlers = { openTasks: (id: string) => { area.dataset.opened = id } } as Handlers
+      const now = Date.now()
+      let state: State = initialState
+      const bench = () => {
+        const start = performance.now()
+        for (let i = 0; i < 100; i++) renderTaskProgress(area, state, handlers, now)
+        return performance.now() - start
+      }
+      const empty = bench()
+      const titles = ['排查同步超时', '整理周报', '对比模型配置与网关支持的上下文长度', '检查构建日志', '核对依赖版本']
+      const lines = ['重试间隔为 30 秒', '已读取 3 份文件', '网关未返回上下文长度', '缓存目录权限不足', '发现两处版本差异']
+      for (let i = 0; i < count; i++) {
+        const id = String(i)
+        state = reduce(state, { type: 'task_snapshot', snapshot: {
+          taskId: id, title: titles[i], runId: id, revision: 1, taskSeq: 0, progress: lines[i],
+          status: i === 3 ? 'waiting' : 'running', currentAction: null, waitingFor: null,
+          updatedAt: now, startedAt: now, endedAt: null, resultPreview: '',
+          opening: { words: 'read', task: { id, title: titles[i], segmentId: 's'+id, words: 'read' } },
+        } })
+      }
+      const { renderThread } = await import(new URL('./view/thread.js', location.href).href) as typeof import('../../src/renderer/view/thread.ts')
+      const thread = document.createElement('div')
+      const hosted = { ...state, taskCards: state.tasks.list.map(task => task.id) }
+      renderThread(thread, hosted, handlers, now)
+      const group = thread.querySelector('details.task-group')
+      if (group instanceof HTMLDetailsElement) group.open = true
+      renderThread(thread, hosted, handlers, now + 1000)
+      const grouped = thread.querySelectorAll('details.task-group[open] .task-card').length
+      const rows = bench()
+      area.addEventListener('rerender', () => renderTaskProgress(area, state, handlers, now))
+      area.addEventListener('finish', () => renderTaskProgress(area, initialState, handlers, now))
+      return { empty, rows, grouped }
+    }, count)
+    expect(metrics.grouped).toBe(count === 5 ? 5 : 0)
+    const area = page.locator('#progress-fixture')
+    const toggle = area.locator('.progress-toggle')
+    const panel = area.locator('.progress-panel')
+    await expect(area.locator('[data-task-id]')).toHaveCount(count)
+    await expect(toggle).toHaveText(String(count))
+    await expect(panel).toBeVisible()
+    if (count === 5) await expect(panel.locator('[data-task-id]').first()).toHaveAttribute('data-status', 'waiting')
+    await page.screenshot({ path: info.outputPath('progress-wide-' + count + '.png') })
+    await panel.screenshot({ path: info.outputPath('progress-' + count + '.png') })
+    await mainWindow.evaluate(win => win.setSize(1360, 860))
+    await expect.poll(() => panel.evaluate(node =>
+      node.getBoundingClientRect().left - document.querySelector('#composer')!.getBoundingClientRect().right
+    )).toBeGreaterThanOrEqual(15)
+    await expect(panel).toBeVisible()
+    await page.screenshot({ path: info.outputPath('progress-default-' + count + '.png') })
+    await toggle.click()
+    await area.dispatchEvent('rerender')
+    await expect(panel).toBeHidden()
+    await toggle.click()
+    await page.locator('#composer-input').click()
+    await expect(panel).toBeVisible()
+    await mainWindow.evaluate(win => win.setSize(900, 820))
+    await expect(panel).toBeHidden()
+    const platform = await page.evaluate(() => document.documentElement.dataset.platform!)
+    for (const os of ['darwin', 'win32']) {
+      const clear = await page.evaluate(os => {
+        document.documentElement.dataset.platform = os
+        return document.querySelector('#island')!.getBoundingClientRect().right <= document.querySelector('.titlebar-right')!.getBoundingClientRect().left
+      }, os)
+      expect(clear).toBe(true)
+    }
+    await page.evaluate(os => { document.documentElement.dataset.platform = os }, platform)
+    await toggle.click()
+    await expect(panel).toBeVisible()
+    await page.screenshot({ path: info.outputPath('progress-narrow-' + count + '.png') })
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    await toggle.click()
+    await page.locator('#composer-input').click()
+    await expect(panel).toBeHidden()
+    await toggle.click()
+    await area.locator('button[data-task-id="0"]').click()
+    await expect(area).toHaveAttribute('data-opened', '0')
+    await area.dispatchEvent('finish')
+    await expect(area).toBeHidden()
+    console.log('Progress render, 100 iterations', count, metrics)
+  }
+  // At high zoom a narrow window no longer has room for either resize grip.
+  const grips = page.locator('.col-grip:visible')
+  await mainWindow.evaluate(win => win.webContents.setZoomFactor(1.5))
+  await expect(grips).toHaveCount(0)
+  await mainWindow.evaluate(win => win.webContents.setZoomFactor(1))
+  await expect(grips).toHaveCount(2)
 })

@@ -118,7 +118,7 @@ function trailingToolResult(messages: readonly Message[]): Part | undefined {
 }
 
 function currentWords(text: string) {
-  if (!text.startsWith('以下是这个话题以前的记录（最近 ')) return text
+  if (!text.startsWith('以下是当前对话的历史记录（最近 ') && !text.startsWith('以下是这个话题以前的记录（最近 ')) return text
   const end = text.lastIndexOf(CARRY_CLOSE)
   return end < 0 ? text : text.slice(end + CARRY_CLOSE.length).trimStart()
 }

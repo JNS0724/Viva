@@ -9,6 +9,12 @@
 - 外部工具要求的 CommonJS 入口、对外发布的 JavaScript 模板和生成产物保留其必要格式；如迁移相关源文件，同时验证构建、打包和下游调用。
 - 验证改动时运行相关测试及 `npm run typecheck`；测试入口或构建配置改变后，确认完整测试集合仍被发现。
 
+## DSH 运行时能力接入
+
+- **先确认能力归属。** 以仓库锁定版本的 DSH 公共接口、实际启用的插件和[系统设计](docs/system-design.zh-CN.md)为准。会话、模型调用、上下文压缩等已有能力优先调用原生服务，由 DSH 执行并提交运行时状态。Viva 负责交互、操作准入和应用侧状态。不得通过拼接用户提示词、直接改写会话文件或另建模型请求来模拟原生操作。缺少能力时明确反馈限制。
+- **沿用现有通道。** 桌面请求从 renderer actions 经 preload 和共享 IPC 契约交给桌面外壳转发，由独立后端协调目标会话，经 `dsh-bridge` 和 `viva-host` 单通道调用对应服务。复用现有契约，确需扩展时在 `src/shared` 定义最小请求与结果并在接收端校验。保持现有角色权限、提供方和端点边界，不让界面或外壳直接操作 DSH 实例或持有凭据。
+- **以执行结果验收。** 绑定目标会话或运行实例，沿用其并发、取消与关闭机制。区分已受理、已生效、无需执行和失败。超时或断连后结果不明时先核实状态，避免重复执行，拒绝旧实例的晚到回执。新增运行时操作须通过真实 DSH 集成验证执行结果及异常路径。改变上下文时检查下一次模型实际收到的内容，不能只断言按钮状态或 RPC 返回成功。
+
 ## 前端（`src/renderer`）
 
 - 视觉与交互照 [界面规范](docs/ui-guidelines.zh-CN.md) 做；改了其中的规则，同时更新中英两份文档。
@@ -62,6 +68,12 @@ The Chinese and English sections describe the same rules.
 - During migration, test and coverage discovery must include both `.test.ts` and remaining `.test.js`; remove migrated duplicates.
 - Keep formats required by external tools, published JavaScript templates, and generated outputs. Validate build, packaging, and downstream invocation when migrating their sources.
 - Run relevant tests and `npm run typecheck`. After changing discovery/build configuration, verify the full test collection is still discovered.
+
+### Integrating DSH runtime capabilities
+
+- **Identify the owner first.** Check the public APIs of the pinned DSH version, enabled plugins and [system design](docs/system-design.md). Prefer native services for session operations, model calls and context compaction. DSH executes the operation and commits runtime state. Viva handles interaction, admission and application state. Do not simulate native operations with user prompts, direct session file edits or parallel model requests. Report missing capabilities explicitly.
+- **Use the existing channel.** Renderer actions call preload through the shared IPC contract. The desktop shell forwards requests to the independent backend, which coordinates the target session and reaches the service through `dsh-bridge` and the single `viva-host` channel. Reuse contracts. Define necessary extensions as minimal requests and results in `src/shared` and validate them at the receiver. Preserve role, provider and endpoint boundaries. Keep DSH instances and credentials out of the UI and shell.
+- **Verify execution.** Bind each operation to its target session or run and respect its concurrency, cancellation and shutdown rules. Distinguish acceptance, applied changes, no-ops and failures. Reconcile uncertain outcomes after timeouts or disconnects before retrying and reject late replies from obsolete instances. Verify new operations and failure paths with real DSH integration tests. For context changes inspect what the model receives on the next request. Button state and RPC success alone are insufficient.
 
 ### Frontend (`src/renderer`)
 

@@ -8,7 +8,6 @@ import { recordsFrom, REPORT_ACTIONS } from './report-state.ts'
 import { FILES_ACTIONS, initialFiles } from './files-state.ts'
 import { HISTORY_ACTIONS, initialHistory } from './history-state.ts'
 import { REVIEW_ACTIONS, initialReview } from './review-state.ts'
-import { RESUME_ACTIONS, initialResume } from './resume-state.ts'
 import { closeHub, hubPage, initialHub, oneHubPage } from './hub-state.ts'
 import { initialModels, MODEL_ACTIONS } from './model-state.ts'
 import { initialPlugins, PLUGIN_ACTIONS } from './plugins-state.ts'
@@ -68,7 +67,7 @@ export const initialState = Object.freeze({
   traceRevision: 0,
   traceDetail: null as null | { key: string, conversationId: string, loading: boolean, request: import('../shared/trace.ts').ModelCallDetail | null, error: string | null },
   history: initialHistory,
-  /** 回顾 on the 搜索 page: the timeline by day, filtered, a topic read in place, the stars (review-state.ts). */
+  /** 回顾 on the 搜索 page: the timeline by day, filtered, a topic read in place (review-state.ts). */
   review: initialReview,
   /** 搜索, 关于你 and 设置 share one page over the conversation: the one it opens on next (hub-state.js). */
   hub: initialHub,
@@ -82,8 +81,6 @@ export const initialState = Object.freeze({
   folds: [] as Untyped[],
   /** The topic on screen: the segment it goes on from (null: a new topic), when it started, its menu (topics.js). */
   topic: initialTopic,
-  /** 继续这个话题 waiting on the user: another directory, a directory gone, a session gone (resume-state.ts). */
-  resume: initialResume,
   /** Turns that went on in the background, and the move that can still be undone (tasks-state.js). */
   tasks: initialTasks,
   /** Saved conversational schedules shown on the 定时任务 hub sub-page (schedules-state.ts). */
@@ -106,9 +103,7 @@ export const initialState = Object.freeze({
   importFlow: initialImportFlow,
   toast: null as Untyped,
   /** A new or reopened conversation is on its way; sending now would land in the one being replaced. */
-  switching: false,
-  /** The blank topic is visible, but it has no usable runtime session yet (also true after a failed attempt). */
-  newTopicPending: false,
+  compacting: false, switching: false,
   settings: {
     open: false,
     loaded: false,
@@ -232,18 +227,18 @@ const ACTION_HANDLERS: ActionHandlers = {
   initialization_snapshot: (state, { snapshot }) => {
     const clean = { ...state, ...initialConversation, historyOffset: 0, info: snapshot.info, conversationId: snapshot.info.conversationId ?? null,
       restored: null, restoredTrace: null, restoredTraceData: null, records: [], folds: [], topic: initialTopic, quote: null,
-      switching: false, newTopicPending: false, stopUnconfirmed: snapshot.stopUnconfirmed === true, stoppedReplayLost: snapshot.stoppedReplayLost === true }
+      compacting: false, switching: false, stopUnconfirmed: snapshot.stopUnconfirmed === true, stoppedReplayLost: snapshot.stoppedReplayLost === true }
     const saved = snapshot.history
     return saved ? ACTION_HANDLERS.history_loaded!(clean, { conversationId: saved.id, messages: saved.messages, offset: saved.offset ?? 0,
       records: saved.records, savedAt: saved.updatedAt, folds: [...saved.folds], parentId: saved.parentId, createdAt: saved.createdAt }) : clean
   },
-  ready: (state, { info }) => !state.newTopicPending && readyStartsNewTopic(state, info) ? ACTION_HANDLERS.new_session!(state, { info }) : ({
+  ready: (state, { info }) => readyStartsNewTopic(state, info) ? ACTION_HANDLERS.new_session!(state, { info }) : ({
     ...state,
     info,
-    conversationId: !state.newTopicPending && typeof info.conversationId === 'string' ? info.conversationId : state.conversationId,
+    conversationId: typeof info.conversationId === 'string' ? info.conversationId : state.conversationId,
     ...(state.stopUnconfirmed && (info.mode === 'setup' || info.sessionId && info.sessionId !== state.info.sessionId) && { stopUnconfirmed: false, stoppedReplayLost: false, lastReceipt: null }),
-    phase: !state.newTopicPending && state.phase === 'error' ? 'idle' : state.phase,
-    error: !state.newTopicPending && state.phase === 'error' ? null : state.error,
+    phase: state.phase === 'error' ? 'idle' : state.phase,
+    error: state.phase === 'error' ? null : state.error,
   }),
 
   /** The conversation's own (conversation-state.ts): its words, its turns, what it asks and is asked. */
@@ -269,11 +264,11 @@ const ACTION_HANDLERS: ActionHandlers = {
     turn: { startedAt: at, tools: 0, thoughts: 0, ...(turnId && { id: turnId }) },
   }),
 
-  error: (state, action) => ({ ...reduceConversation(state, { ...action, type: 'error' }), switching: state.newTopicPending && state.switching }),
+  error: (state, action) => ({ ...reduceConversation(state, { ...action, type: 'error' }), compacting: false, switching: false }),
 
   /** A saved conversation, shown fully typed out; ignored once a new conversation has started. */
   history_loaded: (state, { conversationId = null, messages, offset = 0, records = [], savedAt, folds = [], parentId = null, createdAt = null }) => {
-    if (state.messages.length > 0 || state.newTopicPending || !Array.isArray(messages) || (!messages.length && !offset && !conversationId)) return state
+    if (state.messages.length > 0 || !Array.isArray(messages) || (!messages.length && !offset && !conversationId)) return state
     const base = Math.max(0, Math.trunc(offset) || 0)
     const total = base + messages.length
     return {
@@ -293,15 +288,9 @@ const ACTION_HANDLERS: ActionHandlers = {
     }
   },
 
-  session_switching: (state) => ({ ...state, switching: true, picker: false }),
-  session_switch_failed: (state) => ({ ...state, switching: false }),
-
-  new_session_pending: (state, { at }) => ({
-    ...(state.newTopicPending ? state : ACTION_HANDLERS.new_session!(state, { at })),
-    switching: true, newTopicPending: true, phase: 'idle', error: null,
-  }),
-  new_session_ready: (state, { info }) => ({ ...state, info, conversationId: typeof info.conversationId === 'string' ? info.conversationId : state.conversationId, switching: false, newTopicPending: false, phase: 'idle', error: null }),
-  new_session_failed: (state, { message }) => ({ ...state, switching: false, phase: 'error', error: t("state.could.not.prepare.a.new.topic.your", { message: message }) }),
+  context_settled: (state, { compacted }) => ({ ...state, compacting: false, switching: false, usage: compacted ? null : state.usage }),
+  session_switching: (state, { compacting = false }) => ({ ...state, switching: true, compacting, picker: false, topic: { ...state.topic, menu: false } }),
+  session_switch_failed: (state) => ({ ...state, compacting: false, switching: false }),
 
   /** A new session goes on below what was said so far, which stays in the timeline above: a new topic. */
   new_session: (state, { info, at = null }) => ({
@@ -334,13 +323,6 @@ const ACTION_HANDLERS: ActionHandlers = {
     }
   },
 
-  /** 回到这个话题 (or 撤销 a new one): the agent goes on from that segment; what is said next follows below. */
-  /** `carried`: how many turns of its saved records the topic goes on from, its own session gone (null: it is the session). */
-  topic_resumed: (state, { info, parentId, at = null, carried = null }) => ({
-    ...ACTION_HANDLERS.new_session!(state, { info }),
-    topic: { ...initialTopic, parentId, startedAt: at, carried },
-    resume: null,
-  }),
   topic_menu: (state, { open }) => (state.topic.menu === open ? state : { ...state, topic: { ...state.topic, menu: open } }),
 
   /** Restored trace goes first: it happened before anything the live session has added since. */
@@ -408,7 +390,6 @@ const ACTION_HANDLERS: ActionHandlers = {
   hub_close: (state) => closeHub(state, reduce),
   ...HISTORY_ACTIONS,
   ...REVIEW_ACTIONS,
-  ...RESUME_ACTIONS,
   ...EARLIER_ACTIONS,
   ...REPORT_ACTIONS,
   ...rewindActions((state, action) => ACTION_HANDLERS.new_session!(state, action)),
@@ -457,3 +438,6 @@ function reduceOnce(state: State, action: Action): State {
 }
 
 export const isBusy = (state: { phase: string }): boolean => state.phase === 'working' || state.phase === 'waiting' || state.phase === 'asking'
+
+export const contextBusy = (s: State) => s.switching || s.workDir.switching || s.settings.busy || s.settings.permissionBusy || s.rewind.busy ||
+  s.phase === 'stopping' || s.stopUnconfirmed || isBusy(s) || s.initialization.status !== 'ready'

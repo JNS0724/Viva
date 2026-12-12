@@ -305,3 +305,34 @@ test('maxRequestMb defaults to 4 MB when blank, persists decimals, clears back t
   assert.equal(store.list()[0]!.key, SAMPLE_KEY)
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).providers[0].maxRequestMb, undefined)
 })
+
+test('global summary choice survives provider edits and reopening the model store', t => {
+  const { file, store } = setup(t)
+  store.setSummaryModel('off')
+  const added = store.add(parseProviderInput(FORM, []))
+  store.setLastModel({ provider: added.id, model: added.models[0].id })
+  const next = createModelStore({ file, crypto: fakeCrypto() })
+  assert.equal(next.summaryModel(), 'off')
+  next.setSummaryModel('main')
+  assert.deepEqual(next.lastModel(), store.lastModel())
+  assert.equal(next.list()[0].key, SAMPLE_KEY)
+})
+
+test('unreadable model settings never enable summaries or seed a destructive write', t => {
+  const { file, store } = setup(t)
+  const added = store.add(parseProviderInput(FORM, []))
+  store.setLastModel({ provider: added.id, model: added.models[0].id })
+  store.setSummaryModel('off')
+  const original = fs.readFileSync(file, 'utf8')
+  for (const corrupt of ['{"providers":', '{"providers":42}']) {
+    fs.writeFileSync(file, corrupt)
+    const next = createModelStore({ file, crypto: fakeCrypto() })
+    assert.equal(next.summaryModel(), 'off')
+    assert.throws(() => next.setSummaryModel('main'))
+    assert.equal(fs.readFileSync(file, 'utf8'), corrupt)
+    fs.writeFileSync(file, original)
+    assert.equal(next.summaryModel(), 'off')
+    assert.equal(next.list()[0].key, SAMPLE_KEY)
+    assert.equal(next.lastModel()?.provider, added.id)
+  }
+})

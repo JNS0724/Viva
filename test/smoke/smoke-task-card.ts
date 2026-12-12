@@ -31,28 +31,28 @@ export const TASK_CARD_RETENTION = `(async()=>{
     const backgroundText=state.tasks.list[0].view.messages.at(-1).text
     card.click()
     renderThread(container,state,handlers,61000)
-    const elapsed=container.querySelector('.task-card')?.textContent??''
+    const stable=container.querySelector('.task-card')===card && !card.textContent.includes('分钟')
     push({type:'permission',taskId,runId:'run-1',taskSeq:++piece,requestId:'p-card',toolCall:{toolCallId:'tool-card',title:'运行校验'},options:[]},62000);push(stands(2,{status:'waiting',waitingFor:'permission'}))
     renderThread(container,state,handlers,62000)
-    const waiting=container.querySelector('.task-card')?.dataset.status==='waiting'&&container.querySelector('.task-card')?.textContent.includes('运行校验')
+    const waiting=container.querySelector('.task-card')?.dataset.status==='waiting'&&container.querySelector('.confirm')?.textContent.includes('运行校验')
     push({type:'permission',taskId,runId:'run-1',taskSeq:++piece,requestId:'p-card-2',toolCall:{toolCallId:'tool-card-2',title:'检查输出'},options:[]},62001);push(stands(3,{status:'waiting',waitingFor:'permission'}))
     renderThread(container,state,handlers,62001)
-    const permissionChanged=container.querySelector('.task-card')?.textContent.includes('检查输出')
+    const permissionChanged=container.querySelector('.confirm')?.textContent.includes('检查输出')
     push({type:'task_end',taskId,runId:'run-1',taskSeq:++piece,stopReason:'end_turn'},63000);push(stands(4,{status:'done',endedAt:63000}))
     renderThread(container,state,handlers,63000)
     const done=container.querySelector('.task-card')
     const preview=taskPreview(state.tasks.list[0].view)
     done?.click()
-    return{retained,focused,mainKept,allChunksKept:backgroundText.includes('99,'),elapsed:elapsed.includes('1 分钟'),waiting,permissionChanged,done:done?.dataset.status==='done',preview:Boolean(preview)&&done?.querySelector('.task-line-text')?.textContent===preview,clicks:calls.filter(call=>call.name==='openTasks').map(call=>call.args[0])}
+    return{retained,focused,mainKept,allChunksKept:backgroundText.includes('99,'),stable,waiting,permissionChanged,done:done?.dataset.status==='done',isolated:Boolean(preview)&&!done?.textContent.includes(preview)&&done?.textContent===card.textContent,clicks:calls.filter(call=>call.name==='openTasks').map(call=>call.args[0])}
   }finally{container.remove();if(active instanceof HTMLElement&&active.isConnected)active.focus({preventScroll:true})}
 })()`
 
-interface CardProbe {retained:number,focused:boolean,mainKept:boolean,allChunksKept:boolean,elapsed:boolean,waiting:boolean,permissionChanged:boolean,done:boolean,preview:boolean,clicks:string[]}
+interface CardProbe {retained:number,focused:boolean,mainKept:boolean,allChunksKept:boolean,stable:boolean,waiting:boolean,permissionChanged:boolean,done:boolean,isolated:boolean,clicks:string[]}
 export async function checkTaskCardRetention(win: SmokeWindow, expect: Expect): Promise<void> {
   const seen=await run(win,TASK_CARD_RETENTION) as CardProbe
   report(`task-card retention: ${JSON.stringify(seen)}`)
   expect(seen.retained===100&&seen.focused&&seen.mainKept&&seen.allChunksKept,
     '100 background chunks keep the unchanged task card, its focus and the main answer nodes',seen)
-  expect(seen.elapsed&&seen.waiting&&seen.permissionChanged&&seen.done&&seen.preview&&seen.clicks.length===2&&seen.clicks.every(id=>id==='smoke-card-retention'),
-    'retained task cards still refresh elapsed time, approvals and completion, and open the task',seen)
+  expect(seen.stable&&seen.waiting&&seen.permissionChanged&&seen.done&&seen.isolated&&seen.clicks.length===2&&seen.clicks.every(id=>id==='smoke-card-retention'),
+    'launch records stay quiet while approval prompts change, keep results separate and open the task',seen)
 }

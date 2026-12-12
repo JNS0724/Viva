@@ -1,15 +1,9 @@
 import { t } from '../shared/i18n/translate.ts'
-/**
- * 话题: the stretch of the one timeline the assistant has in mind. A segment either goes on from the one it
- * continues (its parentId: a change of working directory, or 回到这个话题) or starts a new topic (⌘N, 开新话题).
- * The topic on screen is the conversation now and, back along what each continued, the segments before it;
- * everything else above is still there to read, but the assistant no longer has it.
- */
+/** Directory changes can link segments. A context reset leaves older segments available for reading. */
 import { splitFiles } from '../shared/attachments.ts'
 
-/** `carried`: the topic goes on from that many turns of its saved records, in a new session (its own was gone). */
-export const initialTopic =Object.freeze({ parentId: null, startedAt: null, menu: false, carried: null as number | null })
-/** From this share of the context on, the label by the input suggests a new topic. */
+export const initialTopic = Object.freeze({ parentId: null, startedAt: null, menu: false })
+/** From this share of the context on, the label by the input warns that context is nearly full. */
 export const NEAR_FULL = 0.8
 
 /** The earlier segments the conversation on screen goes on from. */
@@ -42,30 +36,9 @@ export function topicBlocks(segments: readonly Segment[], parentId: string | nul
   return blocks
 }
 
-/**
- * Where the topic on screen starts, said at the end of the earlier timeline:
- *   'new': a new topic (undoable while nothing has been said in it);
- *   'back': it goes on from an earlier topic, not the segment just above (回到这个话题);
- *   null: it goes on from the segment just above, or there is nothing above.
- */
-export function topicStart(state: State): { kind: 'new', at: number | null, undo: string | null } | { kind: 'back', at: number | null, carried: number | null } | null {
-  const segments: readonly Segment[] = state.earlier.segments
-  const last = segments.at(-1)
-  if (!last) return null
-  const { parentId, startedAt, carried } = state.topic
-  if (!parentId) return { kind: 'new', at: startedAt, undo: state.messages.length === 0 ? last.id : null }
-  // Gone on from its records in a new session: said so even right under it (the session is not the one above).
-  if (parentId === last.id && carried === null) return null
-  const block = topicBlocks(segments, parentId).find((item) => item.segments.some((segment) => segment.id === parentId))
-  return { kind: 'back', at: block?.at ?? startedAt, carried }
-}
-
-/** How many messages the assistant has in mind now: the topic's earlier segments and the conversation on screen. */
-export function topicCount(state: State) {
-  const segments: readonly Segment[] = state.earlier.segments
-  const remembered = rememberedIds(segments, state.topic.parentId)
-  const earlier = segments.filter((segment) => remembered.has(segment.id)).reduce((sum, segment) => sum + segment.messages.length, 0)
-  return earlier + state.messages.length
+/** Separate a fresh context from the read-only history above it. */
+export function topicStart(state: State) {
+  return state.earlier.segments.length && !state.topic.parentId ? { at: state.topic.startedAt } : null
 }
 
 const TITLE_CHARS = 40

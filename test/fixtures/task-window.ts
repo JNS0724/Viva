@@ -32,8 +32,8 @@ const snapshotOf = (task: { id: string, title?: string }, fields: Partial<import
 
 /** The session a task started from the window is hung on: the one on screen (the window's own, or one for it). */
 const hostOf = (state: WindowState, origin: unknown) => {
-  if (origin !== undefined) return origin === null || state.newTopicPending ? '-not-here-' : String(origin)
-  return state.newTopicPending ? '-not-here-' : state.info.sessionId ?? 'window-session'
+  if (origin !== undefined) return origin === null ? '-not-here-' : String(origin)
+  return state.info.sessionId ?? 'window-session'
 }
 
 export function reduce(state: WindowState, incoming: TestAction): WindowState {

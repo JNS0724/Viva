@@ -7,13 +7,12 @@ import { t } from '../shared/i18n/translate.ts'
 /**
  * 回顾 (view/review.ts): the topics, the one last talked in first, a page at a time (history-review.ts, which says
  * what each topic holds over all of it), shown by month and day; filtered to topics with background tasks or with
- * files (by the history, over each whole topic), or the starred messages; a topic or a task read in place; and a
- * message opened from a search hit, a link or a star, read at the top. Pure and immutable like the rest of
+ * files (by the history, over each whole topic); a topic or a task read in place; and a
+ * message opened from a search hit or a link, read at the top. Pure and immutable like the rest of
  * `state.js`, which merges these handlers into its reducer.
  */
-import { starKey } from './stars.ts'
 
-export const REVIEW_FILTERS = Object.freeze(['all', 'tasks', 'files', 'stars'] as const)
+export const REVIEW_FILTERS = Object.freeze(['all', 'tasks', 'files'] as const)
 export const READER_MAX = 200
 
 /** Whether a part read on joins the window at that end: right before its first message, or right after its last. */
@@ -113,10 +112,6 @@ export const initialReview = Object.freeze({
   open: null as string | null,
   reading: null as ReaderWindow | null,
   focus: null as ReviewFocus | null,
-  /** The 收藏 list (history-review.ts starredMessages), once read. */
-  starred: null as Untyped,
-  /** Which messages shown anywhere are starred, as stars.ts starKey: read back for what is on screen. */
-  starKeys: [] as string[],
 })
 
 const startOfDay = (ts: number) => new Date(new Date(ts).toDateString()).getTime()
@@ -147,22 +142,7 @@ export function reviewDays(topics: readonly ReviewTopic[], now = Date.now()) {
   return months
 }
 
-/** Whether a topic holds a segment, in its conversation or as one of its tasks. */
-export const topicHolds = (topic: ReviewTopic, segmentId: string) => topic.segments.includes(segmentId) || topic.tasks.some((task) => task.id === segmentId)
-
 const withReview = (state: State, changes: Partial<State['review']>): State => ({ ...state, review: { ...state.review, ...changes } })
-const counted = (stars: number, starred: boolean) => Math.max(0, stars + (starred ? 1 : -1))
-
-/** A star put on or taken off a message of `segmentId`: counted on its topic, and on its task when it is in one. */
-function recount(topic: ReviewTopic, segmentId: string, starred: boolean): ReviewTopic {
-  if (!topicHolds(topic, segmentId)) return topic
-  return {
-    ...topic,
-    stars: counted(topic.stars, starred),
-    tasks: topic.tasks.map((task) => (task.id === segmentId ? { ...task, stars: counted(task.stars, starred) } : task)),
-  }
-}
-
 export const REVIEW_ACTIONS= {
   review_loading: (state) => withReview(state, { loading: true }),
   /** A page of topics; `fresh`, the first page, read again each time the page opens or the filter changes. */
@@ -173,17 +153,17 @@ export const REVIEW_ACTIONS= {
     return withReview(state, { topics: [...before, ...added], hasMore: Boolean(hasMore), loading: false, loaded: true })
   },
   review_failed: (state) => withReview(state, { loading: false }),
-  /** Another filter: the topics are read again for it (the history filters over whole topics); 收藏 lists stars. */
+  /** Another filter: the topics are read again for it (the history filters over whole topics). */
   review_filter: (state, { filter }) => {
     const next = (REVIEW_FILTERS as readonly string[]).includes(filter) ? filter : 'all'
     if (next === state.review.filter) return state
-    return next === 'stars' ? withReview(state, { filter: next }) : withReview(state, { filter: next, topics: [], hasMore: true, loaded: false })
+    return withReview(state, { filter: next, topics: [], hasMore: true, loaded: false })
   },
   /** Opens a topic or a task of the list to read, or closes it when it is the one open. */
   review_open: (state, { key }) => (state.review.open === key && !state.review.focus
     ? withReview(state, { open: null, reading: null })
     : withReview(state, { open: key, reading: null, focus: null })),
-  /** A message opened from a search hit, a link or a star: its topic (or task) read at the top. */
+  /** A message opened from a search hit or a link: its topic (or task) read at the top. */
   review_focus: (state, { key, title, at = null, head = null, found = null, notice = null }) => withReview(state, {
     open: key, focus: { key, title: title ?? '', at, head, found, notice }, reading: state.review.reading?.key === key ? state.review.reading : null,
   }),
@@ -202,20 +182,4 @@ export const REVIEW_ACTIONS= {
   review_read_more: (state, { read, edge, part }) => (state.review.reading?.read === read
     ? withReview(state, { reading: part ? readOn(state.review.reading, edge, part) : { ...state.review.reading, loading: null } })
     : state),
-  review_starred: (state, { items }) => withReview(state, { starred: items }),
-  /** Stars read back for messages now shown (history-review.ts starsIn). */
-  stars_loaded: (state, { places }) => {
-    const keys = new Set([...state.review.starKeys, ...(places ?? []).map(starKey)])
-    return keys.size === state.review.starKeys.length ? state : withReview(state, { starKeys: [...keys] })
-  },
-  /**
-   * A star put on or taken off (in the timeline or here): the message, its topic's count, and the 收藏 list. The
-   * count moves only when the star did (`changed`: the history says whether it was there already).
-   */
-  star_changed: (state, { segmentId, seq, starred, changed = true }) => withReview(state, {
-    starKeys: [...state.review.starKeys.filter((key: string) => key !== starKey({ segmentId, seq })), ...(starred ? [starKey({ segmentId, seq })] : [])],
-    topics: changed ? state.review.topics.map((topic: ReviewTopic) => recount(topic, segmentId, starred)) : state.review.topics,
-    starred: starred || !state.review.starred ? state.review.starred
-      : state.review.starred.filter((item: { segmentId: string, seq: number }) => item.segmentId !== segmentId || item.seq !== seq),
-  }),
 } satisfies ActionHandlers

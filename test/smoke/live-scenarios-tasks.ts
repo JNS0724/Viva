@@ -22,15 +22,12 @@ const taskBackground: LiveScenario = {
       return card && document.getElementById('send-btn').dataset.busy === 'false' ? { busy: 'false' } : null
     })()`, 'the task card, the agent\'s turn over', LIVE_TURN_MS)
     expect(started.busy === 'false', 'the conversation should be free while the task works', started)
-    const done: { id: string, text: string, preview: string } | null = await until(win, `(() => {
+    const done: { id: string, text: string } | null = await until(win, `(() => {
       const card = ${LAST_TASK}
-      return card?.dataset.status === 'done' ? { id: card.dataset.task, text: card.textContent, preview: card.querySelector('.task-line-text')?.textContent ?? '' } : null
+      return card?.dataset.status === 'done' ? { id: card.dataset.task, text: card.textContent } : null
     })()`, 'the task reporting back', LIVE_TURN_MS)
       .catch(() => null)
     expect(done !== null, 'the task should finish', await run(win, `${LAST_TASK}?.textContent ?? ''`))
-    // The card is a one-line preview. A short introduction is valid; its character count proves nothing
-    // about whether the task's actual answer is available on its own page.
-    expect(done === null || Boolean(done.preview.trim()), 'the finished task should report on its card', done)
     await run(win, `${LAST_TASK}?.scrollIntoView({ block: 'center' })`)
     await ctx.shot('task-background')
     if (done) {

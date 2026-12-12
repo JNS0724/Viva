@@ -17,6 +17,7 @@
       <div class="titlebar-left" id="titlebar-left"></div>
       <div class="titlebar-center" id="island"></div>
       <div class="titlebar-right">
+        <div class="task-progress" id="task-progress" hidden></div>
         <button class="icon-btn" id="open-profile" type="button" aria-label="回顾、后台、关于你、能力和设置" data-i18n-aria-label="shell.search.background.about.you.and.settings" title="回顾 · 后台 · 关于你 · 能力 · 设置" data-i18n-title="shell.search.background.about.you.settings" aria-pressed="false">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg>
         </button>
@@ -96,7 +97,7 @@
         <!-- 按轮次跳转: one mark per question (view/turn-rail.js). -->
         <nav class="turn-rail" id="turn-rail" aria-label="按轮次跳转" data-i18n-aria-label="shell.turn.rail" hidden></nav>
 
-        <!-- 本话题 · N 条 · 已用 X%, and ＋ 新话题: what the assistant has in mind now (view/topic-label.js). -->
+        <!-- Context usage and controls (view/topic-label.ts). -->
         <div class="ctx-area" id="ctx-area" hidden></div>
         <form class="composer" id="composer">
           <label class="sr-only" for="composer-input"><span data-i18n="shell.message.the.assistant">给助手发消息</span></label>
@@ -125,6 +126,5 @@
   </div>
   <div id="workdir-confirm-root"></div>
   <div id="rewind-confirm-root"></div>
-  <div id="resume-root"></div>
 </body>
 </html>

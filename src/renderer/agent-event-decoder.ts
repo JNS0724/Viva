@@ -1,3 +1,4 @@
+import { PROGRESS_LIMIT } from '../shared/task-progress.ts'
 import type { ScheduleRuleView } from './proposal-types.ts'
 import { objectOf } from '../shared/unknown-value.ts'
 import { checkImages } from '../shared/images.ts'
@@ -181,6 +182,7 @@ function snapshot(value: unknown): WindowSnapshot | null {
   }
   return {
     taskId: item.taskId, runId: item.runId, title: item.title, startedAt: item.startedAt, updatedAt: item.updatedAt, endedAt: item.endedAt,
+    ...(item.status === 'running' && string(item.progress) && item.progress.length <= PROGRESS_LIMIT ? { progress: item.progress } : {}),
     revision: item.revision, taskSeq: item.taskSeq, currentAction: item.currentAction, resultPreview: item.resultPreview, status: item.status, waitingFor: item.waitingFor,
     ...(string(item.model) && item.model ? { model: item.model } : {}),
     opening,

@@ -1019,8 +1019,8 @@ test('global memory crosses work folders while native session and schedule bound
 
   // A picture-only conversation still has a native history boundary.
   assert.ok(sessionA.conversationId)
-  const resumedA = await step('project-a:resume-topic', () => app.call<Promise<{ ok: boolean, info: AgentInfo }>>('history:resume-topic', sessionA.conversationId))
-  assert.ok(resumedA.ok)
+  const back = await step('project-a:return', () => app.call<Promise<{ ok: boolean }>>('workdir:switch', projectA, { confirmed: true }))
+  assert.ok(back.ok)
   const pictureTopic = await step('project-a:picture-topic', () => app.newTopic())
   const pictureSession = pictureTopic.sessionId
   assert.ok(pictureSession)
@@ -1785,4 +1785,33 @@ test('native ask_user_question omits source_id for secret cards and known-offlin
     assert.equal(history.prepare('SELECT source_id FROM messages WHERE conversation_id = ? AND text = ?').get(src2.conversation, answer2)?.source_id, src2.id,
       'history message must match the deterministic native source_id on the Viva segment')
   } finally { memory.close(); history.close() }
+})
+
+test('manual context operations use DSH and survive a restart before the first new prompt', { timeout: 60_000 }, async t => {
+  const marker = 'old-context-' + randomUUID()
+  let summarizing = false, fail = false
+  const app = await setup(t, () => fail ? { httpError: 400 } : ({ text: summarizing ? 'COMPACT_CHECKPOINT_VIVA' : '收到。' }))
+  const compact = () => app.call<Promise<boolean>>('agent:compact')
+  assert.equal(await compact(), false)
+  await app.ask(marker)
+  await app.ask('再记录一个测试样本')
+  fail = true
+  await assert.rejects(compact())
+  fail = false
+  await app.ask('压缩失败后仍能继续')
+  assert.ok(messageTexts(app.model.requests.at(-1) as Request).join(' ').includes(marker))
+  summarizing = true
+  assert.equal(await compact(), true)
+  summarizing = false
+  await app.ask('验证压缩后的内容')
+  const last = () => messageTexts(app.model.requests.at(-1) as Request).join(' ')
+  assert.match(last(), /COMPACT_CHECKPOINT_VIVA/)
+  assert.ok(!last().includes(marker))
+  const fresh = await app.newTopic()
+  await app.stopBackend()
+  await app.startBackend()
+  assert.equal(app.call<AgentInfo>('agent:info').conversationId, fresh.conversationId)
+  await app.ask('检查重启后的新对话')
+  assert.doesNotMatch(last(), /COMPACT_CHECKPOINT_VIVA/)
+  assert.ok(!last().includes(marker))
 })

@@ -140,6 +140,7 @@ export type HostSessionUpdate =
     }
   | {
       readonly sessionUpdate: 'tool_call_update'
+      readonly progressTurn?: string
       readonly toolCallId: string
       readonly status: 'completed' | 'failed'
       readonly content?: ReadonlyArray<{ readonly type: 'content', readonly content: HostToolContentBlock }>
@@ -215,6 +216,8 @@ export interface BackendToHostRequests {
     }
     result: HostSteerReply
   }
+  'task.progress': { params: import('./task-progress.ts').ProgressRequest & { target: import('./model-value.ts').ModelChoice }, result: string | null }
+  'session.compact': { params: { sessionId: string }, result: { compacted: boolean } }
   'session.fork': {
     params: {
       readonly sessionId: string

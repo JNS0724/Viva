@@ -36,15 +36,26 @@ function discoveryMessage(err: DiscoveryError): string {
  * IPC for the 模型 section of settings: the model providers the user adds besides DeepSeek.
  * dsh reads them from its profile at launch, so a change restarts it; the conversation carries on.
  */
-export function registerModelsIpc(ipcMain: Pick<IpcRegistry, 'handle'>, { store, restart, discover = discoverModels }: {
+export function registerModelsIpc(ipcMain: Pick<IpcRegistry, 'handle'>, { store, restart, offered = () => [], onSummaryChanged, discover = discoverModels }: {
   store: ReturnType<typeof createModelStore>, restart: () => Promise<object | null>,
+  onSummaryChanged?: () => void,
+  offered?: () => readonly { value: string }[],
   discover?: (request: DiscoveryRequest) => Promise<DiscoveredModel[]>,
 }) {
   const handle = handlerOf(ipcMain)
-  const view = () => ({ providers: store.list().map(providerView), protocols: PROTOCOLS, defaults: MODEL_DEFAULTS })
+  const view = () => ({ summaryModel: store.summaryModel(), providers: store.list().map(providerView), protocols: PROTOCOLS, defaults: MODEL_DEFAULTS })
   const otherNames = (id: string | null) => store.list().filter((provider) => provider.id !== id).map((provider) => provider.name)
 
   handle('models:get', view)
+  handle('models:summary', selected => {
+    if (typeof selected !== 'string' || (selected !== 'main' && selected !== 'off' && !offered().some(m => m.value === selected))) {
+      throw new Error(t('models.summary.invalid'))
+    }
+    const previous = store.summaryModel()
+    store.setSummaryModel(selected)
+    if (previous !== selected) onSummaryChanged?.()
+    return { summaryModel: selected }
+  })
 
   handle('models:add', async (input) => {
     const added = store.add(parseProviderInput(input, otherNames(null)))

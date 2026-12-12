@@ -45,14 +45,11 @@ export interface ActionPayloads extends ConversationPayloads {
   initialization_snapshot: { snapshot: import('../shared/renderer-sync.ts').RendererSnapshot }
   config_applied: { info: Partial<Info> }
   history_loaded: { conversationId?: string | null, messages: readonly SavedMessage[], offset?: number, records?: readonly unknown[], savedAt?: number, folds?: State['folds'], parentId?: string | null, createdAt?: number | null }
-  session_switching: {}
+  context_settled: { compacted: boolean }
+  session_switching: { compacting?: boolean }
   session_switch_failed: {}
-  new_session_pending: { at: number }
-  new_session_ready: { info: Info }
-  new_session_failed: { message: string }
   new_session: { info?: Info | null, at?: number | null }
   workdir_switched: { info: Info }
-  topic_resumed: { info: Info, parentId: string, at?: number | null, carried?: number | null }
   topic_menu: { open: boolean }
   trace_restored: { conversationId: string, available: boolean, trace: null | Pick<ConversationView, 'thoughts' | 'tools' | 'modelCalls' | 'timeline'> }
   trace_invalidated: { currentSession: boolean }
@@ -184,8 +181,6 @@ export interface ActionPayloads extends ConversationPayloads {
   proposal_busy: { id: string, draft?: ProposalDraft }
   proposal_settled: { id: string, status: ProposalCard['status'], accepted?: ProposalCard['accepted'], proposal?: ProposalCard['proposal'] }
   proposal_failed: { id: string, message: string, draft?: ProposalDraft }
-  resume_ask: { stage: string, segmentId: string, cwd?: string | null }
-  resume_dismiss: {}
   review_loading: {}
   review_loaded: { topics: Review['topics'], hasMore: boolean, fresh?: boolean }
   review_failed: {}
@@ -196,9 +191,6 @@ export interface ActionPayloads extends ConversationPayloads {
   review_read: { key: string, read?: number, whole?: boolean, messages: readonly import('./review-types.ts').ReaderMessage[], records?: readonly import('./review-types.ts').ReaderRecord[], from?: number, total?: number }
   review_read_loading: { read: number, edge: import('./review-types.ts').ReaderEdge }
   review_read_more: { read: number, edge: import('./review-types.ts').ReaderEdge, part: null | { messages: readonly import('./review-types.ts').ReaderMessage[], records?: readonly import('./review-types.ts').ReaderRecord[], from: number, total: number } }
-  review_starred: { items: Review['starred'] }
-  stars_loaded: { places: readonly { segmentId: string, seq: number }[] }
-  star_changed: { segmentId: string, seq: number, starred: boolean, changed?: boolean }
   rewind_edit: { id: string }
   rewind_cancel: {}
   rewind_busy: {}
