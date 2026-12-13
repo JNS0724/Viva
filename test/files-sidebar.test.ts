@@ -101,7 +101,12 @@ test('tab cap, reuse, bounded navigation, close and workspace invalidation', asy
   }
   assert.equal(getState().files.recent.length, 12)
   assert(getState().tabs.back.length <= 30)
-  dispatch({ type: 'files_reset' })
+  for (const cwd of ['/a', '/b', '/a']) {
+    const previous = getState().tabs.serial
+    dispatch({ type: 'workdir_switched', info: { ...getState().info, cwd } })
+    dispatch({ type: 'files_reset' })
+    assert.ok(getState().tabs.active > previous)
+  }
   assert.equal(getState().tabs.items.length, 1)
   assert.deepEqual(getState().tabs.back, [])
 })
@@ -134,12 +139,17 @@ test('refresh never falls back to a bare workspace path after a task entry expir
   assert.equal(bare, 0)
 })
 
-test('a removed task cannot repopulate its in-flight list', async () => {
-  const { actions, api, dispatch, getState } = fixture()
+function runningTask(dispatch: (action: Action) => void) {
   const key = { taskId: 't', segmentId: 's', runId: 'r' }
   dispatch({ type: 'task_snapshot', snapshot: { taskId: 't', runId: 'r', revision: 1, title: 'T', status: 'running',
     currentAction: null, startedAt: 1, updatedAt: 1, waitingFor: null, endedAt: null, taskSeq: 0, resultPreview: '',
     opening: { task: { id: 't', segmentId: 's', title: 'T', words: 'T' }, words: 'T' } } })
+  return key
+}
+
+test('a removed task cannot repopulate its in-flight list', async () => {
+  const { actions, api, dispatch, getState } = fixture()
+  const key = runningTask(dispatch)
   Object.assign(api, { taskFiles: async () => ({ epoch: 1, rows: [{ ...key, path: 'report.md' }] }) })
   const pending = actions.openTaskFiles(getState().tasks.list[0])
   dispatch({ type: 'task_closed', taskId: 't' })
@@ -150,10 +160,7 @@ test('a removed task cannot repopulate its in-flight list', async () => {
 
 test('a lone task link opens its list without navigating or reading a file', async () => {
   const { actions, api, dispatch, getState, watched } = fixture()
-  const key = { taskId: 't', segmentId: 's', runId: 'r' }
-  dispatch({ type: 'task_snapshot', snapshot: { taskId: 't', runId: 'r', revision: 1, title: 'T', status: 'running',
-    currentAction: null, startedAt: 1, updatedAt: 1, waitingFor: null, endedAt: null, taskSeq: 0, resultPreview: '',
-    opening: { task: { id: 't', segmentId: 's', title: 'T', words: 'T' }, words: 'T' } } })
+  const key = runningTask(dispatch)
   const rows = [{ ...key, href: 'https://reader.invalid/', title: 'T', at: 1 }]
   Object.assign(api, { taskFiles: async () => ({ epoch: 1, rows }) })
   await actions.openTaskFiles(getState().tasks.list[0], true)
@@ -226,10 +233,7 @@ test('retry after the shell declines an open creates a new browser instance', as
 
 test('a late direct task file cannot replace an explicitly opened web page', async () => {
   const { actions, api, dispatch, getState } = fixture()
-  const key = { taskId: 't', segmentId: 's', runId: 'r' }
-  dispatch({ type: 'task_snapshot', snapshot: { taskId: 't', runId: 'r', revision: 1, title: 'T', status: 'running',
-    currentAction: null, startedAt: 1, updatedAt: 1, waitingFor: null, endedAt: null, taskSeq: 0, resultPreview: '',
-    opening: { task: { id: 't', segmentId: 's', title: 'T', words: 'T' }, words: 'T' } } })
+  const key = runningTask(dispatch)
   Object.assign(api, { taskFiles: async () => ({ epoch: 1, rows: [{ ...key, path: 'report.md' }] }) })
   const pending = actions.openTaskFiles(getState().tasks.list[0], true)
   dispatch({ type: 'browser_open', page: { id: 8, href: 'https://reader.invalid/', title: '', loading: true, zoom: 100, back: false, forward: false } })
@@ -339,4 +343,99 @@ test('switching to known folders checks hidden web tabs before invoking the host
   assert.deepEqual(switched, [])
   dirs.confirm()
   assert.deepEqual(switched, ['/default'])
+})
+
+test('a shortened file reopens at the first page even when the saved offset is at EOF', async () => {
+  for (const size of [10, 30]) {
+    const { actions, dispatch, api, getState } = fixture()
+    await actions.selectFile('a')
+    for (const offset of [10, 20, 30, 40]) dispatch({ type: 'files_previewed', preview: page('a', offset) })
+    actions.browsePosition(320)
+    api.previewFile = async (path, offset = 0) => {
+      if (offset > size) throw new Error('Invalid read position')
+      return { ...page(path, offset, 'two'), size }
+    }
+    await actions.refreshPreview()
+    const files = getState().files
+    assert.equal(files.preview?.offset, 0)
+    assert.equal(files.updated, true)
+    assert.deepEqual(files.history[0].offsets, [0])
+    assert.deepEqual(files.history[0].prior, [])
+    assert.equal(files.history[0].top, 0)
+    await actions.refreshPreview()
+    assert.equal(getState().files.updated, false)
+  }
+})
+
+test('restoring extra pages preserves the change notice from the first page', async () => {
+  const { actions, dispatch, api, getState, tabs } = fixture()
+  await actions.selectFile('a')
+  dispatch({ type: 'files_previewed', preview: page('a', 10) })
+  actions.browsePosition(123)
+  await tabs.newTab()
+  api.previewFile = async (path, offset) => page(path, offset, 'two')
+  await tabs.selectTab(1)
+  assert.equal(getState().files.pages.length, 2)
+  assert.equal(getState().files.updated, true)
+})
+
+test('closing a task during resolution or preview cancels its pending file and watch', async () => {
+  for (const duringRead of [false, true]) {
+    const { actions, api, dispatch, getState, watched } = fixture()
+    const key = runningTask(dispatch)
+    const close = () => dispatch({ type: 'task_closed', taskId: key.taskId })
+    Object.assign(api, { resolveTaskFile: async () => {
+      if (!duringRead) close()
+      return 'report.md'
+    } })
+    api.previewFile = async path => { close(); return page(path) }
+    await actions.openTaskFile({ ...key, path: 'report.md', title: 'T', historical: false, at: 1 }, 3)
+    assert.ok(getState().files.error)
+    assert.equal(getState().files.preview, null)
+    assert.equal(getState().files.recent.length, 0)
+    assert.equal(watched.includes('report.md'), duringRead)
+    assert.equal(watched.at(-1), null)
+  }
+})
+
+test('hidden tree and website data removal leave the closed reader idle', async () => {
+  const { actions, api, dispatch, getState, web, watched } = fixture()
+  let reads = 0
+  Object.assign(api, { browserCommand: async () => true, clearBrowserData: async () => true,
+    listFiles: async () => { reads++; return { entries: [] } } })
+  await actions.selectFile('report.txt')
+  await web.open('https://reader.invalid/')
+  dispatch({ type: 'tab_tree', open: true })
+  dispatch({ type: 'close_drawer' })
+  actions.leaveReader()
+  dispatch({ type: 'files_leave' })
+  actions.filesAfterTurn()
+  assert.equal(reads, 0)
+  dispatch({ type: 'settings_open' })
+  web.askClearBrowser()
+  await web.clearBrowser()
+  assert.equal(getState().drawer, null)
+  assert.equal(getState().settings.browserClear, 'done')
+  assert.equal(getState().files.selected, 'report.txt')
+  assert.deepEqual(watched.filter(Boolean), ['report.txt'])
+})
+
+test('web excerpts can only attach to their original draft and the latest request wins', async () => {
+  const { api, getState, web } = fixture()
+  const draft = { key: 'main', epoch: 1, version: 1, sequence: 1 }
+  const applied: string[] = []
+  const href = 'https://reader.invalid/'
+  let calls = 0
+  Object.assign(api, { browserCommand: async () => true,
+    browserExcerpt: async () => ({ kind: 'web', name: 'Report', href, text: String(++calls), truncated: false }) })
+  await web.open(href)
+  web.receive({ ...getState().files.browser!, loading: false })
+  const cite = () => web.quoteWeb(() => ({ ...draft }), quote => applied.push(quote.text))
+  for (const field of ['version', 'epoch', 'sequence'] as const) {
+    const pending = cite()
+    draft[field]++
+    await pending
+  }
+  await Promise.all([cite(), cite()])
+  assert.deepEqual(applied, ['5'])
 })

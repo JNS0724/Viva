@@ -1,6 +1,8 @@
 import { browserAddress, MAX_LIVE_PAGES, type BrowserEvent, type BrowserPage, type BrowserRect } from '../shared/browser.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { blank, MAX_TABS, saveReader, tabReaders } from './tabs-state.ts'
+import type { DraftSnapshot } from '../shared/composer-draft.ts'
+import type { WebQuote } from '../shared/file-quote.ts'
 import type { createTabsActions } from './tabs-actions.ts'
 
 type Command = Args<'browser:command'>[1]
@@ -13,6 +15,7 @@ type Deps = Pick<ActionDeps, 'api' | 'getState' | 'dispatch'> & Navigation & {
 export function createBrowserActions({ api, getState, dispatch, escape, find, refresh, leaveReader, selectTab, closeTab, warn, choose }: Deps) {
   let sequence = 0
   let activation = 0
+  let excerpts = 0
   const live = new Set<number>()
   const ready = new Set<number>()
   let sent = ''
@@ -104,7 +107,18 @@ export function createBrowserActions({ api, getState, dispatch, escape, find, re
       if (page()?.id === id) refresh()
     } catch { fail(id) }
   }
-  return { receive, layout, sync, open, command, generation: () => activation,
+  return { receive, layout, sync, open, command,
+    async quoteWeb(draft: () => Pick<DraftSnapshot, 'key' | 'epoch' | 'version' | 'sequence'> | null, apply: (quote: WebQuote) => void) {
+      const current = page(), origin = draft()
+      if (!current || current.loading || current.error || !origin) return
+      const request = ++excerpts, token = activation, previous = getState().quote
+      const quote = await api.browserExcerpt(current.id, current.href).catch(() => null)
+      const next = draft()
+      if (request !== excerpts || token !== activation || previous !== getState().quote ||
+          next?.key !== origin.key || next.epoch !== origin.epoch || next.version !== origin.version || next.sequence !== origin.sequence) return
+      if (!quote || page()?.href !== current.href || getState().question) return warn(t('web.changed'))
+      apply(quote)
+    },
     askClearBrowser() { dispatch({ type: 'browser_clear', phase: 'confirm' }) },
     cancelClearBrowser() { dispatch({ type: 'browser_clear', phase: 'idle' }) },
     async clearBrowser() {

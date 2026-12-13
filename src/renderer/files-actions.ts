@@ -18,6 +18,8 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
   const cwd = () => getState().info.cwd
   const fail = (err: unknown) => dispatch({ type: 'files_failed', message: errorMessage(err) })
   const valid = (id: number, root: string) => generation === id && root === cwd()
+  const live = (target: TaskFileKey) => getState().tasks.list.some(item => item.id === target.taskId &&
+    item.runId === target.runId && item.segmentId === target.segmentId)
   function stop() {
     clearTimeout(follow)
     lists++
@@ -44,18 +46,36 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
   async function preview(path: string, offset = 0, replace = false, remaining: number[] = []) {
     const root = cwd(), id = generation
     try {
-      let page = await api.previewFile(path, offset, root)
+      const restoring = !!offset && !getState().files.preview
+      const source = getState().files.source
+      const current = () => {
+        if (!valid(id, root)) return false
+        if (!source || live(source.key)) return true
+        stop()
+        fail(new Error(t('browse.invalid')))
+        return false
+      }
+      // A saved page group can be beyond EOF after a rewrite. Retry only the initial restore.
+      let page = await api.previewFile(path, offset, root).catch(err => {
+        if (!restoring) throw err
+        return null
+      })
+      if (!current()) return
+      if (!page || (restoring && offset >= page.size)) {
+        page = await api.previewFile(path, 0, root)
+        remaining = []
+      }
       if (page.kind === 'image' && imagePixels(page.dataUrl ?? '') > MAX_IMAGE_PIXELS)
         page = { ...page, kind: 'binary', dataUrl: undefined }
       const extra = []
       for (const start of remaining) {
-        if (!valid(id, root)) return
+        if (!current()) return
         if ((extra.at(-1) ?? page).nextOffset !== start) break
         const part = await api.previewFile(path, start, root)
         extra.push({ ...part, path })
         if (part.version !== page.version) break
       }
-      if (valid(id, root)) dispatch({ type: 'files_previewed', preview: { ...page, path }, extra, replace })
+      if (current()) dispatch({ type: 'files_previewed', preview: { ...page, path }, extra, replace })
     } catch (err) {
       if (valid(id, root)) fail(err)
     }
@@ -76,14 +96,15 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
   async function selectFile(input: string, anchor = '', travel?: number, source?: TaskFileSource, bookmark?: { label: string, offset: number }, retry = false) {
     const root = cwd(), pending = generation, request = ++resolving
     const guest = getState().files.browser?.id
-    dispatch({ type: 'open_drawer', tab: 'browse' })
+    if (travel === undefined && !retry) dispatch({ type: 'open_drawer', tab: 'browse' })
     let path: string | undefined
     try {
       path = source ? await api.resolveTaskFile(root, source.key, input, source.epoch) : await api.resolveFile(input, root)
     } catch { /* Report a failed target in its own tab. */ }
     if (!valid(pending, root) || request !== resolving || guest !== getState().files.browser?.id) return
+    if (source && !live(source.key)) path = undefined
     if (!retry && travel === undefined && !target(path, source)) return
-    if (getState().tabs.tree) dispatch({ type: 'tab_tree', open: false })
+    if (travel === undefined && !retry && getState().tabs.tree) dispatch({ type: 'tab_tree', open: false })
     stop()
     const id = generation
     dispatch({ type: 'files_resolving', input, source })
@@ -119,8 +140,6 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
     const guest = getState().files.browser?.id
     const current = () => valid(id, root) && seq === (direct ? resolving : lists) &&
       getState().drawer === 'browse' && getState().files.browser?.id === guest
-    const live = (target: TaskFileKey) => getState().tasks.list.some(item => item.id === target.taskId &&
-      item.runId === target.runId && item.segmentId === target.segmentId)
     if (!direct) dispatch({ type: 'files_task_pending', key })
     try {
       if (key && !live(key)) throw new Error(t('browse.invalid'))
@@ -243,7 +262,8 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
     setTableView: (mode: string) => dispatch({ type: 'files_view', mode }),
     filesAfterTurn() {
       dispatch({ type: 'files_stale' })
-      if (getState().tabs.tree) loadFiles()
+      const { drawer, tabs } = getState()
+      if (drawer === 'browse' && tabs.tree) loadFiles()
     },
   }
 }

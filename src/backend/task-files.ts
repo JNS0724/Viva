@@ -7,7 +7,7 @@ type Owner = TaskFileKey & { cwd: string, title: string }
 type Run = {
   owner: Owner, calls: Map<string, { path: string } | { href: string }>,
   links: Map<string, number>, dirty: boolean, queued: Map<string, number>, files: Map<string, number>,
-  limited: boolean, version: number, ended: boolean, timer?: ReturnType<typeof setTimeout>,
+  interrupted: boolean, limited: boolean, version: number, ended: boolean, timer?: ReturnType<typeof setTimeout>,
 }
 type History = (taskId: string) => { name: string, args: unknown, at: number }[]
 const same = (a: Owner, b: TaskFileKey) => a.taskId === b.taskId && a.runId === b.runId && a.segmentId === b.segmentId
@@ -17,13 +17,21 @@ const MAX_FILES = 20
 export function createTaskFiles(root: () => string, lookup: (id: string) => Owner | null,
   history: History, changed: (owner: Owner) => void, now = Date.now) {
   const runs = new Map<string, Run>()
+  // Only a run observed from its opening in this workspace can support single-file shortcuts.
+  const openings = new Map<string, string>()
   let epoch = 0
+  function begin(id: string, runId: string) {
+    drop(id)
+    openings.set(id, runId)
+  }
   function drop(id: string) {
     clearTimeout(runs.get(id)?.timer)
+    openings.delete(id)
     runs.delete(id)
   }
   function clear() {
     epoch++
+    openings.clear()
     for (const id of runs.keys()) drop(id)
   }
   function flush(run: Run) {
@@ -65,7 +73,7 @@ export function createTaskFiles(root: () => string, lookup: (id: string) => Owne
           if (!oldest) return
           drop(oldest.owner.taskId)
         }
-        run = { owner, links: new Map(), dirty: false, calls: new Map(), files: new Map(), queued: new Map(), version: 0, ended: false, limited: false }
+        run = { owner, interrupted: openings.get(id) !== runId, links: new Map(), dirty: false, calls: new Map(), files: new Map(), queued: new Map(), version: 0, ended: false, limited: false }
         runs.set(id, run)
       }
       if (run.calls.size >= 32) run.limited = true
@@ -91,6 +99,7 @@ export function createTaskFiles(root: () => string, lookup: (id: string) => Owne
     }
   }
   function summary(id: string, runId: string, ended = false) {
+    if (ended && openings.get(id) === runId) openings.delete(id)
     const run = runs.get(id)
     if (!run || run.owner.runId !== runId || root() !== run.owner.cwd) return {}
     if (ended && !run.ended) {
@@ -117,9 +126,10 @@ export function createTaskFiles(root: () => string, lookup: (id: string) => Owne
       if (run && same(run.owner, owner) && run.owner.cwd === cwd && (run.files.size || run.links.size)) {
         const { taskId, runId, segmentId, title } = owner
         for (const [href, at] of run.links) rows.push({ taskId, runId, segmentId, title, href, at })
-        limited ||= run.limited
+        limited ||= run.limited || run.interrupted
         for (const [path, at] of run.files) files.set(path, at)
-      } else if (key) {
+      }
+      if (key && (!files.size && !rows.length || run?.interrupted)) {
         historical = true
         const seen = new Set<string>()
         for (const step of history(owner.taskId)) {
@@ -144,5 +154,5 @@ export function createTaskFiles(root: () => string, lookup: (id: string) => Owne
         || resolveWorkspaceFile(cwd, path) !== path) throw new Error(t('browse.invalid'))
     return path
   }
-  return { accept, summary, drop, clear, list, resolve }
+  return { begin, accept, summary, drop, clear, list, resolve }
 }

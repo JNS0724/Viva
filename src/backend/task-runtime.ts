@@ -209,7 +209,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
   function sendSnapshot(snapshot: TaskSnapshot, opening?: TaskOpening) {
     const { taskId, runId, status } = snapshot
     if (opening || (status !== 'running' && status !== 'waiting')) progress.drop(taskId)
-    if (opening) taskFiles.drop(taskId)
+    if (opening) taskFiles.begin(taskId, runId)
     const files = taskFiles.summary(taskId, runId, status !== 'running' && status !== 'waiting')
     const line = status === 'running' ? progress.text(taskId, runId) : undefined
     publish({ type: 'task_snapshot', taskId, snapshot: { ...snapshot, ...files, taskSeq: seqOf(taskId),

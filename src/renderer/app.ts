@@ -611,17 +611,11 @@ const handlers = {
   /** 恢复默认宽度 in the topic label's menu: the conversation column back to its default width. */
   submitTaskAnswer: taskActions.submitTaskAnswer,
   skipTaskQuestion: taskActions.skipTaskQuestion,
-  async quoteWeb() {
-    const page = state.files.browser
-    if (!page || page.loading || page.error) return
-    const key = draftTarget(state).key
-    const previous = state.quote
-    const generation = browser.generation()
-    const quote = await api.browserExcerpt(page.id, page.href).catch(() => null)
-    if (browser.generation() !== generation || state.files.browser?.id !== page.id || key !== draftTarget(state).key || previous !== state.quote) return
-    if (!quote || state.files.browser.href !== page.href || state.question || !composerDraft?.ready())
-      return historyActions.showToast(t('web.changed'))
-    handlers.quoteFile(quote)
+  quoteWeb() {
+    return browser.quoteWeb(() => {
+      const draft = composerDraft?.snapshot()
+      return composerDraft?.ready() && draft?.key === draftTarget(state).key ? draft : null
+    }, handlers.quoteFile)
   },
   quoteFile(value: ResourceQuote) {
     const quote = checkResourceQuote(value)
@@ -856,9 +850,11 @@ const handlers = {
   },
   openDrawer(tab: string) {
     if (state.drawer === tab) return
-    if (tab === 'browse' && (state.files.selected || state.files.requested)) return filesActions.refreshPreview()
     dispatch({ type: 'open_drawer', tab })
-    if (tab === 'browse') filesActions.refreshTaskFiles()
+    if (tab !== 'browse') return
+    if (state.tabs.tree) filesActions.loadFiles()
+    if (state.files.selected || state.files.requested) return filesActions.refreshPreview()
+    filesActions.refreshTaskFiles()
   },
   openExecution(turn?: string) {
     dispatch({ type: 'execution_open', turn })
@@ -884,7 +880,8 @@ const handlers = {
     if (place) return historyActions.jumpToHit(place)
     const href = webReference(url)
     if (!outside && href) return browser.open(href)
-    return handlers.externalLink(url)
+    if (!href && !/^mailto:/i.test(url)) return handlers.inputProblem(t('web.invalid'))
+    return handlers.externalLink(href ?? url)
   },
   externalLink(url: string) {
     return api.openLink(url).catch((err) => dispatch({ type: 'error', message: t("links.open.failed", { p0: errorMessage(err) }) }))

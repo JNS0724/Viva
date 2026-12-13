@@ -3,7 +3,7 @@ import { webView } from './browser.ts'
 import { webReference } from '../../shared/file-preview.ts'
 import { safeHref } from './markdown.ts'
 import { quoteExcerptInfo } from '../../shared/message-quote.ts'
-import { localeRevision } from '../../shared/i18n/locale.ts'
+import { localeRevision, onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { formatSize } from '../selectors.ts'
 import { h } from './dom.ts'
@@ -288,6 +288,7 @@ export function browseView(root: HTMLElement, state: State, handlers: Handlers) 
 export function wireBrowse(handlers: Handlers) {
   const selectedFile = h('button', { type: 'button', class: 'btn btn-outline btn-small browse-selection', hidden: true, text: t('browse.path') })
   document.body.append(selectedFile)
+  onLocaleChange(() => { selectedFile.textContent = t('browse.path') })
   document.addEventListener('selectionchange', () => {
     const selection = window.getSelection()
     const button = document.querySelector<HTMLButtonElement>('#drawer [data-quote-selection]')

@@ -124,7 +124,7 @@ test('describeError keeps the message and a short stderr tail', () => {
 test('only web and mail links leave the app, whatever the window sends', () => {
   assert.equal(externalUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1')
   assert.equal(externalUrl('mailto:a@example.com'), 'mailto:a@example.com')
-  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', 'not a url', '', 42, 'https://x/' + 'a'.repeat(5000)]) {
+  for (const bad of ['https://user:pw@example.com/', 'https://user@example.com/', 'file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', 'not a url', '', 42, 'https://x/' + 'a'.repeat(5000)]) {
     assert.throws(() => externalUrl(bad))
   }
 })

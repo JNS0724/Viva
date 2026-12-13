@@ -1,4 +1,4 @@
-import { MAX_URL_CHARS } from '../shared/file-preview.ts'
+import { MAX_URL_CHARS, webReference } from '../shared/file-preview.ts'
 import { t } from '../shared/i18n/translate.ts'
 /**
  * Links in the agent's answers open outside the app. The window asks; this side decides, whatever the
@@ -16,5 +16,6 @@ export function externalUrl(value: unknown): string {
     throw new Error(t("main.links.invalid.link"))
   }
   if (!EXTERNAL_PROTOCOLS.has(url.protocol)) throw new Error(t("main.links.this.link.type.is.not.opened", { protocol: url.protocol }))
+  if (url.protocol !== 'mailto:' && !webReference(value)) throw new Error(t('main.links.invalid.link'))
   return url.href
 }

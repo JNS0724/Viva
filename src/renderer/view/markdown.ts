@@ -565,6 +565,9 @@ export function caretHost(root: HTMLElement): Element {
 
 /** Localize generated labels without detaching source text, selection ranges or accessibility identities. */
 export function refreshMarkdownLanguage(root: HTMLElement): void {
+  for (const link of root.querySelectorAll<HTMLElement>('[data-browse-path]')) {
+    link.title = t('browse.path') + ' · ' + link.dataset.browsePath
+  }
   for (const checkbox of root.querySelectorAll<HTMLInputElement>('input[type="checkbox"][disabled]')) {
     checkbox.setAttribute('aria-label', checkbox.checked ? t("island-view.completed") : t("markdown.incomplete"))
   }

@@ -305,7 +305,7 @@ const ACTION_HANDLERS: ActionHandlers = {
     info: info ?? state.info,
     conversationId: typeof info?.conversationId === 'string' ? info.conversationId : null,
     drawer: state.drawer,
-    tabs: !info || info.cwd === state.info.cwd ? state.tabs : initialTabs,
+    tabs: !info || info.cwd === state.info.cwd ? state.tabs : { ...initialTabs, serial: state.tabs.serial },
     files: !info || info.cwd === state.info.cwd ? state.files : initialFiles,
     settings: state.settings,
     diagnostics: state.diagnostics,

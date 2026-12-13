@@ -460,6 +460,8 @@ function localizeAssistant(view: View, message: ThreadMessage): boolean {
     if (receipt.tagName === 'BUTTON') receipt.replaceChildren(...receiptParts(message.receipt))
     else receipt.textContent = receiptLine(message.receipt)
   }
+  const links = root.querySelector<HTMLElement>('.browse-links')
+  if (links) links.textContent = t('browse.links')
   const quoteBtn = root.querySelector<HTMLElement>('.msg-quote-btn:not(.browse-links)')
   if (quoteBtn) {
     quoteBtn.textContent = t('thread.quote.reply')

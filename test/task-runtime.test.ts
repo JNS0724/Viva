@@ -1,3 +1,4 @@
+import { createTaskFiles } from '../src/backend/task-files.ts'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -1068,4 +1069,27 @@ test('task sources pair successful fetches, stay out of snapshots and never beco
   assert.equal(full.limited, true)
   tasks.resetTaskFiles()
   assert.equal(tasks.window.files(root, null).rows.length, 0)
+})
+
+test('a run interrupted by workspace changes cannot claim a single complete result', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-reset-'))
+  const owner = { taskId: 't', runId: 'r', segmentId: 's', cwd: root, title: 'Report' }
+  const history = [{ name: 'write', args: { file_path: 'a.md' }, at: 1 }]
+  const files = createTaskFiles(() => root, () => owner, () => history, () => {})
+  t.after(() => { files.clear(); fs.rmSync(root, { force: true, recursive: true }) })
+  const write = (name: string) => {
+    fs.writeFileSync(path.join(root, name), '# Ready')
+    files.accept('t', 'r', { sessionUpdate: 'tool_call', title: 'write', toolCallId: name, rawInput: { file_path: name } })
+    files.accept('t', 'r', { sessionUpdate: 'tool_call_update', toolCallId: name, status: 'completed' })
+  }
+  files.begin('t', 'r')
+  write('a.md')
+  files.clear()
+  write('b.md')
+  files.summary('t', 'r', true)
+  const list = files.list(root, owner)
+  assert.equal(list.limited, true)
+  assert.equal(list.historical, true)
+  assert.deepEqual(list.rows.map(row => 'path' in row && row.path), ['b.md', 'a.md'])
+  assert.equal(files.resolve(root, owner, 'a.md', list.epoch), 'a.md')
 })

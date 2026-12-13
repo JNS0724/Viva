@@ -59,7 +59,12 @@ function received(state: State, page: FilePreview, replace = false): State {
   const html = pages.map(p => p.html).join('')
   const preview = pages.length === 1 ? page : { ...pages[0], text: pages.map(p => p.text).join(''), nextOffset: page.nextOffset,
     ...(pages.every(p => p.kind === 'code') && html.length <= 2 * 1024 * 1024 ? { html } : { kind: pages[0].kind === 'code' ? 'text' : pages[0].kind, html: undefined }) }
-  return withFiles(state, { bookmark: files.loading ? files.bookmark : null, preview, pages, previous, loading: null, error: null, loadingMore: false, expectedVersion: undefined, updated: !!files.expectedVersion && files.expectedVersion !== page.version,
+  const reset = !!files.loading && !page.offset && !!files.history[files.index]?.offsets[0]
+  const history = reset ? files.history.map((entry, i) => i === files.index
+    ? { ...entry, offsets: [0], prior: [], top: 0, anchor: '' } : entry) : files.history
+  const updated = reset || files.updated || (!!files.expectedVersion && files.expectedVersion !== page.version)
+  return withFiles(state, { history, bookmark: files.loading && !reset ? files.bookmark : null, preview, pages, previous,
+    loading: null, error: null, loadingMore: false, expectedVersion: undefined, updated,
     recent: [{ path: page.path, source: files.source ?? undefined }, ...files.recent.filter(item => !('path' in item) || item.path !== page.path)].slice(0, 12) })
 }
 
@@ -94,7 +99,11 @@ export const FILES_ACTIONS= {
   files_resolving: (state, { input, source }) => withFiles(state, { browser: null, source: source ?? null, taskKey: null, taskList: null, requested: input, loading: input, error: null, menu: false,
     selected: null, preview: null, pages: [], updated: false, links: [], apps: {} }),
   files_leave: state => withFiles(state, { taskList: null, preview: null, pages: [], loading: null, loadingMore: false, menu: false, enlarged: false, apps: {}, error: null }),
-  files_reset: (state) => ({ ...state, files: initialFiles, tabs: { ...state.tabs, items: [{ id: 1 }], active: 1, tree: false, back: [], forward: [] } }),
+  files_reset: (state) => {
+    // A cached new-tab input belongs to one workspace only.
+    const id = state.tabs.serial + 1
+    return { ...state, files: initialFiles, tabs: { items: [{ id }], serial: id, active: id, tree: false, back: [], forward: [] } }
+  },
   files_updated: (state) => withFiles(state, { updated: true }),
   files_expand: (state) => withFiles(state, { enlarged: !state.files.enlarged }),
   files_position: (state, { top }) => withFiles(state, { bookmark: null, history: state.files.history.map((item, index) =>

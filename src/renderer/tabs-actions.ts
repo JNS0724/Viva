@@ -31,7 +31,7 @@ export function createTabsActions({ getState, dispatch, files, warn }: Pick<Acti
       const active = getState().tabs.active === id
       if (active) files.leaveReader()
       dispatch({ type: 'tab_close', id })
-      if (active) return resume()
+      if (active && getState().drawer === 'browse') return resume()
     },
     toggleTree() {
       const open = !getState().tabs.tree
