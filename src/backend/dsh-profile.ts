@@ -248,9 +248,7 @@ export function patchFor({ plugins, persona, models, imagesDir = null, pnpmComma
   const resolvedRequestLimits = models ? resolveProfilePolicies(models).requestLimits : {}
   // Viva generates its own conversation titles locally; keep dsh-base's background LLM title generator off.
   lines.push('- id: session-title-llm', '  disabled: true')
-  // DSH 0.3 otherwise selects its Messages-based search provider for DeepSeek model routes.
-  if (webSearch) lines.push(...jsonEntry('web', { searchProvider: 'deepseek-search-api', fetchProvider: 'http' }))
-  else lines.push(...WEB_SEARCH_OFF)
+  if (!webSearch) lines.push(...WEB_SEARCH_OFF)
   if (persona) {
     lines.push('- id: system-prompt', '  config:', `    personaPrefix: ${yamlString(persona.prefix)}`, `    personaSuffix: ${yamlString(persona.suffix)}`)
   }
