@@ -110,7 +110,7 @@ test(
         const uses = toolUses(raw)
         const results = toolResults(raw)
 
-        // ── Scenario A: Task 1 (plain file allowed, primary edit/patch/cd denied, multi-repo worktrees isolated)
+        // ── Scenario A: Task 1 (plain file allowed, primary file mutations denied, multi-repo worktrees isolated)
         if (
           texts.includes('TASK_ONE_WORK')
           && !texts.includes('TASK_ONE_USER_RECHECKOUT')
@@ -122,6 +122,11 @@ test(
         ) {
           const step = uses.length
           if (step === 0) {
+            assert.ok(raw.tools.some(tool => tool.name === 'prepare_worktree'))
+            assert.ok(!raw.tools.some(tool => tool.name === 'working_directory'))
+            const prompt = JSON.stringify(raw.system ?? '')
+            assert.match(prompt, /prepare_worktree/)
+            assert.doesNotMatch(prompt, /working_directory/)
             return { tool: { name: 'write', input: { file_path: 'notes/plain.md', content: 'plain note\n' } } }
           }
           if (step === 1) {
@@ -139,13 +144,9 @@ test(
           if (step === 4) {
             assert.equal(results.at(-1)?.isError, true, 'write on primary checkout missing nested dir must be denied')
             assert.match(results.at(-1)?.text ?? '', /prepare_worktree/)
-            return { tool: { name: 'working_directory', input: { cd: 'repo-a' } } }
-          }
-          if (step === 5) {
-            assert.equal(results.at(-1)?.isError, true, 'working_directory cd must be denied')
             return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'feat-alpha' } } }
           }
-          if (step === 6) {
+          if (step === 5) {
             const created = JSON.parse(results.at(-1)!.text) as { worktreePath: string; branch: string; reused: boolean }
             assert.equal(created.reused, false)
             task1WtA = created.worktreePath
@@ -154,13 +155,13 @@ test(
             // Second call on same repo in same session -> idempotent reuse
             return { tool: { name: 'prepare_worktree', input: { repo: 'repo-a', name: 'feat-alpha' } } }
           }
-          if (step === 7) {
+          if (step === 6) {
             const reused = JSON.parse(results.at(-1)!.text) as { worktreePath: string; reused: boolean }
             assert.equal(reused.reused, true)
             assert.equal(reused.worktreePath, task1WtA)
             return { tool: { name: 'read', input: { file_path: path.join(task1WtA, 'src/app.ts') } } }
           }
-          if (step === 8) {
+          if (step === 7) {
             return {
               tool: {
                 name: 'edit',
@@ -168,7 +169,7 @@ test(
               },
             }
           }
-          if (step === 9) {
+          if (step === 8) {
             assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
             // write adding nested missing-parent file inside owned worktree -> allowed
             return {
@@ -178,12 +179,12 @@ test(
               },
             }
           }
-          if (step === 10) {
+          if (step === 9) {
             assert.equal(results.at(-1)?.isError, false, results.at(-1)?.text)
             // Acquire second repository repo-b in the same session
             return { tool: { name: 'prepare_worktree', input: { repo: 'repo-b', name: 'feat-beta' } } }
           }
-          if (step === 11) {
+          if (step === 10) {
             const createdB = JSON.parse(results.at(-1)!.text) as { worktreePath: string }
             task1WtB = createdB.worktreePath
             // Write ONLY a gitignored file (`nested/secret.local` matched by `*.local` in repo-b/.gitignore)
