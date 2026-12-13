@@ -1,17 +1,34 @@
 import { t } from '../../shared/i18n/translate.ts'
 import { localeRevision } from '../../shared/i18n/locale.ts'
 import type { Token, Tokens } from 'marked'
-import { lexMarkdown } from './markdown-lexer.ts'
+import { lexMarkdown, withinTableBudget } from './markdown-lexer.ts'
 import { h } from './dom.ts'
 import { takeReaderControl } from './scroll-follow.ts'
 
+/** Only recognize whole file references. Never probe the disk while tokenizing chat. */
+export function localReference(raw: string, href = false): string | null {
+  if (!raw || raw.length > 1000 || /[\u0000-\u001f]/.test(raw) || /^[\\/]{2}/.test(raw)) return null
+  if (href && raw.startsWith('#')) return raw
+  const drive = /^[a-z]:[\\/]/i.test(raw)
+  if (!drive && /^[a-z][\w+.-]*:/i.test(raw)) return null
+  const value = href ? raw.split(/[?#]/)[0] : raw
+  if (!/\.[a-z\d]{1,12}$/i.test(value) || (!href && !drive && !/^(?:\/|\.\/|[\w.-]+\/)/.test(value))) return null
+  return raw
+}
+
+function fileReference(path: string, inline: boolean) {
+  return h('button', { type: 'button', class: inline ? 'md-code-inline browse-ref' : 'md-link browse-ref',
+    title: t('browse.path') + ' · ' + path, 'data-browse-path': path, 'data-href': String(!inline),
+    text: inline ? path : undefined })
+}
+
 /** Where a link goes, and how a host shows a picture (or null to leave it as a link). */
-type Context = { openLink: (url: string) => void, image: ((src: string, alt: string) => HTMLElement | null) | null }
+type Context = { inLink?: boolean, openLink: (url: string, outside?: boolean) => void, image: ((src: string, alt: string) => HTMLElement | null) | null }
 
 /**
  * Markdown in the agent's answers. marked only parses (its lexer, GitHub flavour); every element is built
  * here with `h`, so text stays text: raw HTML in an answer shows as written, images are not fetched, and a
- * link is a link only to http(s) or mailto, opened outside the app through `openLink`, or to viva:, a place in
+ * link is a link only to http(s) or mailto, opened through `openLink`, or to viva:, a place in
  * the app itself (viva://timeline/<segment>/<seq>, from search_conversations), which `openLink` goes to.
  */
 const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'viva:'])
@@ -29,12 +46,13 @@ export function safeHref(href: unknown): string | null {
 
 function link(href: unknown, openLink: Context['openLink']) {
   const target = safeHref(href)
+  if (!target && typeof href === 'string' && localReference(href, true)) return fileReference(href, false)
   if (!target) return h('span', { class: 'md-link-off' })
   return h('a', {
     class: 'md-link', href: target, title: target,
     onClick: (event: MouseEvent) => {
       event.preventDefault()
-      openLink(target)
+      openLink(target, event.metaKey || event.ctrlKey)
     },
   })
 }
@@ -50,9 +68,9 @@ function* inlineParts(tokens: readonly Token[] | undefined, ctx: Context): Itera
       case 'strong':
       case 'em':
       case 'del': yield { node: h(token.type), sourceLength, children: inlineParts(token.tokens, ctx) }; break
-      case 'codespan': yield { node: h('code', { class: 'md-code-inline', text: token.text }), sourceLength }; break
+      case 'codespan': yield { node: !ctx.inLink && localReference(token.text) ? fileReference(token.text, true) : h('code', { class: 'md-code-inline', text: token.text }), sourceLength }; break
       case 'br': yield { node: h('br'), sourceLength }; break
-      case 'link': yield { node: link(token.href, ctx.openLink), sourceLength, children: inlineParts(token.tokens, ctx) }; break
+      case 'link': yield { node: link(token.href, ctx.openLink), sourceLength, children: inlineParts(token.tokens, { ...ctx, inLink: true }) }; break
       // In answers images are never loaded: the alt text, linked to where the image is. A host that may
       // show them (the 文件 preview, for pictures in the workspace) passes `image`.
       case 'image': {
@@ -138,8 +156,9 @@ function* blocks(tokens: readonly Token[] | undefined, ctx: Context): IterableIt
   for (const token of tokens ?? []) yield* blockParts(token, ctx)
 }
 
-function buildPart(part: MarkdownPart): ChildNode {
-  if ('children' in part) for (const child of part.children) part.node.append(buildPart(child))
+function buildPart(part: MarkdownPart, budget?: { left: number }): ChildNode {
+  if (budget && --budget.left < 0) throw new RangeError('Markdown node budget')
+  if ('children' in part) for (const child of part.children) part.node.append(buildPart(child, budget))
   return part.node
 }
 
@@ -149,7 +168,15 @@ function buildPart(part: MarkdownPart): ChildNode {
  * @returns a `.msg-text.markdown` element
  */
 export function renderMarkdown(text: string, { openLink, image = null }: { openLink: Context['openLink'], image?: Context['image'] }): HTMLElement {
-  return h('div', { class: 'msg-text markdown' }, [...blocks(lexMarkdown(text), { openLink, image })].map(buildPart))
+  if (image && !withinTableBudget(text)) return h('pre', { class: 'file-text', text })
+  const budget = image ? { left: 14000 } : undefined
+  try {
+    const children = Array.from(blocks(lexMarkdown(text), { openLink, image }), part => buildPart(part, budget))
+    return h('div', { class: 'msg-text markdown' }, children)
+  } catch (error) {
+    if (!budget || !(error instanceof RangeError)) throw error
+    return h('pre', { class: 'file-text', text })
+  }
 }
 
 /** A top-level block of an answer: the token marked made of it, and the nodes built for it. */
@@ -229,7 +256,7 @@ function paragraph(token: Tokens.Paragraph, ctx: Context, before?: BuiltBlock): 
   // The streaming caret is owned by thread.ts and stays after the paragraph's text.
   const caret = el.lastElementChild?.classList.contains('caret') ? el.lastElementChild : el.querySelector('.caret')
   for (const next of tokens.slice(same)) {
-    const nodes = [...inlineParts([next], ctx)].map(buildPart)
+    const nodes = [...inlineParts([next], ctx)].map(part => buildPart(part))
     for (const node of nodes) el.insertBefore(node, caret)
     parts.push({ token: next, nodes })
   }
@@ -238,7 +265,7 @@ function paragraph(token: Tokens.Paragraph, ctx: Context, before?: BuiltBlock): 
 
 function built(token: Token, ctx: Context): BuiltBlock {
   if (isParagraph(token)) return paragraph(token, ctx)
-  return { token, nodes: [...blockParts(token, ctx)].map(buildPart) }
+  return { token, nodes: [...blockParts(token, ctx)].map(part => buildPart(part)) }
 }
 
 /**

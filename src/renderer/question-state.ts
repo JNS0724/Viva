@@ -67,7 +67,7 @@ export const QUESTION_ACTIONS = {
       ...(part.sourceId ? { sourceId: part.sourceId } : {}), open: false, receipt: null }))
     const entry = { kind: 'answer' as const, ref: questionId, at, title: text, answered: true }
     const closedIndex = state.timeline.findIndex((item) => item.kind === 'answer' && item.ref === questionId && !item.answered)
-    const timeline = closedIndex >= 0 ? state.timeline.toSpliced(closedIndex, 1, entry) : [...state.timeline, entry]
+    const timeline = closedIndex >= 0 ? state.timeline.toSpliced(closedIndex, 1, { ...state.timeline[closedIndex], ...entry }) : [...state.timeline, entry]
     return {
       ...state,
       phase: active ? 'working' : state.phase,

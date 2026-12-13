@@ -1185,6 +1185,9 @@ function bindTraceDb(db: DatabaseSync, options: OpenTraceDbOptions) {
           ...(row.command !== null ? { command: row.command } : {}),
         },
       })),
+    writtenFilesOf: (sessionId: string) => (sql.mutationIndexSteps.all(sessionId) as unknown as MetaIndexEntry[])
+      .filter(row => row.name === 'write' || row.name === 'edit')
+      .map(row => ({ name: row.name, args: parseJson<object>(row.meta, {}), at: row.at })),
     toolStepsOf: (sessionId: string, { limit = 20, beforeSeq = Number.MAX_SAFE_INTEGER, startedAt = 0, includeUnsettled = true }: {
       limit?: number, beforeSeq?: number, startedAt?: number, includeUnsettled?: boolean,
     } = {}): ToolStepWindow => {

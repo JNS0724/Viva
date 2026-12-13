@@ -1,96 +1,249 @@
-/**
- * What the 文件 tab does (files-state.js holds what it shows): read folders as they are opened, preview the
- * picked file, show it in the system's file manager or open it with its app. All through the main process,
- * which keeps every path inside the workspace (src/backend/workspace-files.ts).
- */
-export function createFilesActions({ api, getState, dispatch, errorMessage }: Pick<ActionDeps, 'api' | 'getState' | 'dispatch' | 'errorMessage'>) {
+import type { TaskFileKey, TaskFileRow, TaskFileSource } from '../shared/file-preview.ts'
+import { blank, fileTarget, MAX_TABS, saveReader } from './tabs-state.ts'
+import { imagePixels, MAX_IMAGE_PIXELS } from './image-budget.ts'
+import { t } from '../shared/i18n/translate.ts'
+
+/** One document at a time. The backend checks the originating workspace on every operation. */
+export function createFilesActions({ api, getState, dispatch, errorMessage, warn }: Pick<ActionDeps, 'api' | 'getState' | 'dispatch' | 'errorMessage'> & { warn?: (text: string) => void }) {
+  let follow: ReturnType<typeof setTimeout> | undefined
+  let lastAuto = 0
+  let lists = 0
+  let generation = 0
+  let workspace = 0
+  let images = new Map<string, Promise<string>>()
+  let pixels = 0
+  let encoded = 0
+  let active = 0
+  const queue: (() => void)[] = []
+  const cwd = () => getState().info.cwd
   const fail = (err: unknown) => dispatch({ type: 'files_failed', message: errorMessage(err) })
-
+  const valid = (id: number, root: string) => generation === id && root === cwd()
+  function stop() {
+    clearTimeout(follow)
+    lists++
+    generation++
+    images = new Map()
+    pixels = 0
+    encoded = 0
+    void api.watchFile(null).catch(() => {})
+  }
   async function list(path: string) {
+    const root = cwd(), id = workspace
     try {
-      const folder = await api.listFiles(path)
-      dispatch({ type: 'files_listed', path, entries: folder.entries })
+      const folder = await api.listFiles(path, root)
+      if (workspace === id && root === cwd()) dispatch({ type: 'files_listed', path, entries: folder.entries, truncated: folder.truncated })
     } catch (err) {
-      fail(err)
+      if (workspace === id && root === cwd()) fail(err)
     }
   }
-
-  async function preview(path: string, offset = 0) {
-    try {
-      dispatch({ type: 'files_previewed', preview: await api.previewFile(path, offset) })
-    } catch (err) {
-      fail(err)
-    }
-  }
-
-  async function loadApps(path: string) {
-    if (getState().files.apps[path]) return
-    try {
-      dispatch({ type: 'files_apps', path, apps: await api.fileApps(path) })
-    } catch (err) {
-      fail(err)
-    }
-  }
-
-  /** Images in a Markdown preview, read once each while the app runs. */
-  const images = new Map<string, Promise<string>>()
-
-  /** The top folder and every open one that has not been read yet. */
   function loadFiles() {
     const { files } = getState()
-    for (const path of ['', ...files.expanded]) if (!files.folders[path]) list(path)
+    for (const path of ['', ...files.expanded]) if (!Object.hasOwn(files.folders, path)) void list(path)
   }
 
+  async function preview(path: string, offset = 0, replace = false, remaining: number[] = []) {
+    const root = cwd(), id = generation
+    try {
+      let page = await api.previewFile(path, offset, root)
+      if (page.kind === 'image' && imagePixels(page.dataUrl ?? '') > MAX_IMAGE_PIXELS)
+        page = { ...page, kind: 'binary', dataUrl: undefined }
+      const extra = []
+      for (const start of remaining) {
+        if (!valid(id, root)) return
+        if ((extra.at(-1) ?? page).nextOffset !== start) break
+        const part = await api.previewFile(path, start, root)
+        extra.push({ ...part, path })
+        if (part.version !== page.version) break
+      }
+      if (valid(id, root)) dispatch({ type: 'files_previewed', preview: { ...page, path }, extra, replace })
+    } catch (err) {
+      if (valid(id, root)) fail(err)
+    }
+  }
+
+  function target(path?: string, source?: TaskFileSource) {
+    const state = getState()
+    const existing = path ? fileTarget(state, path, source) : undefined
+    if (existing === state.tabs.active || (existing === undefined && blank(saveReader(state.files)) && !state.files.browser)) return true
+    if (existing === undefined && state.tabs.items.length >= MAX_TABS) {
+      warn?.(t('tabs.limit'))
+      return false
+    }
+    dispatch({ type: 'tab_activate', id: existing })
+    return true
+  }
+  let resolving = 0
+  async function selectFile(input: string, anchor = '', travel?: number, source?: TaskFileSource, bookmark?: { label: string, offset: number }, retry = false) {
+    const root = cwd(), pending = generation, request = ++resolving
+    const guest = getState().files.browser?.id
+    dispatch({ type: 'open_drawer', tab: 'browse' })
+    let path: string | undefined
+    try {
+      path = source ? await api.resolveTaskFile(root, source.key, input, source.epoch) : await api.resolveFile(input, root)
+    } catch { /* Report a failed target in its own tab. */ }
+    if (!valid(pending, root) || request !== resolving || guest !== getState().files.browser?.id) return
+    if (!retry && travel === undefined && !target(path, source)) return
+    if (getState().tabs.tree) dispatch({ type: 'tab_tree', open: false })
+    stop()
+    const id = generation
+    dispatch({ type: 'files_resolving', input, source })
+    try {
+      if (!path) throw new Error(t('browse.invalid'))
+      const f = getState().files
+      if (!anchor && f.history[f.index]?.path === path && travel === undefined) travel = f.index
+      const saved = travel === undefined ? null : f.history[travel]
+      if (travel !== undefined && saved?.path !== path) throw new Error(t('browse.invalid'))
+      dispatch({ type: 'files_selected', path, anchor, travel, bookmark, source })
+      void api.watchFile(path, root).catch(() => {
+        if (valid(id, root)) dispatch({ type: 'files_updated' })
+      })
+      await preview(path, saved?.offsets[0], false, saved?.offsets.slice(1))
+      if (!valid(id, root) || !getState().files.preview?.openable) return
+      const apps = await api.fileApps(path, root)
+      if (valid(id, root)) dispatch({ type: 'files_apps', path, apps })
+    } catch (err) {
+      if (valid(id, root)) fail(new Error(t('browse.invalid')))
+    }
+  }
+
+  const taskKey = (row: TaskFileKey) => ({ taskId: row.taskId, runId: row.runId, segmentId: row.segmentId })
+  function startList(key: TaskFileKey | null) {
+    if (!target()) return false
+    stop()
+    dispatch({ type: 'files_sources', links: [] })
+    dispatch({ type: 'files_task_pending', key })
+    return true
+  }
+  async function listTaskFiles(key: TaskFileKey | null, direct = false) {
+    const seq = direct ? ++resolving : ++lists, id = generation, root = cwd()
+    const guest = getState().files.browser?.id
+    const current = () => valid(id, root) && seq === (direct ? resolving : lists) &&
+      getState().drawer === 'browse' && getState().files.browser?.id === guest
+    const live = (target: TaskFileKey) => getState().tasks.list.some(item => item.id === target.taskId &&
+      item.runId === target.runId && item.segmentId === target.segmentId)
+    if (!direct) dispatch({ type: 'files_task_pending', key })
+    try {
+      if (key && !live(key)) throw new Error(t('browse.invalid'))
+      const list = await api.taskFiles(root, key)
+      if (!current()) return
+      if (key && !live(key)) throw new Error(t('browse.invalid'))
+      if (!key) list.rows = list.rows.filter(live)
+      if (key && direct && !list.historical && list.rows.length === 1 && 'path' in list.rows[0] && !list.limited)
+        return selectFile(list.rows[0].path, '', undefined, { key, epoch: list.epoch })
+      if (!direct || startList(key)) dispatch({ type: 'files_task_list', key, list })
+    } catch (err) {
+      if (current() && (!direct || startList(key))) fail(err)
+    }
+  }
+  function travelTo(index: number) {
+    const entry = getState().files.history[index]
+    if (entry) return selectFile(entry.path, entry.anchor, index, entry.source)
+  }
+  function reload(bookmark?: { label: string, offset: number }) {
+    const { files } = getState()
+    if (files.selected) return selectFile(files.selected, '', files.index, files.source ?? undefined, bookmark)
+    if (files.requested) return selectFile(files.requested, '', undefined, files.source ?? undefined, bookmark, true)
+  }
+  async function fileImage(path: string): Promise<string> {
+    const known = images.get(path)
+    if (known) return known
+    const id = generation, root = cwd()
+    if (images.size >= 24) throw new Error(t('browse.partial'))
+    const read = async () => {
+      if (active >= 2) await new Promise<void>(resolve => queue.push(resolve))
+      active++
+      try {
+        if (!valid(id, root) || encoded >= 12 * 1024 * 1024) throw new Error(t('browse.partial'))
+        const url = await api.fileImage(path, root)
+        if (!valid(id, root) || (encoded += url.length) > 12 * 1024 * 1024) throw new Error(t('browse.partial'))
+        const area = imagePixels(url)
+        if (pixels + area > MAX_IMAGE_PIXELS) throw new Error(t('browse.partial'))
+        pixels += area
+        return url
+      } finally {
+        active--
+        queue.shift()?.()
+      }
+    }
+    const result = read()
+    images.set(path, result)
+    return result
+  }
   return {
-    loadFiles,
+    loadFiles, selectFile, fileImage,
+    cancelResolution() { resolving++ },
+    openTaskFiles(task: BackgroundTask, direct = false) {
+      dispatch({ type: 'open_drawer', tab: 'browse' })
+      if (!task.runId || !task.segmentId) {
+        if (startList(null)) fail(new Error(t('browse.taskEmpty')))
+        return
+      }
+      const key = { taskId: task.id, runId: task.runId, segmentId: task.segmentId }
+      if (direct || startList(key)) return listTaskFiles(key, direct)
+    },
+    openTaskFile(row: TaskFileRow, epoch: number) {
+      return selectFile(row.path, '', undefined, { key: taskKey(row), epoch })
+    },
+    retryTaskFiles() { return listTaskFiles(getState().files.taskKey) },
+    refreshTaskFiles() {
+      const { drawer, files } = getState()
+      if (drawer === 'browse' && !files.browser && !files.requested && !files.selected && (!files.loading || files.loading === 'task-files') && !files.links.length && !files.error) void listTaskFiles(files.taskKey)
+    },
+    leaveReader: stop,
+    resetWorkspace() { workspace++; stop() },
+    refreshPreview: reload,
+    browseSources(links: State['files']['links']) {
+      if (!target()) return
+      stop()
+      dispatch({ type: 'files_sources', links })
+      dispatch({ type: 'open_drawer', tab: 'browse' })
+      if (!links.length) void listTaskFiles(null)
+    },
+    browsePosition(top: number) { dispatch({ type: 'files_position', top }) },
+    browseExpand() { dispatch({ type: 'files_expand' }) },
+    browseTravel(delta: number) {
+      const { files } = getState()
+      return travelTo(files.index + (files.selected ? delta : 0))
+    },
     toggleFolder(path: string) {
       dispatch({ type: 'files_toggled', path })
       const { files } = getState()
-      if (files.expanded.includes(path) && !files.folders[path]) list(path)
+      if (files.expanded.includes(path) && !Object.hasOwn(files.folders, path)) void list(path)
     },
-    selectFile(path: string) {
-      dispatch({ type: 'files_selected', path })
-      preview(path)
-      loadApps(path)
-      api.watchFile(path).catch(fail)
-    },
-    /** The next page of a long text, when the preview is scrolled to its end. */
-    loadMorePreview() {
-      const { preview: shown, loadingMore } = getState().files
-      if (!shown || shown.nextOffset == null || loadingMore) return
+    loadMorePreview(previous = false) {
+      const { preview: shown, loadingMore, previous: starts, updated } = getState().files
+      const offset = previous ? starts.at(-1) : shown?.nextOffset
+      if (!shown || offset == null || loadingMore || updated) return
       dispatch({ type: 'files_more' })
-      preview(shown.path, shown.nextOffset)
+      void preview(shown.path, offset, previous)
     },
-    /** The file on preview changed on disk: read it again from the start. */
-    onFilesChanged({ path }: { path: string }) {
-      if (getState().files.selected === path) preview(path)
+    onFilesChanged({ path }: { path: string }, canFollow: () => boolean = () => false) {
+      if (getState().drawer !== 'browse' || getState().files.selected !== path) return
+      dispatch({ type: 'files_updated' })
+      clearTimeout(follow)
+      follow = setTimeout(() => {
+        const { files } = getState()
+        if (files.browser || files.selected !== path || !files.updated || files.loading || files.pages.length > 1 || files.previous.length ||
+          files.menu || Date.now() - lastAuto < 3000 || !canFollow()) return
+        lastAuto = Date.now()
+        void reload()
+      }, 700)
     },
     revealFile(path: string) {
       dispatch({ type: 'files_menu', open: false })
-      api.revealFile(path).catch(fail)
+      const id = generation
+      void api.revealFile(path, cwd()).catch(err => { if (id === generation) fail(err) })
     },
-    /** With `app` (one of the file's apps) or, without, the system's default. */
-    openFile(path: string, app: Untyped = null) {
+    openFile(path: string, app: string | null = null) {
       dispatch({ type: 'files_menu', open: false })
-      api.openFile(path, app).catch(fail)
+      const id = generation
+      void api.openFile(path, app, cwd()).catch(err => { if (id === generation) fail(err) })
     },
     toggleOpenMenu: () => dispatch({ type: 'files_menu', open: !getState().files.menu }),
     setTableView: (mode: string) => dispatch({ type: 'files_view', mode }),
-    /** A data URL for a picture inside the workspace. */
-    fileImage(path: string): Promise<string> {
-      const known = images.get(path)
-      if (known) return known
-      const reading = api.fileImage(path).catch((err: unknown) => { images.delete(path); throw err })
-      images.set(path, reading)
-      return reading
-    },
-    /** After a turn the agent may have written: read again what is on screen, the preview included. */
     filesAfterTurn() {
       dispatch({ type: 'files_stale' })
-      const { files, drawer } = getState()
-      if (drawer !== 'files') return
-      loadFiles()
-      if (files.selected) preview(files.selected)
+      if (getState().tabs.tree) loadFiles()
     },
   }
 }

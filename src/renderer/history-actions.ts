@@ -108,7 +108,7 @@ export function createHistoryActions({ api, getState, dispatch, searchField, err
     },
     /** ⌘F / Ctrl+F: the 搜索 page, its field taking the words; what was typed before is still there. */
     openSearch() {
-      if (!getState().history.open) dispatch({ type: 'history_open' })
+      if (!getState().history.open || getState().history.execution) dispatch({ type: 'history_open' })
       focusField()
     },
     /**
@@ -121,7 +121,7 @@ export function createHistoryActions({ api, getState, dispatch, searchField, err
         dispatch({ type: 'history_close' })
         return reveal()
       }
-      if (!getState().history.open) dispatch({ type: 'history_open' })
+      if (!getState().history.open || getState().history.execution) dispatch({ type: 'history_open' })
       return openInReview(hit)
     },
 

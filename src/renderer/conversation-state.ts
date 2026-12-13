@@ -271,7 +271,9 @@ export const CONVERSATION_ACTIONS = {
       return { ...ended, messages: removeAt >= 0 ? [...closed.messages.slice(0, removeAt), ...closed.messages.slice(removeAt + 1)] : closed.messages }
     }
     const targetIndex = slice.length ? (targetOffset >= 0 ? from + targetOffset : -1) : closed.messages.length - 1
-    return { ...ended, messages: attachReceipt(closed.messages, receipt, closed.historyOffset ?? 0, targetIndex, from + insertOffset) }
+    const messages = attachReceipt(closed.messages, receipt, closed.historyOffset ?? 0, targetIndex, from + insertOffset)
+    return { ...ended, messages: turn.id ? messages.map(message =>
+      message.receipt === receipt ? { ...message, traceTurn: turn.id } : message) : messages }
   },
 
   /** Her done pose has played a while with nobody looking: it rests on its still, still 已完成. */

@@ -1,3 +1,6 @@
+import { browserAddress, type BrowserPage } from '../shared/browser.ts'
+import type { TaskFileKey, TaskFileList, TaskFileSource } from '../shared/file-preview.ts'
+import type { FilePreview } from '../shared/file-preview.ts'
 import type { ActionHandlers } from './action-types.ts'
 import { fileItems } from './selectors.ts'
 
@@ -7,8 +10,24 @@ import { fileItems } from './selectors.ts'
  * written; what is open and selected stays.
  */
 export const initialFiles = Object.freeze({
+  browser: null as import('../shared/browser.ts').BrowserPage | null,
+  bookmark: null as { label: string, offset: number } | null,
+  taskKey: null as TaskFileKey | null,
+  taskList: null as TaskFileList | null,
+  history: [] as { source?: TaskFileSource, path: string, anchor: string, top: number, offsets: number[], prior: number[], mode: string }[],
+  index: -1,
+  enlarged: false,
+  updated: false,
+  pages: [] as FilePreview[],
+  previous: [] as number[],
+  links: [] as { href: string, title: string }[],
+  recent: [] as ({ path: string, source?: TaskFileSource } | { href: string, title?: string })[],
   folders: {},
+  truncated: {} as Record<string, boolean>,
+  expectedVersion: undefined as string | undefined,
   expanded: [],
+  source: null as TaskFileSource | null,
+  requested: '',
   selected: null,
   preview: null,
   /** The path whose preview is on its way. */
@@ -24,38 +43,81 @@ export const initialFiles = Object.freeze({
   error: null,
 })
 
-/** A page of a file's preview (files:preview): its text from `offset`, and where the next page starts (null at the end). */
-type PreviewPage = { path: string, text: string, html?: string, offset: number, nextOffset: number | null }
+const HISTORY_LIMIT = 30
+const PAGE_LIMIT = 3
 
-/** A page after the first joins the preview; the first page of the file (read again) replaces it. */
-function withPage(current: PreviewPage | null, page: PreviewPage): PreviewPage {
-  if (page.offset === 0 || !current) return page
-  if (page.offset !== current.nextOffset) return current
-  return {
-    ...current,
-    text: current.text + page.text,
-    ...(current.html !== undefined ? { html: current.html + (page.html ?? '') } : {}),
-    nextOffset: page.nextOffset,
-  }
+function received(state: State, page: FilePreview, replace = false): State {
+  const files = state.files
+  if (page.path !== files.selected) return state
+  const append = !replace && !!page.offset && files.preview
+  if (append && files.preview.nextOffset !== page.offset) return state
+  if (append && files.preview.version !== page.version) return withFiles(state, { loadingMore: false, updated: true })
+  const roll = append && files.pages.length >= PAGE_LIMIT
+  const pages = append && !roll ? [...files.pages, page] : [page]
+  const previous = !page.offset ? [] : roll ? [...files.previous, files.pages[0].offset ?? 0].slice(-30)
+    : replace ? files.previous.slice(0, -1) : files.previous
+  const html = pages.map(p => p.html).join('')
+  const preview = pages.length === 1 ? page : { ...pages[0], text: pages.map(p => p.text).join(''), nextOffset: page.nextOffset,
+    ...(pages.every(p => p.kind === 'code') && html.length <= 2 * 1024 * 1024 ? { html } : { kind: pages[0].kind === 'code' ? 'text' : pages[0].kind, html: undefined }) }
+  return withFiles(state, { bookmark: files.loading ? files.bookmark : null, preview, pages, previous, loading: null, error: null, loadingMore: false, expectedVersion: undefined, updated: !!files.expectedVersion && files.expectedVersion !== page.version,
+    recent: [{ path: page.path, source: files.source ?? undefined }, ...files.recent.filter(item => !('path' in item) || item.path !== page.path)].slice(0, 12) })
 }
 
 const withFiles = (state: State, changes: Partial<State['files']>): State => ({ ...state, files: { ...state.files, ...changes } })
 
+function updatePage(state: State, page: BrowserPage): State {
+  const active = state.files.browser
+  if (active?.id !== page.id) {
+    const index = state.tabs.items.findIndex(item => item.saved?.browser?.id === page.id)
+    if (index < 0 || state.tabs.items[index].saved?.browser?.error === 'sleeping') return state
+    const items = state.tabs.items.map((item, i) => i === index ? { id: item.id, saved: { ...item.saved!, browser: page } } : item)
+    return { ...state, tabs: { ...state.tabs, items } }
+  }
+  if (active.error === 'sleeping') return state
+  const href = !page.loading && !page.error && !/[?#]/.test(page.href) && browserAddress(page.href)
+  const recent = href && (active.loading || page.href !== active.href)
+    ? [{ href, ...(page.title && { title: page.title }) }, ...state.files.recent.filter(item => !('href' in item) || item.href !== href)].slice(0, 12)
+    : state.files.recent
+  return withFiles(state, { browser: page, recent })
+}
+
 export const FILES_ACTIONS= {
-  files_listed: (state, { path, entries }) => withFiles(state, { folders: { ...state.files.folders, [path]: entries }, error: null }),
+  browser_open: (state, { page }) => withFiles(state, { browser: page, taskList: null, loading: null, error: null, menu: false }),
+  browser_update: (state, { page }) => updatePage(state, page),
+  browser_forget: state => withFiles(state, { recent: state.files.recent.filter(item => 'path' in item) }),
+  files_listed: (state, { path, entries, truncated }) => withFiles(state, { truncated: { ...state.files.truncated, [path]: !!truncated }, folders: { ...state.files.folders, [path]: entries }, error: null }),
   files_toggled: (state, { path }) => withFiles(state, {
     expanded: state.files.expanded.includes(path) ? state.files.expanded.filter((item) => item !== path) : [...state.files.expanded, path],
   }),
-  files_selected: (state, { path }) => withFiles(state, { selected: path, preview: null, loading: path, error: null, menu: false, view: 'table' }),
-  files_previewed: (state, { preview }) => (preview.path === state.files.selected
-    ? withFiles(state, { preview: withPage(state.files.preview, preview), loading: null, loadingMore: false })
-    : state),
+  files_task_pending: (state, { key }) => withFiles(state, { taskKey: key, loading: 'task-files', error: null }),
+  files_task_list: (state, { key, list }) => withFiles(state, { taskKey: key, taskList: list, loading: null, error: null }),
+  files_resolving: (state, { input, source }) => withFiles(state, { browser: null, source: source ?? null, taskKey: null, taskList: null, requested: input, loading: input, error: null, menu: false,
+    selected: null, preview: null, pages: [], updated: false, links: [], apps: {} }),
+  files_leave: state => withFiles(state, { taskList: null, preview: null, pages: [], loading: null, loadingMore: false, menu: false, enlarged: false, apps: {}, error: null }),
+  files_reset: (state) => ({ ...state, files: initialFiles, tabs: { ...state.tabs, items: [{ id: 1 }], active: 1, tree: false, back: [], forward: [] } }),
+  files_updated: (state) => withFiles(state, { updated: true }),
+  files_expand: (state) => withFiles(state, { enlarged: !state.files.enlarged }),
+  files_position: (state, { top }) => withFiles(state, { bookmark: null, history: state.files.history.map((item, index) =>
+    index === state.files.index ? { ...item, top, anchor: '', offsets: state.files.pages.map(p => p.offset ?? 0), prior: state.files.previous, mode: state.files.view } : item) }),
+  files_sources: (state, { links }) => withFiles(state, { browser: null, taskKey: null, taskList: null, requested: '', links: links.slice(0, 50), selected: null, preview: null, pages: [], loading: null, error: null, menu: false }),
+  files_selected: (state, { path, anchor = '', travel, bookmark, source }) => {
+    const files = state.files
+    const history = travel === undefined
+      ? [...files.history.slice(0, files.index + 1), { path, anchor, source, top: 0, offsets: [0], prior: [], mode: 'table' }].slice(-HISTORY_LIMIT)
+      : files.history
+    const index = travel ?? history.length - 1
+    if (history[index]?.path !== path) return state
+    return withFiles(state, { history, index, bookmark: bookmark ?? null, selected: path, loading: path, pages: [], previous: history[index].prior, links: [],
+      preview: null, updated: false, loadingMore: false, error: null, menu: false, view: history[index].mode, apps: {} })
+  },
+  files_previewed: (state, { preview, replace, extra }) => (extra ?? []).reduce<State>((result, page) =>
+    received(result, page), received(state, preview, replace)),
   files_more: (state) => withFiles(state, { loadingMore: true }),
   files_apps: (state, { path, apps }) => withFiles(state, { apps: { ...state.files.apps, [path]: apps } }),
   files_menu: (state, { open }) => withFiles(state, { menu: open }),
   files_view: (state, { mode }) => withFiles(state, { view: mode }),
-  files_failed: (state, { message }) => withFiles(state, { error: message, loading: null, loadingMore: false }),
-  files_stale: (state) => withFiles(state, { folders: {} }),
+  files_failed: (state, { message }) => withFiles(state, { ...(state.files.loading === 'task-files' ? { taskList: null } : {}), error: message, loading: null, loadingMore: false }),
+  files_stale: (state) => withFiles(state, { folders: {}, truncated: {} }),
 } satisfies ActionHandlers
 
 const slashes = (value: unknown) => String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '')

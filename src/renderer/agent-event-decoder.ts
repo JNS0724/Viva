@@ -182,6 +182,7 @@ function snapshot(value: unknown): WindowSnapshot | null {
   }
   return {
     taskId: item.taskId, runId: item.runId, title: item.title, startedAt: item.startedAt, updatedAt: item.updatedAt, endedAt: item.endedAt,
+    ...(natural(item.artifactCount) && item.artifactCount <= 40 && natural(item.artifactVersion) ? { artifactCount: item.artifactCount, artifactVersion: item.artifactVersion } : {}),
     ...(item.status === 'running' && string(item.progress) && item.progress.length <= PROGRESS_LIMIT ? { progress: item.progress } : {}),
     revision: item.revision, taskSeq: item.taskSeq, currentAction: item.currentAction, resultPreview: item.resultPreview, status: item.status, waitingFor: item.waitingFor,
     ...(string(item.model) && item.model ? { model: item.model } : {}),

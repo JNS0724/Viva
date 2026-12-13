@@ -140,6 +140,7 @@ function relatedItem(state: State, item: TraceItem, kinds: readonly string[]): T
   if (end <= 0) return null
   for (let i = end - 1; i >= 0; i -= 1) {
     const candidate = state.timeline[i]!
+    if (item.entry.traceTurn && item.entry.traceTurn !== candidate.traceTurn) continue
     if (kinds.includes(candidate.kind) && candidate.ref === item.entry.ref) {
       const built = traceItemAt(state, i)
       if (built) return built
@@ -147,6 +148,7 @@ function relatedItem(state: State, item: TraceItem, kinds: readonly string[]): T
   }
   for (let i = end - 1; i >= 0; i -= 1) {
     const candidate = state.timeline[i]!
+    if (item.entry.traceTurn && item.entry.traceTurn !== candidate.traceTurn) continue
     if (kinds.includes(candidate.kind)) {
       const built = traceItemAt(state, i)
       if (built) return built

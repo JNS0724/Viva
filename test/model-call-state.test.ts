@@ -2,9 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { initialState, reduce, trimConversationWindow } from '../src/renderer/state.ts'
-import { traceItemByKey, traceItems } from '../src/renderer/selectors.ts'
+import { historyMessages, traceItemByKey, traceItems } from '../src/renderer/selectors.ts'
 import { createTraceActions } from '../src/renderer/trace-actions.ts'
-import { renderDrawer } from '../src/renderer/view/drawer.ts'
+import { renderExecution } from '../src/renderer/view/execution.ts'
 import { renderTasksPage } from '../src/renderer/view/tasks-page.ts'
 import {
   contentText,
@@ -551,7 +551,7 @@ test('model detail lazily formats raw JSON, summarizes inline base64 images, fol
   })
 })
 
-test('drawer and tasks page retain detail nodes and controls across continuous slow-model streaming', () => {
+test('execution and tasks page retain detail nodes and controls across continuous slow-model streaming', () => {
   withFakeDom(({ createElement, focused, flushFrames }) => {
     const id = modelCallId(call)
     const detail: ModelCallDetail = {
@@ -564,7 +564,7 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     const drawer = createElement('aside')
     let fgState: State = {
       ...initialState,
-      drawer: 'trace',
+
       conversationId: 'fg',
       modelCalls: { [id]: call },
       timeline: [{ kind: 'model', ref: id, at: 1000 }],
@@ -572,7 +572,7 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     const modelItem = traceItems(fgState)[0]!
     fgState = reduce(fgState, { type: 'trace_detail_open', key: modelItem.key, conversationId: 'fg', loading: false })
     fgState = reduce(fgState, { type: 'trace_detail_loaded', key: modelItem.key, conversationId: 'fg', request: detail })
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     flushFrames()
 
     const fgDetailView = (drawer as unknown as FakeElement).querySelector('.trace-detail-view')!
@@ -586,7 +586,7 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
       call: { ...call, status: 'completed', attempts: 2, durationMs: 1500, inputTokens: 100, outputTokens: 50 },
     } })
     assert.ok(traceItemByKey(fgState, modelItem.key), 'shifted timeline index still resolves the open trace item')
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     flushFrames()
 
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view'), fgDetailView)
@@ -599,20 +599,20 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     ;(drawer as unknown as FakeElement).querySelector('[data-detail-tab="json"]')!.click()
     assert.equal(fgDetailView.dataset.view, 'json')
     fgState = reduce(fgState, { type: 'trace_detail_close' })
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     fgState = reduce(fgState, { type: 'trace_detail_open', key: modelItem.key, conversationId: 'fg', loading: false })
     fgState = reduce(fgState, { type: 'trace_detail_loaded', key: modelItem.key, conversationId: 'fg', request: detail })
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view')!.dataset.view, 'structured')
 
     // 2. Foreground drawer retains thought detail controls while reasoning chunks stream.
     const thoughtItem = traceItems(fgState).find(row => row.entry.kind === 'thought')!
     fgState = reduce(fgState, { type: 'trace_detail_open', key: thoughtItem.key, conversationId: 'fg', loading: false })
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     const thoughtView = (drawer as unknown as FakeElement).querySelector('.trace-detail-view')!
     const thoughtRelated = (drawer as unknown as FakeElement).querySelector('.trace-related')!
     fgState = reduce(fgState, { type: 'acp_update', at: 2600, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '继续补充思考。' } } })
-    renderDrawer(drawer, fgState, noopHandlers)
+    renderExecution(drawer, fgState, noopHandlers)
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-detail-view'), thoughtView)
     assert.equal((drawer as unknown as FakeElement).querySelector('.trace-related'), thoughtRelated)
     assert.ok((drawer as unknown as FakeElement).querySelector('.trace-longtext')!.textContent.includes('继续补充思考。'))
@@ -701,4 +701,40 @@ test('drawer and tasks page retain detail nodes and controls across continuous s
     })
     assert.ok(retained.traceDetail !== null, 'in-window trace item keeps traceDetail')
   })
+})
+
+test('live reply targets only its turn across prepended history, with no change to saved messages', () => {
+  let state: State = { ...initialState, conversationId: 'live', drawer: 'browse' }
+  for (const turnId of ['first', 'second']) {
+    state = reduce(state, { type: 'user_prompt', turnId, at: 1, text: 'repeat' })
+    state = reduce(state, { type: 'agent_turn_started', turnId, at: 1 })
+    state = reduce(state, { type: 'acp_update', at: 2, update: {
+      sessionUpdate: 'tool_call', title: turnId, toolCallId: turnId, status: 'completed', kind: 'read',
+    } })
+    state = reduce(state, { type: 'acp_update', at: 3, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'same' } } })
+    state = reduce(state, { type: 'turn_end', stopReason: 'end_turn', at: 4 })
+  }
+  assert.deepEqual(state.messages.filter(m => m.receipt).map(m => m.traceTurn), ['first', 'second'])
+  assert(!JSON.stringify(historyMessages(state, { keys: true })).includes('traceTurn'))
+  state = reduce(state, { type: 'trace_restored', available: true, conversationId: 'live', trace: {
+    timeline: [{ kind: 'tool', ref: 'old', at: 2 }], tools: { old: { title: 'old' } }, thoughts: [], modelCalls: {},
+  } })
+  state = reduce(state, { type: 'execution_open', turn: state.messages[1].traceTurn })
+  assert.equal(state.drawer, 'browse')
+  withFakeDom(({ createElement, flushFrames }) => {
+    const panel = createElement('section')
+    renderExecution(panel, state, {})
+    assert.equal(panel.querySelectorAll('.trace-row').length, 1)
+    assert.equal(panel.querySelector('.trace-title')?.textContent, 'first')
+    state = reduce(state, { type: 'execution_open' })
+    renderExecution(panel, state, {})
+    assert.equal(panel.querySelectorAll('.trace-row').length, 3)
+    flushFrames()
+  })
+  state = reduce(state, { type: 'trace_detail_open', key: 'tool-first-1', conversationId: 'live', loading: false })
+  state = reduce(state, { type: 'close_drawer' })
+  assert.equal(state.traceDetail?.key, 'tool-first-1')
+  state = reduce(state, { type: 'history_open' })
+  assert.equal(state.history.execution, null)
+  assert.equal(state.traceDetail, null)
 })

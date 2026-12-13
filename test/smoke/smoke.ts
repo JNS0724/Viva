@@ -70,8 +70,8 @@ async function checkLongTask(win: SmokeAppWindow, outDir: string) {
 
 async function longTaskAtCurrentSize(win: SmokeWindow, outDir: string) {
   const failures: string[] = []
-  await click(win, 'toggle-drawer')
   await submit(win, LONG_PROMPT)
+  await click(win, 'execution-button')
   await wait(DRAWER_PARK_AFTER_MS)
   const parked = await run(win, `(() => {
     const body = document.querySelector('.drawer-body')
@@ -84,6 +84,7 @@ async function longTaskAtCurrentSize(win: SmokeWindow, outDir: string) {
   if (parked.overflow <= DRAWER_PARK_TOP) failures.push('drawer did not overflow; scroll check is inconclusive')
   else if (Math.abs(drawerTop - parked.top) > 1) failures.push(`drawer jumped from ${parked.top} to ${drawerTop}`)
   await capture(win, outDir, 'long-drawer')
+  await click(win, 'hub-back')
 
   await until(win, `(() => {
     const replies = document.querySelectorAll('.msg-agent .msg-text')
@@ -317,11 +318,11 @@ const FILES_STATE = `(() => ({
   rows: [...document.querySelectorAll('.file-row .file-name')].map((el) => el.textContent),
   doc: document.querySelector('.file-doc')?.textContent ?? '',
   heading: document.querySelector('.file-doc h1, .file-doc h2, .file-doc h3')?.textContent ?? '',
-  buttons: [...document.querySelectorAll('.file-actions button')].map((el) => el.textContent),
+  buttons: [...document.querySelectorAll('.file-actions > button')].map((el) => el.textContent),
   error: document.querySelector('.files .form-error')?.textContent ?? '',
 }))()`
 
-const clickRow = (name: string) => `[...document.querySelectorAll('.file-row')].find((el) => el.querySelector('.file-name')?.textContent === ${JSON.stringify(name)})?.click()`
+const clickRow = (name: string) => `document.querySelector('#drawer [aria-label="文件树"][aria-pressed="false"]')?.click(); [...document.querySelectorAll('.file-row')].find((el) => el.querySelector('.file-name')?.textContent === ${JSON.stringify(name)})?.click()`
 
 /** The 文件 tab lists the workspace, opens a folder, shows a Markdown file laid out, and never offers to run a script. */
 async function checkFiles(win: SmokeWindow, outDir: string, cwd: string) {
@@ -337,11 +338,13 @@ async function checkFiles(win: SmokeWindow, outDir: string, cwd: string) {
   const expect: Expect = (ok, message, seen) => { if (!ok) failures.push(`${message}: ${JSON.stringify(seen)}`) }
   // The long task left the drawer open; open it only if it is not.
   await run(win, `document.getElementById('drawer').dataset.open === 'true' || document.getElementById('toggle-drawer').click()`)
-  await run(win, `[...document.querySelectorAll('.drawer .tab')].find((el) => el.textContent === '文件').click()`)
+  await run(win, `document.querySelector('#drawer [aria-label="文件树"][aria-pressed="false"]')?.click()`)
   await until(win, `[...document.querySelectorAll('.file-row .file-name')].some((el) => el.textContent === 'notes')`, 'the workspace tree')
   await run(win, clickRow('notes'))
   await until(win, `[...document.querySelectorAll('.file-row .file-name')].some((el) => el.textContent === '周报.md')`, 'the notes folder opening')
   await run(win, clickRow('周报.md'))
+  await until(win, `document.querySelector('.file-doc')`, 'document controls')
+  await run(win, `document.querySelector('[data-file-tools]').click()`)
   const shown = await until(win, `(() => { const s = ${FILES_STATE}; return s.heading && s })()`, 'the Markdown preview')
   report(`files: ${JSON.stringify(shown)}`)
   expect(shown.heading === '周报' && shown.doc.includes('完成对账') && !shown.doc.includes('#'), 'Markdown should be laid out, not shown as source', shown)
@@ -362,15 +365,18 @@ async function checkFiles(win: SmokeWindow, outDir: string, cwd: string) {
   await capture(win, outDir, 'files-broken-image')
   await run(win, clickRow('账目.csv'))
   await until(win, `document.querySelector('.file-table')`, 'back to the CSV preview')
-  await run(win, `document.querySelector('.open-more').click()`)
-  await until(win, `Boolean(document.querySelector('.open-menu .open-reveal'))`, 'the open menu')
+  await run(win, `document.querySelector('[data-file-tools]').click()`)
+  await until(win, `Boolean(document.querySelector('.file-actions .open-reveal'))`, 'the open menu')
   // The system lists the apps that open the file; the first time it reads their icons too. A machine with none still shows the menu.
-  await until(win, `document.querySelectorAll('.open-menu .open-item:not(.open-pending)').length > 1`, 'the apps for the file', 5_000).catch(() => {})
+  await until(win, `!document.querySelector('.file-actions .open-pending')`, 'the apps for the file', 5_000)
+  await run(win, `document.querySelector('.file-actions .open-more')?.click()`)
   await capture(win, outDir, 'files-open-menu')
   await run(win, `document.body.click()`)
   await run(win, clickRow('tools'))
   await until(win, `[...document.querySelectorAll('.file-row .file-name')].some((el) => el.textContent === 'run.sh')`, 'the tools folder opening')
   await run(win, clickRow('run.sh'))
+  await until(win, `document.querySelector('.file-text')`, 'script controls')
+  await run(win, `document.querySelector('[data-file-tools]').click()`)
   const script = await until(win, `(() => { const s = ${FILES_STATE}; return document.querySelector('.file-text') && s })()`, 'the script preview')
   expect(!script.buttons.includes('打开') && script.buttons.length === 1, 'a script is only shown in its folder, never opened', script)
   await run(win, `document.querySelector('.drawer [aria-label="收起抽屉"]').click()`)

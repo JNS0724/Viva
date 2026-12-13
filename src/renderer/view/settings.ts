@@ -176,6 +176,22 @@ function openAtLoginRow(settings: Settings, handlers: Handlers) {
     }))
 }
 
+function browserSection(settings: Settings, handlers: Handlers) {
+  const phase = settings.browserClear
+  const confirm = phase === 'confirm'
+  const message = phase === 'done' ? t('web.cleared') : phase === 'failed' ? t('web.clearFailed')
+    : confirm ? t('web.clearConfirm') : t('web.storageHelp')
+  return h('section', { class: 'ext', 'aria-label': t('web.storage') },
+    h('span', { class: 'pref-copy' },
+      h('span', { class: 'profile-heading', text: t('web.storage') }),
+      h('span', { class: 'help', role: confirm ? 'alert' : 'status', text: message })),
+    h('div', { class: 'settings-actions' },
+      confirm ? h('button', { type: 'button', class: 'btn btn-outline', text: t('extensions.cancel'), onClick: handlers.cancelClearBrowser }) : null,
+      h('button', { type: 'button', class: 'btn btn-outline', disabled: phase === 'busy',
+        text: confirm ? t('web.erase') : phase === 'busy' ? t('extensions.working') : t('web.clear'),
+        onClick: confirm ? handlers.clearBrowser : handlers.askClearBrowser })))
+}
+
 let CLEAR_WARNING = t("settings.after.clearing.images.in.older.conversations.show")
 
 /** 贴过的图片: where they are and how much they take; open the folder, move it, or empty it (after a yes). */
@@ -281,6 +297,7 @@ export function renderSettings(
       models.loaded ? summarySection(models, offered, handlers) : null,
       deskSection(settings, handlers),
       webSearchSection(settings, handlers),
+      browserSection(settings, handlers),
       imagesSection(settings, handlers),
       diagnosticsSection(diagnostics, handlers),
       h('section', { class: 'ext', 'aria-label': t("handoff.privacy.title") },

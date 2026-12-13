@@ -1,3 +1,5 @@
+import { isResourceQuote } from '../shared/file-quote.ts'
+import { draftTarget } from './draft-target.ts'
 import { handleAction, type ActionHandlers, type PayloadFor } from './action-types.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { retainedMessagePositions, retainedMessageBoundary } from '../shared/message-order.ts'
@@ -5,6 +7,7 @@ import { CONVERSATION_WINDOW_MESSAGES } from '../shared/renderer-sync.ts'
 import { CONVERSATION_ACTIONS, initialConversation, reduceConversation, isConversationAction } from './conversation-state.ts'
 import { EARLIER_ACTIONS, initialEarlier, withCurrentKept } from './earlier-state.ts'
 import { recordsFrom, REPORT_ACTIONS } from './report-state.ts'
+import { TAB_ACTIONS, initialTabs } from './tabs-state.ts'
 import { FILES_ACTIONS, initialFiles } from './files-state.ts'
 import { HISTORY_ACTIONS, initialHistory } from './history-state.ts'
 import { REVIEW_ACTIONS, initialReview } from './review-state.ts'
@@ -56,7 +59,7 @@ export const initialState = Object.freeze({
   island: false,
   picker: false,
   /** Quoted main-conversation reply staged in the composer for the next prompt or steer. */
-  quote: null as import('../shared/message-quote.ts').MessageQuote | null,
+  quote: null as import('../shared/file-quote.ts').ConversationQuote | null,
   /** Set when the thread opened with saved messages: how many there are and when they were saved. */
   restored: null as Untyped,
   /** Id of the conversation on screen once it is in the history (null for a new, unsaved one). */
@@ -88,6 +91,7 @@ export const initialState = Object.freeze({
   /** Task cards started before any foreground message, anchored at the start of this topic only. */
   taskCards: [] as string[],
   files: initialFiles,
+  tabs: initialTabs,
   memory: initialMemory,
   extensions: initialExtensions,
   /** Cards for the schedules the model proposed in this conversation (proposal-state.ts ProposalCard). */
@@ -116,6 +120,7 @@ export const initialState = Object.freeze({
     notice: null as string | null,
     /** The pictures folder (main/image-store.js): { dir, bytes, count }, and whether 清空 waits for a yes. */
     images: null as { dir: string, bytes: number, count: number } | null,
+    browserClear: 'idle',
     imagesConfirm: false,
     imagesBusy: false,
     /** What the assistant may do without asking (view/permission-picker.js), its menu, and a switch under way. */
@@ -278,7 +283,7 @@ const ACTION_HANDLERS: ActionHandlers = {
       folds,
       topic: { ...initialTopic, parentId, startedAt: createdAt },
       restoredTrace: total ? 'loading' : null,
-      messages: messages.map((m: { role: string, text: string, receipt?: Receipt | null, images?: ReadonlyArray<{ id: string }>, quote?: import('../shared/message-quote.ts').MessageQuote, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }, i: number) => ({
+      messages: messages.map((m: { role: string, text: string, receipt?: Receipt | null, images?: ReadonlyArray<{ id: string }>, quote?: import('../shared/file-quote.ts').ConversationQuote, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }, i: number) => ({
         id: m.key ? `stream:${m.key}:text` : `m${base + i}`, ...(m.key ? { streamKey: m.key } : {}), role: m.role, text: m.text, shown: m.text.length, open: false, receipt: m.receipt ?? null, restored: true,
         ...(m.sourceId ? { sourceId: m.sourceId } : {}), ...(m.images ? { images: m.images } : {}), ...(m.quote ? { quote: m.quote } : {}),
         ...(m.delivery ? { delivery: m.delivery, failed: m.delivery === 'not-sent' } : {}),
@@ -300,6 +305,8 @@ const ACTION_HANDLERS: ActionHandlers = {
     info: info ?? state.info,
     conversationId: typeof info?.conversationId === 'string' ? info.conversationId : null,
     drawer: state.drawer,
+    tabs: !info || info.cwd === state.info.cwd ? state.tabs : initialTabs,
+    files: !info || info.cwd === state.info.cwd ? state.files : initialFiles,
     settings: state.settings,
     diagnostics: state.diagnostics,
     theme: state.theme,
@@ -357,7 +364,8 @@ const ACTION_HANDLERS: ActionHandlers = {
   picker_toggle: (state) => ({ ...state, picker: !state.picker, island: false }),
   picker_close: (state) => (state.picker ? { ...state, picker: false } : state),
   settings_open: (state) => ({ ...state, island: false, settings: { ...state.settings, open: true, error: null, notice: null } }),
-  settings_close: (state) => ({ ...state, settings: { ...state.settings, open: false } }),
+  settings_close: (state) => ({ ...state, settings: { ...state.settings, open: false,
+    browserClear: state.settings.browserClear === 'busy' ? 'busy' : 'idle' } }),
   settings_loaded: (state, { view }) => ({ ...state, settings: { ...state.settings, ...view, loaded: true } }),
   settings_busy: (state) => ({ ...state, settings: { ...state.settings, busy: true, error: null, notice: null } }),
   /** The permission picker by the input: its menu, a switch under way (dsh restarts), and the level once switched. */
@@ -365,6 +373,7 @@ const ACTION_HANDLERS: ActionHandlers = {
   permission_busy: (state) => ({ ...state, settings: { ...state.settings, permissionBusy: true, permissionMenu: false } }),
   permission_done: (state, { level }) => ({ ...state, settings: { ...state.settings, permission: level ?? state.settings.permission, permissionBusy: false } }),
   /** 贴过的图片: emptying asks first; while it is emptied or moved its buttons wait; then its new size. */
+  browser_clear: (state, { phase }) => ({ ...state, settings: { ...state.settings, browserClear: phase } }),
   images_confirm: (state, { open }) => ({ ...state, settings: { ...state.settings, imagesConfirm: open } }),
   images_busy: (state) => ({ ...state, settings: { ...state.settings, imagesBusy: true, imagesConfirm: false } }),
   images_done: (state, { usage }) => ({
@@ -380,9 +389,9 @@ const ACTION_HANDLERS: ActionHandlers = {
   trace_detail_failed: (state, { key, conversationId, message }) => state.traceDetail?.key === key && state.traceDetail.conversationId === conversationId
     ? { ...state, traceDetail: { ...state.traceDetail, loading: false, error: message } } : state,
   trace_detail_close: (state) => ({ ...state, traceDetail: null }),
-  open_drawer: (state, { tab }) => ({ ...state, drawer: tab, island: false, traceDetail: tab === 'trace' && state.drawer === 'trace' ? state.traceDetail : null }),
-  close_drawer: (state) => ({ ...state, drawer: null, traceDetail: null }),
-  toggle_drawer: (state) => ({ ...state, drawer: state.drawer ? null : 'trace', traceDetail: null }),
+  open_drawer: (state, { tab }) => ({ ...state, drawer: tab, island: false }),
+  close_drawer: (state) => ({ ...state, drawer: null }),
+  toggle_drawer: (state) => ({ ...state, drawer: state.drawer ? null : 'browse' }),
   toggle_island: (state) => ({ ...state, island: !state.island }),
   close_island: (state) => (state.island ? { ...state, island: false } : state),
   quote_set: (state, { quote }) => ({ ...state, quote }),
@@ -403,6 +412,7 @@ const ACTION_HANDLERS: ActionHandlers = {
   ...THEME_ACTIONS,
   ...PLUGIN_ACTIONS,
   ...FILES_ACTIONS,
+  ...TAB_ACTIONS,
   ...SECRET_ACTIONS,
   ...WAITS_ACTIONS,
   ...PROPOSAL_ACTIONS,
@@ -411,7 +421,9 @@ const ACTION_HANDLERS: ActionHandlers = {
 } satisfies ActionHandlers
 
 export function reduce(state: State, action: Action): State {
-  const next = reduceOnce(state, action)
+  let next = reduceOnce(state, action)
+  if (state.quote && isResourceQuote(state.quote) && !next.quote && action.type !== 'quote_clear' && draftTarget(state).key === draftTarget(next).key)
+    next = { ...next, quote: state.quote }
   // Results drawn in the conversation tell their tasks (tasks-state.ts) once the conversation is in view: not while a
   // hub page covers it, and again on coming back to it.
   const inView = hubPage(next) === null
@@ -422,8 +434,13 @@ export function reduce(state: State, action: Action): State {
 function reduceOnce(state: State, action: Action): State {
   const routed = routeToTask(state, action)
   if (routed) return routed
-  const next = Object.hasOwn(ACTION_HANDLERS, action.type) ? handleAction(state, action, ACTION_HANDLERS)
+  let next = Object.hasOwn(ACTION_HANDLERS, action.type) ? handleAction(state, action, ACTION_HANDLERS)
     : isConversationAction(action) ? reduceConversation(state, action) : state
+  // Only live append events belong to the active turn. Restored rows are prepended independently.
+  if (state.turn?.id && next.timeline.length === state.timeline.length + 1 && action.type !== 'trace_restored'
+    && next.turn?.id === state.turn.id) {
+    next = { ...next, timeline: [...next.timeline.slice(0, -1), { ...next.timeline.at(-1)!, traceTurn: state.turn.id }] }
+  }
   const projected = oneHubPage(state, next, reduce)
   if (projected.historyOffset !== state.historyOffset || projected.messages.length <= state.messages.length || !projected.records.length) return projected
   const positions = retainedMessagePositions(state.messages, projected.messages, (before, after) => before.id === after.id)

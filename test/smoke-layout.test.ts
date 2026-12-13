@@ -26,8 +26,10 @@ test('the source smoke tests cover independent memory, schedules and real task r
   const source = (file: string) => fs.readFileSync(path.join(import.meta.dirname, 'smoke', file), 'utf8')
   const specs = ['critical.spec.ts', ...integrationSpecs()]
   const titles = specs.flatMap(file => [...source(file).matchAll(/\btest\('([^']+)'/g)].map(match => match[1]))
-  assert.equal(titles.length, 20)
+  assert.equal(titles.length, 22)
   for (const title of [
+    'isolated web reader respects navigation, permissions and lifecycle',
+    'sidebar report opens from a reply and retains reading position',
     'task progress stays compact and opens the selected worker',
     'MCP import menu stays inside its sidebar and cancelling an edit restores the saved server',
     'desktop portrait releases without undoing the drag or opening the panel',

@@ -87,7 +87,7 @@ test('clearing history search rejects an older response even when the query is u
   let release!: (response: Response) => void
   const delayed = new Promise<Response>(resolve => { release = resolve })
   let requests = 0
-  const { actions, state } = setup({ ...onScreen(), history: { open: true, query: 'same query', results: stale } },
+  const { actions, state } = setup({ ...onScreen(), history: { execution: null, open: true, query: 'same query', results: stale } },
     async () => ({ status: 'missing', segmentId: 'now' }), { searchTimeline: async () => ++requests === 1 ? delayed : current })
   const pending = actions.refreshIfOpen()
   const clean = actions.invalidateSearch()

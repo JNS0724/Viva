@@ -69,6 +69,14 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
     ipcRenderer.on('language:changed', listener)
     return () => ipcRenderer.removeListener('language:changed', listener)
   },
+  clearBrowserData: () => ipcRenderer.invoke('browser:clear'),
+  browserExcerpt: (id, href) => ipcRenderer.invoke('browser:excerpt', id, href),
+  browserCommand: (id, command) => ipcRenderer.invoke('browser:command', id, command),
+  onBrowser: (fn) => {
+    const listener = (/** @type {Electron.IpcRendererEvent} */ _event, /** @type {import('../shared/browser.ts').BrowserEvent} */ data) => fn(data)
+    ipcRenderer.on('browser:event', listener)
+    return () => ipcRenderer.removeListener('browser:event', listener)
+  },
   getTheme: () => ipcRenderer.invoke('theme:get'),
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   onTheme: (callback) => {
@@ -141,6 +149,8 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
    */
   rewind: (request) => ipcRenderer.invoke('timeline:rewind', request),
   /** The tasks an earlier launch kept, ended or interrupted: [{ task, status, endedAt, messages }]. */
+  taskFiles: (cwd, key) => ipcRenderer.invoke('task:files', cwd, key),
+  resolveTaskFile: (cwd, key, path, epoch) => ipcRenderer.invoke('task:resolveFile', cwd, key, path, epoch),
   finishedTasks: () => ipcRenderer.invoke('task:finished'),
   closeTask: (taskId) => ipcRenderer.invoke('task:close', taskId),
   stopTask: (taskId) => ipcRenderer.invoke('task:stop', taskId),
@@ -178,15 +188,16 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   forgetMemoryFile: (request) => ipcRenderer.invoke('memory:forget-file', request),
   rebuildMemoryIndexes: () => ipcRenderer.invoke('memory:rebuild-indexes'),
   addDocs: () => ipcRenderer.invoke('memory:add-docs'),
-  listFiles: (rel) => ipcRenderer.invoke('files:list', rel),
-  previewFile: (rel, offset = 0) => ipcRenderer.invoke('files:preview', rel, offset),
-  revealFile: (rel) => ipcRenderer.invoke('files:reveal', rel),
+  resolveFile: (value, cwd) => ipcRenderer.invoke('files:resolve', value, cwd),
+  listFiles: (rel, cwd) => ipcRenderer.invoke('files:list', rel, cwd),
+  previewFile: (rel, offset = 0, cwd) => ipcRenderer.invoke('files:preview', rel, offset, cwd),
+  revealFile: (rel, cwd) => ipcRenderer.invoke('files:reveal', rel, cwd),
   /** The apps registered to open a file, the default marked; `app` picks one of them, none the default. */
-  fileApps: (rel) => ipcRenderer.invoke('files:apps', rel),
-  openFile: (rel, app = null) => ipcRenderer.invoke('files:open', rel, app),
-  fileImage: (rel) => ipcRenderer.invoke('files:image', rel),
+  fileApps: (rel, cwd) => ipcRenderer.invoke('files:apps', rel, cwd),
+  openFile: (rel, app = null, cwd) => ipcRenderer.invoke('files:open', rel, app, cwd),
+  fileImage: (rel, cwd) => ipcRenderer.invoke('files:image', rel, cwd),
   /** Watches the file on preview; null stops. Changes arrive as files_changed events. */
-  watchFile: (rel) => ipcRenderer.invoke('files:watch', rel),
+  watchFile: (rel, cwd) => ipcRenderer.invoke('files:watch', rel, cwd),
   getExtensions: () => ipcRenderer.invoke('ext:get'),
   removeMcpServer: (name) => ipcRenderer.invoke('ext:remove-mcp', name),
   restartMcpServer: (name) => ipcRenderer.invoke('ext:restart-mcp', name),

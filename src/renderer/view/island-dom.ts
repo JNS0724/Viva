@@ -210,7 +210,7 @@ function createDesktopIsland(act: IslandAct, input: ReturnType<typeof createIsla
   /** The input and files dragged over it: no head, the field first; ↗ and × sit on the strip above it, or in the corner. */
   function inputSurface(view: IslandShown, now: number): HTMLElement[] {
     if (!input) return []
-    const key = JSON.stringify([localeRevision(), view.form, view.count, view.files, view.images, view.error, view.steering, view.targetLabel])
+    const key = JSON.stringify([localeRevision(), view.form, view.count, view.fileQuote, view.files, view.images, view.error, view.steering, view.targetLabel])
     if (key !== inputKey) { inputKey = key; inputParts = input.panel(view) }
     const parts = inputParts.filter((node): node is HTMLElement => node instanceof HTMLElement)
     if (view.form === 'drop') return parts

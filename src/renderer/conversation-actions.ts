@@ -1,6 +1,6 @@
 import { t } from '../shared/i18n/translate.ts'
 import { MAX_MESSAGE_CHARS, MESSAGE_TOO_LONG } from '../shared/text-limits.ts'
-import type { MessageQuote } from '../shared/message-quote.ts'
+import type { ConversationQuote } from '../shared/file-quote.ts'
 import type { QuestionAnswer } from '../shared/question-answer.ts'
 import { isBusy } from './state.ts'
 import { setupView } from './selectors.ts'
@@ -52,7 +52,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
    */
   function ask(text: string, { via = null as string | null, images = [] as Array<{ id: string }>, sourceId, newSource = false, quote, onRejected }: {
     via?: string | null, images?: Array<{ id: string }>, sourceId?: string, newSource?: boolean,
-    quote?: MessageQuote, onRejected?: () => void,
+    quote?: ConversationQuote, onRejected?: () => void,
   } = {}): boolean {
     if (text.length > MAX_MESSAGE_CHARS) {
       showToast(MESSAGE_TOO_LONG)
@@ -74,7 +74,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
   }
 
   /** A question with pictures: only as the next question of the conversation on screen. */
-  function askWithImages(text: string, images: Array<{ id: string }>, via: string | null, quote?: MessageQuote, onRejected?: () => void) {
+  function askWithImages(text: string, images: Array<{ id: string }>, via: string | null, quote?: ConversationQuote, onRejected?: () => void) {
     if (isBusy(getState())) {
       showToast(t("app.the.assistant.is.working.send.images.after"))
       return false
@@ -82,7 +82,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
     return sendNewPrompt(text, images, via, quote, onRejected)
   }
 
-  function sendNewPrompt(text: string, images: Array<{ id: string }>, via: string | null, quote?: MessageQuote, onRejected?: () => void) {
+  function sendNewPrompt(text: string, images: Array<{ id: string }>, via: string | null, quote?: ConversationQuote, onRejected?: () => void) {
     beforePrompt()
     const origin = context(), epoch = ++sendEpoch
     // Kept just now (here, or on the desktop island): shown even if the folder was emptied earlier.
@@ -96,7 +96,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
   }
 
   /** Words said as a turn was ending: sent as the next question once it has ended. */
-  let afterTurn: Array<{ text: string, id: string | undefined, operation: string, origin: ConversationContext, epoch: number, firstDelivery: boolean, quote?: MessageQuote }> = []
+  let afterTurn: Array<{ text: string, id: string | undefined, operation: string, origin: ConversationContext, epoch: number, firstDelivery: boolean, quote?: ConversationQuote }> = []
   let sendEpoch = 0
 
   function clearAfterTurn() {
@@ -110,7 +110,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
    * Should that turn have just ended, the words go as the next question; should they not get through at all,
    * they stay in the thread marked as not sent.
    */
-  function steer(text: string, via: string | null, operation: string = globalThis.crypto.randomUUID(), quote?: MessageQuote) {
+  function steer(text: string, via: string | null, operation: string = globalThis.crypto.randomUUID(), quote?: ConversationQuote) {
     dispatch({ type: 'user_steer', text, via, ...(quote ? { quote } : {}), sourceId: operation })
     // The words just said, the last message now (user_steer above).
     const id = getState().messages.at(-1)?.id
@@ -137,7 +137,7 @@ export function createConversationActions({ api, getState, dispatch, errorMessag
     return true
   }
 
-  function resend(text: string, operation: string | string[], origin = context(), epoch = ++sendEpoch, quote?: MessageQuote) {
+  function resend(text: string, operation: string | string[], origin = context(), epoch = ++sendEpoch, quote?: ConversationQuote) {
     const turnId = crypto.randomUUID()
     dispatch({ type: 'steer_resent', at: now(), turnId })
     if (typeof operation === 'string') dispatch({ type: 'steer_delivery', sourceId: operation, delivery: 'pending' })

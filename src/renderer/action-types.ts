@@ -65,6 +65,7 @@ export interface ActionPayloads extends ConversationPayloads {
   permission_menu: { open: boolean }
   permission_busy: {}
   permission_done: { level?: string | null }
+  browser_clear: { phase: 'idle' | 'confirm' | 'busy' | 'done' | 'failed' }
   images_confirm: { open: boolean }
   images_busy: {}
   images_done: { usage?: State['settings']['images'] }
@@ -77,13 +78,14 @@ export interface ActionPayloads extends ConversationPayloads {
   toggle_drawer: {}
   toggle_island: {}
   close_island: {}
-  quote_set: { quote: import('../shared/message-quote.ts').MessageQuote }
+  quote_set: { quote: import('../shared/file-quote.ts').ConversationQuote }
   quote_clear: {}
   hub_close: {}
   earlier_loading: {}
   earlier_loaded: { segments: readonly Segment[], hasMore: boolean }
   earlier_failed: {}
   history_open: {}
+  execution_open: { turn?: string }
   history_close: {}
   history_toggle: {}
   history_query: { query: string }
@@ -91,10 +93,25 @@ export interface ActionPayloads extends ConversationPayloads {
   history_results_invalidated: {}
   toast_show: { toast: NonNullable<State['toast']> }
   toast_hide: { key: number }
-  files_listed: { path: string, entries: State['files']['folders'][string] }
+  tab_activate: { id?: number, direction?: number }
+  tab_close: { id: number }
+  tab_tree: { open: boolean }
+  files_listed: { path: string, truncated?: boolean, entries: State['files']['folders'][string] }
   files_toggled: { path: string }
-  files_selected: { path: string }
-  files_previewed: { preview: State['files']['preview'] }
+  files_selected: { path: string, anchor?: string, travel?: number, source?: import('../shared/file-preview.ts').TaskFileSource, bookmark?: { label: string, offset: number } }
+  browser_open: { page: import('../shared/browser.ts').BrowserPage }
+  browser_update: { page: import('../shared/browser.ts').BrowserPage }
+  browser_forget: {}
+  files_expand: {}
+  files_updated: {}
+  files_resolving: { input: string, source?: import('../shared/file-preview.ts').TaskFileSource }
+  files_leave: {}
+  files_task_pending: { key: import('../shared/file-preview.ts').TaskFileKey | null }
+  files_task_list: { key: import('../shared/file-preview.ts').TaskFileKey | null, list: import('../shared/file-preview.ts').TaskFileList }
+  files_reset: {}
+  files_position: { top: number }
+  files_sources: { links: readonly { href: string, title: string }[] }
+  files_previewed: { preview: import('../shared/file-preview.ts').FilePreview, extra?: import('../shared/file-preview.ts').FilePreview[], replace?: boolean }
   files_more: {}
   files_apps: { path: string, apps: State['files']['apps'][string] }
   files_menu: { open: boolean }

@@ -24,6 +24,7 @@ type Widened<T> = [T] extends [never] ? Untyped
   : T extends boolean ? boolean
   : T extends readonly (infer U)[] ? ReadonlyArray<Widened<U>>
   : T extends (...args: any[]) => any ? T
+  : T extends import('../shared/browser.ts').BrowserPage ? import('../shared/browser.ts').BrowserPage
   : T extends BackgroundTask ? BackgroundTask
   : T extends import('../shared/ipc-results.ts').ScheduleView ? import('../shared/ipc-results.ts').ScheduleView
   : T extends import('./memory-file-state.ts').MemoryFileState ? import('./memory-file-state.ts').MemoryFileState
@@ -50,7 +51,7 @@ interface SegmentMessage {
   receipt?: Receipt | null
   at?: number
   images?: ReadonlyArray<{ id: string }>
-  quote?: import('../shared/message-quote.ts').MessageQuote
+  quote?: import('../shared/file-quote.ts').ConversationQuote
   [field: string]: any
 }
 /** A part of the one timeline before the one on screen (history-db.ts segmentsBefore). */
@@ -84,6 +85,8 @@ interface QuestionItem {
 }
 /** A turn that went on in the background (tasks-state.ts): where it stands, and the view of what it says. */
 interface BackgroundTask {
+  artifactCount?: number
+  artifactVersion?: number
   progress?: string
   id: string
   title: string
@@ -115,7 +118,7 @@ type View = Node | string | null | false | undefined | ReadonlyArray<View>
 /** The window's state: what state.ts's initialState can become. */
 type State = Omit<Widened<typeof import('./state.ts').initialState>, keyof ConversationView | 'info' | 'diagnostics' | 'memory' | 'quote'> & ConversationView & {
   historyOffset: number
-  quote: import('../shared/message-quote.ts').MessageQuote | null
+  quote: import('../shared/file-quote.ts').ConversationQuote | null
   memory: Omit<Widened<typeof import('./personal-state.ts').initialMemory>, 'dream'> & { dream: import('../memory/contracts/dream-status.ts').MemoryDreamStatus | null }
   info: AgentInfo, diagnostics: import('./diagnostics-types.ts').DiagnosticsState
 }
@@ -138,7 +141,7 @@ interface ActionDeps {
   errorMessage: (err: unknown) => string
   showToast: (text: string, options?: { action?: ToastAction | null, ms?: number }) => void
   /** Sends words as the user's next question (app.ts ask); false when the agent can't take them now. */
-  ask: (text: string, options?: { sourceId?: string, newSource?: boolean, quote?: import('../shared/message-quote.ts').MessageQuote }) => boolean
+  ask: (text: string, options?: { sourceId?: string, newSource?: boolean, quote?: import('../shared/file-quote.ts').ConversationQuote }) => boolean
 }
 /** What the views call back (app.ts handlers), by name. */
 type Handlers = Readonly<Record<string, (...args: any[]) => any>>
@@ -160,6 +163,10 @@ interface DraftApi extends LanguageApi {
   onDraft: (callback: (draft: import('../shared/composer-draft.ts').DraftSnapshot) => void) => Unlisten
 }
 interface AgentApi extends DraftApi {
+  clearBrowserData: Invoke<'browser:clear'>
+  browserExcerpt: Invoke<'browser:excerpt'>
+  browserCommand: Invoke<'browser:command'>
+  onBrowser: (fn: (event: import('../shared/browser.ts').BrowserEvent) => void) => Unlisten
   reportDiagnostic: (event: Args<'diagnostics:event'>[0]) => void
   setTheme: Invoke<'theme:set'>
   /** 'darwin' | 'win32' | 'linux': the page lays out its title bar around the system window buttons. */
@@ -211,6 +218,8 @@ interface AgentApi extends DraftApi {
   readHistory: Invoke<'history:read'>
   locateMessage: Invoke<'history:locate'>
   rewind: Invoke<'timeline:rewind'>
+  taskFiles: Invoke<'task:files'>
+  resolveTaskFile: Invoke<'task:resolveFile'>
   finishedTasks: Invoke<'task:finished'>
   closeTask: Invoke<'task:close'>
   stopTask: Invoke<'task:stop'>
@@ -243,6 +252,7 @@ interface AgentApi extends DraftApi {
   forgetMemoryFile: Invoke<'memory:forget-file'>
   rebuildMemoryIndexes: Invoke<'memory:rebuild-indexes'>
   addDocs: Invoke<'memory:add-docs'>
+  resolveFile: Invoke<'files:resolve'>
   listFiles: Invoke<'files:list'>
   previewFile: Invoke<'files:preview'>
   revealFile: Invoke<'files:reveal'>

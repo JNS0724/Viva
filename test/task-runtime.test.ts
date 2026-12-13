@@ -1012,3 +1012,60 @@ test('task:resume one-click resumes an interrupted task and rejects running, end
   assert.equal(afterEnded.ok, false)
   h.db.close()
 })
+
+test('a write followed by a question still publishes its file count while waiting', async t => {
+  const { start, switchContext, emit, snapshots, tasks } = setup()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-files-'))
+  t.after(() => { tasks.dispose(); fs.rmSync(root, { force: true, recursive: true }) })
+  switchContext(root)
+  const { task } = await start('report')
+  fs.writeFileSync(path.join(root, 'report.md'), '# Ready')
+  for (const update of [
+    { sessionUpdate: 'tool_call', title: 'write', toolCallId: 'w', rawInput: { file_path: 'report.md' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'w', status: 'completed' },
+  ]) emit({ type: 'task_update', taskId: task.id, update })
+  emit({ type: 'task_question', taskId: task.id, questionId: 'q1', questions: [] })
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(snapshots.at(-1)?.status, 'waiting')
+  assert.equal(snapshots.at(-1)?.artifactCount, 1)
+  assert.equal(snapshots.at(-1)?.progress, undefined)
+  const list = tasks.window.files(root, null)
+  assert.ok('path' in list.rows[0])
+  assert.equal(list.rows[0].path, 'report.md')
+  tasks.resetTaskFiles()
+  assert.throws(() => tasks.window.resolveFile(root, list.rows[0], 'report.md', list.epoch))
+})
+
+test('task sources pair successful fetches, stay out of snapshots and never become file paths', async t => {
+  const { start, switchContext, emit, snapshots, tasks } = setup()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-links-'))
+  t.after(() => { tasks.dispose(); fs.rmSync(root, { force: true, recursive: true }) })
+  switchContext(root)
+  const { task } = await start('research')
+  const fetchLink = (url: string, status = 'completed') => {
+    for (const update of [
+      { sessionUpdate: 'tool_call', title: 'web_fetch', toolCallId: 'ref', rawInput: { url } },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'ref', status },
+    ]) emit({ type: 'task_update', taskId: task.id, update })
+  }
+  fetchLink('https://reader.invalid/error', 'failed')
+  fetchLink('https://u:pass@reader.invalid/')
+  fetchLink('file:///tmp/report')
+  fetchLink('https://reader.invalid/' + 'a'.repeat(3980))
+  fetchLink('https://READER.invalid/a')
+  fetchLink('https://reader.invalid/a')
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(snapshots.at(-1)?.artifactCount, 1)
+  assert.ok(!JSON.stringify(snapshots.at(-1)).includes('reader.invalid'))
+  const list = tasks.window.files(root, null)
+  const row = list.rows[0]
+  assert.ok('href' in row)
+  assert.equal(row.href, 'https://reader.invalid/a')
+  assert.throws(() => tasks.window.resolveFile(root, row, row.href, list.epoch))
+  for (let i = 0; i < 30; i++) fetchLink('https://reader.invalid/source/' + i)
+  const full = tasks.window.files(root, row)
+  assert.equal(full.rows.length, 20)
+  assert.equal(full.limited, true)
+  tasks.resetTaskFiles()
+  assert.equal(tasks.window.files(root, null).rows.length, 0)
+})

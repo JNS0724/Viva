@@ -1,3 +1,8 @@
+import { webReference } from '../shared/file-preview.ts'
+import { createBrowserActions } from './browser-actions.ts'
+import { browserLayout, choosePage, findWeb } from './view/browser.ts'
+import { checkResourceQuote, isResourceQuote, type ResourceQuote } from '../shared/file-quote.ts'
+import { sources, wireBrowse } from './view/browse.ts'
 import { createConversationActions } from './conversation-actions.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { initializeLanguage, registerLanguageDocument } from './language.ts'
@@ -21,6 +26,7 @@ import { PERMISSION_LEVELS } from './view/permission-picker.ts'
 import { createExtensionActions } from './extension-actions.ts'
 import { createProposalActions } from './proposal-actions.ts'
 import { createDoneNotice } from './done-notice-actions.ts'
+import { createTabsActions } from './tabs-actions.ts'
 import { createFilesActions } from './files-actions.ts'
 import { createHistoryActions } from './history-actions.ts'
 import { mountHistorySearchFrame } from './history-search-frame.ts'
@@ -121,12 +127,74 @@ let pendingRender: (() => void) | null = null
 let afterRender: (() => void) | null = null
 const LIVE_TEXT_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'viva_stream'])
 
+// The desk retains the exact draft until the host commits or retracts the optimistic prompt.
+const deskExcerpts = new Map<string, (ok: boolean) => void>()
+let quoteRoot: string | null = null
+function rememberQuoteScope() {
+  const cwd = state.info.cwd
+  if (quoteRoot || !cwd) return
+  void crypto.subtle.digest('SHA-256', new TextEncoder().encode(cwd)).then(bytes => {
+    if (state.info.cwd === cwd) quoteRoot = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('')
+  })
+}
+let executionOrigin: HTMLElement | null = null
+let drawerOrigin: HTMLElement | null = null
 function dispatch(action: Action) {
+  if (action.type === 'prompt_persisted' || action.type === 'prompt_retracted') {
+    deskExcerpts.get(action.sourceId)?.(action.type === 'prompt_persisted')
+    deskExcerpts.delete(action.sourceId)
+  }
+  if (action.type === 'browser_open') filesActions.cancelResolution()
+  const leaving = state.drawer === 'browse' && (action.type === 'tab_activate' || action.type === 'browser_open' || action.type === 'files_resolving' || action.type === 'files_sources' ||
+    action.type === 'files_leave' || action.type === 'close_drawer' || action.type === 'toggle_drawer' ||
+    (action.type === 'open_drawer' && action.tab !== 'browse'))
+  if (leaving && state.files.preview) {
+    const pane = dom.drawer.querySelector<HTMLElement>('.file-preview')
+    if (pane) state = reduce(state, { type: 'files_position', top: pane.scrollTop })
+  }
   if (SELECTION_STARTS.has(action.type ?? '')) beforeSelection()
-  const next = reduce(state, action)
+  let next = reduce(state, action)
   if (next === state) return
+  if (action.type === 'execution_open' && !hubPage(state)) {
+    executionOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }
+  if (hubPage(state) && !hubPage(next) && executionOrigin) {
+    const origin = executionOrigin
+    executionOrigin = null
+    queueMicrotask(() => { if (!hubPage(state)) (origin.isConnected ? origin : dom.openProfile).focus({ preventScroll: true }) })
+  }
+  if (next.info.cwd !== state.info.cwd) {
+    quoteRoot = null
+    filesActions.resetWorkspace()
+    next = reduce(next, { type: 'files_reset' })
+  } else if (state.drawer === 'browse' && next.drawer !== 'browse') {
+    filesActions.leaveReader()
+    next = reduce(next, { type: 'files_leave' })
+  }
+  if (hubPage(next) !== hubPage(state)) {
+    dom.drawer.dataset.overHub = 'false'
+    if (next.files.enlarged) next = reduce(next, { type: 'files_expand' })
+  }
+  if (action.type === 'files_previewed' && next.files.preview?.scope) quoteRoot = next.files.preview.scope
+  if (action.type === 'open_drawer') {
+    if ((!state.drawer || hubPage(state)) && document.activeElement instanceof HTMLElement && !dom.drawer.contains(document.activeElement))
+      drawerOrigin = document.activeElement
+    dom.drawer.dataset.overHub = String(!!hubPage(state))
+  }
+  if (state.drawer && !next.drawer) {
+    const origin = drawerOrigin
+    drawerOrigin = null
+    queueMicrotask(() => { if (!state.drawer && document.activeElement === document.body) (origin?.isConnected ? origin : dom.toggleDrawer).focus({ preventScroll: true }) })
+  }
   if (next.tasks.seen !== state.tasks.seen) storeSeen(next.tasks.seen)
+  const refreshList = next.drawer === 'browse' && (next.files.taskList || next.files.loading === 'task-files') &&
+    (action.type === 'task_closed' || action.type === 'tasks_restored' ||
+      (action.type === 'task_snapshot' && (action.snapshot.opening || action.snapshot.artifactVersion !== state.tasks.list.find(task => task.id === action.snapshot.taskId)?.artifactVersion || action.snapshot.endedAt != null)))
+  const oldBrowser = state.files.browser
+  if (oldBrowser || state.tabs !== next.tabs || next.files.browser) browser.sync(state, next)
   state = next
+  if (isResourceQuote(state.quote) && !quoteRoot) rememberQuoteScope()
+  if (refreshList) filesActions.refreshTaskFiles()
   if ((action.type === 'acp_update' || action.type === 'task_update') && LIVE_TEXT_UPDATES.has(action.update.sessionUpdate)) {
     // State stays current for user actions, while a burst of model chunks paints once per frame.
     pendingRender ??= scheduleFrame(() => { pendingRender = null; render(dom, state, handlers) })
@@ -134,6 +202,7 @@ function dispatch(action: Action) {
     if (pendingRender) { pendingRender(); pendingRender = null }
     render(dom, state, handlers)
   }
+  if (state.files.browser || oldBrowser) updateWebLayout()
   startReveal()
   publishIsland()
   doneNotice?.check()
@@ -197,7 +266,7 @@ const ISLAND_ACTIONS: Readonly<Record<string, (action: IslandAction) => unknown>
   toggle: () => dispatch({ type: 'toggle_island' }),
   jump: ({ taskId }) => jumpToCard(taskId),
   cancel: () => isBusy(state) && handlers.cancel(),
-  trace: () => handlers.openDrawer('trace'),
+  trace: () => handlers.openExecution(),
   /** A task's line in the island's 后台 list: that task on the 后台 page. */
   task: ({ taskId, focusQuestion }) => handlers.openTasks(taskId, focusQuestion),
   /** The count at the island's tail: the 后台 page. */
@@ -223,7 +292,7 @@ const ISLAND_ACTIONS: Readonly<Record<string, (action: IslandAction) => unknown>
     return task ? handlers.skipTaskQuestion(task.id, questionId) : undefined
   },
   /** Asked on the desktop island, with the files dropped and pictures pasted there: into this conversation, as if typed here. */
-  ask: ({ text, files, images = [], targetKey, receiptId, expiresAt }) => {
+  ask: ({ text, files, images = [], fileQuote, targetKey, receiptId, expiresAt }) => {
     const receipt = (ok: boolean, error = t('desk.interaction.draft.not.sent')) => api.islandAskResult(receiptId, { ok, ...(ok ? {} : { error }) })
     const restoreRejected = () => {
       if (draftTarget(state).key !== targetKey) return
@@ -231,10 +300,17 @@ const ISLAND_ACTIONS: Readonly<Record<string, (action: IslandAction) => unknown>
       applyDraftFields({ text: withFiles(text, files), files: [], images, error: null })
       composerDraft?.changed()
     }
-    const ok = targetKey === draftTarget(state).key && Date.now() <= expiresAt
-      && ask(withFiles(text, files), { via: 'island', images, onRejected: restoreRejected })
+    const quote = fileQuote ? checkResourceQuote(fileQuote) : undefined
+    if (quote?.kind === 'file' && quote.scope !== quoteRoot) return receipt(false, t('browse.quoteExpired'))
+    const confirmPersistence = !!quote && !isBusy(state)
+    const ok = (!fileQuote || !!quote) && targetKey === draftTarget(state).key && Date.now() <= expiresAt
+      && ask(withFiles(text, files), { via: 'island', images, ...(quote ? { quote } : {}), onRejected: confirmPersistence ? undefined : restoreRejected })
     if (ok) dom.follower.resetForPrompt({ anchor: false })
-    receipt(Boolean(ok))
+    const source = ok && confirmPersistence && state.messages.at(-1)?.sourceId
+    if (source) {
+      deskExcerpts.set(source, receipt)
+      setTimeout(() => deskExcerpts.delete(source), Math.max(0, expiresAt - Date.now()))
+    } else receipt(Boolean(ok))
   },
 }
 
@@ -365,8 +441,12 @@ function applyDraftFields(draft: { text: string, files: DraftFile[], images: Arr
   renderSendButton(dom, state)
 }
 composerDraft = createComposerDraftActions({ api, host: 'main',
-  read: () => ({ text: dom.input.value, files: composerFiles, images: draftImages.list(), error: composerError }),
+  read: () => ({ fileQuote: isResourceQuote(state.quote) ? state.quote : null, text: dom.input.value, files: composerFiles, images: draftImages.list(), error: composerError }),
   write: draft => {
+    if (draft.fileQuote) {
+      const fileQuote = checkResourceQuote(draft.fileQuote)
+      if (fileQuote && JSON.stringify(fileQuote) !== JSON.stringify(state.quote)) dispatch({ type: 'quote_set', quote: fileQuote })
+    } else if (isResourceQuote(state.quote)) dispatch({ type: 'quote_clear' })
     dom.input.readOnly = draft.owner !== 'main'
     applyDraftFields(draft)
   },
@@ -437,7 +517,18 @@ const capabilityActions = createCapabilityActions({
     pluginActions.loadPlugins()
   },
 })
-const filesActions = createFilesActions({ api, getState: () => state, dispatch, errorMessage })
+const filesActions = createFilesActions({ api, getState: () => state, dispatch, errorMessage, warn: historyActions.showToast })
+const tabs = createTabsActions({ getState: () => state, dispatch, files: filesActions, warn: historyActions.showToast })
+const browser = createBrowserActions({ api, getState: () => state, dispatch, escape: closeTopmost,
+  ...tabs, leaveReader: filesActions.leaveReader, warn: historyActions.showToast, choose: choosePage,
+  find: () => findWeb(dom.drawer), refresh: updateWebLayout })
+const positionWeb = browserLayout(dom.drawer, browser.layout)
+function updateWebLayout() {
+  positionWeb(!!(!state.files.browser || state.drawer !== 'browse' || state.files.browser.error ||
+    state.permission || state.question || state.secret || state.picker || state.settings.permissionMenu || state.topic.menu ||
+    state.rewind.confirm || state.workDir.menu || state.workDir.confirm || state.island ||
+    (hubPage(state) && dom.drawer.dataset.overHub !== 'true')))
+}
 traceActions = createTraceActions({ api, getState: () => state, dispatch, errorMessage, showToast: historyActions.showToast })
 
 /** Emptying or moving the pictures folder; null back means the user picked no folder. */
@@ -490,6 +581,20 @@ const handlers = {
   ...capabilityActions,
   ...importFlowActions,
   ...filesActions,
+  ...tabs,
+  browserCommand: browser.command,
+  askClearBrowser: browser.askClearBrowser,
+  cancelClearBrowser: browser.cancelClearBrowser,
+  clearBrowser: browser.clearBrowser,
+  browseTravel(delta: number) {
+    const page = state.files.browser
+    if (delta < 0 ? page?.back : page?.forward) return browser.command({ action: delta < 0 ? 'back' : 'forward' })
+    const id = (delta < 0 ? state.tabs.back : state.tabs.forward).at(-1)
+    if (id !== undefined) return tabs.selectTab(id, delta)
+    return filesActions.browseTravel(delta)
+  },
+  showSources: (root: HTMLElement) => filesActions.browseSources(sources(root)),
+  copyAddress: (url: string) => navigator.clipboard.writeText(url).catch(err => historyActions.showToast(errorMessage(err))),
   /** Going back to something the user said: its bar and the editor in place (view/rewind.js). */
   ...rewindActions,
   /** Background tasks: stopping, closing or resuming one. */
@@ -506,18 +611,42 @@ const handlers = {
   /** 恢复默认宽度 in the topic label's menu: the conversation column back to its default width. */
   submitTaskAnswer: taskActions.submitTaskAnswer,
   skipTaskQuestion: taskActions.skipTaskQuestion,
+  async quoteWeb() {
+    const page = state.files.browser
+    if (!page || page.loading || page.error) return
+    const key = draftTarget(state).key
+    const previous = state.quote
+    const generation = browser.generation()
+    const quote = await api.browserExcerpt(page.id, page.href).catch(() => null)
+    if (browser.generation() !== generation || state.files.browser?.id !== page.id || key !== draftTarget(state).key || previous !== state.quote) return
+    if (!quote || state.files.browser.href !== page.href || state.question || !composerDraft?.ready())
+      return historyActions.showToast(t('web.changed'))
+    handlers.quoteFile(quote)
+  },
+  quoteFile(value: ResourceQuote) {
+    const quote = checkResourceQuote(value)
+    if (!quote || !composerDraft?.ready() || state.question) return historyActions.showToast(t('browse.invalid'))
+    dispatch({ type: 'quote_set', quote })
+    if (hubPage(state)) handlers.closeHub()
+    if (state.files.enlarged || window.innerWidth <= 1132) handlers.closeDrawer()
+    composerDraft.changed()
+    dom.input.focus()
+  },
   quoteMessage(messageId: string) {
     const quote = replyQuoteFor(state, messageId)
     if (!quote) return
     dispatch({ type: 'quote_set', quote })
+    composerDraft?.changed()
     dom.input.focus()
   },
   quoteReply(quote: MessageQuote) {
     dispatch({ type: 'quote_set', quote })
+    composerDraft?.changed()
     dom.input.focus()
   },
   clearQuote() {
     dispatch({ type: 'quote_clear' })
+    composerDraft?.changed()
     dom.input.focus()
   },
   jumpToQuoted(messageId: string) {
@@ -532,6 +661,7 @@ const handlers = {
     const text = dom.input.value.trim()
     const sentDraft = composerDraft?.snapshot()
     const sentQuote = state.quote
+    if (!state.question && isResourceQuote(sentQuote) && sentQuote.kind === 'file' && sentQuote.scope !== quoteRoot) return historyActions.showToast(t('browse.quoteExpired'))
     const clearDraft = () => {
       dom.input.value = ''
       draftImages.clear()
@@ -725,8 +855,14 @@ const handlers = {
     }
   },
   openDrawer(tab: string) {
+    if (state.drawer === tab) return
+    if (tab === 'browse' && (state.files.selected || state.files.requested)) return filesActions.refreshPreview()
     dispatch({ type: 'open_drawer', tab })
-    if (tab === 'files') filesActions.loadFiles()
+    if (tab === 'browse') filesActions.refreshTaskFiles()
+  },
+  openExecution(turn?: string) {
+    dispatch({ type: 'execution_open', turn })
+    dom.executionButton.focus({ preventScroll: true })
   },
   openTraceDetail: traceActions.open,
   closeTraceDetail: traceActions.close,
@@ -743,13 +879,14 @@ const handlers = {
   cancelWorkDir: () => workDirActions.cancelConfirm(),
   closeWorkDirMenu: () => workDirActions.closeMenu(),
   revealWorkDir: () => workDirActions.reveal(),
-  /**
-   * A link in an answer opens in the browser (or mail app), never inside the window; a viva://timeline link
-   * (search_conversations) goes to that message of the timeline instead.
-   */
-  openLink: (url: string) => {
+  openLink: (url: string, outside = false) => {
     const place = timelinePlace(url)
     if (place) return historyActions.jumpToHit(place)
+    const href = webReference(url)
+    if (!outside && href) return browser.open(href)
+    return handlers.externalLink(url)
+  },
+  externalLink(url: string) {
     return api.openLink(url).catch((err) => dispatch({ type: 'error', message: t("links.open.failed", { p0: errorMessage(err) }) }))
   },
 }
@@ -825,12 +962,30 @@ function wireComposer() {
   dom.modelBtn.addEventListener('click', () => handlers.togglePicker())
   dom.jumpLatest.replaceChildren(icon('down', 18))
   dom.jumpLatest.addEventListener('click', () => dom.follower.jumpToLatest())
-  dom.toggleDrawer.addEventListener('click', () => dispatch({ type: 'toggle_drawer' }))
+  dom.toggleDrawer.addEventListener('click', event => {
+    if (state.drawer) return handlers.closeDrawer()
+    handlers.openDrawer('browse')
+    if (!event.detail) dom.drawer.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus({ preventScroll: true })
+  })
   dom.historySearch.addEventListener('input', () => handlers.searchHistory(dom.historySearch.value))
 }
 
 function wireHub() {
   dom.openProfile.addEventListener('click', () => handlers.toggleHub())
+  const reviewPane = dom.historyList.closest<HTMLElement>('.hub-main')!
+  let reviewTop = 0
+  dom.executionButton.addEventListener('click', () => {
+    if (!state.history.execution) reviewTop = reviewPane.scrollTop
+    handlers.openExecution()
+  })
+  dom.conversationsButton.addEventListener('click', () => {
+    if (!state.history.execution) return
+    dispatch({ type: 'history_open' })
+    if (!state.review.loaded && !state.review.loading) reviewActions.refreshReview()
+    queueLayout(reviewPane, () => () => {
+      if (state.history.open && !state.history.execution) reviewPane.scrollTop = reviewTop
+    })
+  })
   dom.hubBack.addEventListener('click', () => handlers.closeHub())
   for (const nav of dom.hubNavs) {
     nav.addEventListener('click', () => {
@@ -856,12 +1011,18 @@ function closeTopmost() {
   else if (state.island) dispatch({ type: 'close_island' })
   else if (state.extensions.importMenu) dispatch({ type: 'extensions_import_menu', open: false })
   else if (state.memory.files.forget?.phase === 'confirm') memoryActions.cancelManagedMemoryForget(state.memory.files.forget.id)
-  else if (hubPage(state) === 'tasks' && state.traceDetail) traceActions?.close()
+  else if (state.drawer && state.tabs.tree && (!hubPage(state) || dom.drawer.dataset.overHub === 'true')) tabs.toggleTree()
+  else if (state.drawer === 'browse' && dom.drawer.contains(document.activeElement) &&
+    dom.drawer.querySelector('[data-file-find][aria-expanded=true]')) {
+    dom.drawer.querySelector<HTMLButtonElement>('[data-file-find]')?.click()
+  }
+  else if (state.drawer === 'browse' && state.files.enlarged && (!hubPage(state) || dom.drawer.dataset.overHub === 'true')) filesActions.browseExpand()
+  else if (state.drawer && dom.drawer.dataset.overHub === 'true') handlers.closeDrawer()
+  else if ((hubPage(state) === 'tasks' || state.history.execution) && state.traceDetail) traceActions?.close()
   else if (hubPage(state)) dispatch({ type: 'hub_close' })
-  else if (state.drawer === 'trace' && state.traceDetail) traceActions?.close()
   else if (state.picker) dispatch({ type: 'picker_close' })
-  else if (state.drawer && getComputedStyle(dom.drawer).position === 'absolute') dispatch({ type: 'close_drawer' })
-  else if (state.quote) dispatch({ type: 'quote_clear' })
+  else if (state.drawer) dispatch({ type: 'close_drawer' })
+  else if (state.quote) handlers.clearQuote()
 }
 
 function wireDismissal(target: Document = document) {
@@ -875,21 +1036,34 @@ function wireDismissal(target: Document = document) {
     if (state.workDir.menu && !within(dom.workdirArea)) workDirActions.closeMenu()
     if (state.topic.menu && !within(dom.ctxArea)) dispatch({ type: 'topic_menu', open: false })
     if (state.settings.permissionMenu && !within(dom.permArea)) dispatch({ type: 'permission_menu', open: false })
-    if (state.files.menu && !event.composedPath().some((el) => el instanceof Element && el.classList.contains('open-split'))) dispatch({ type: 'files_menu', open: false })
+    if (state.files.menu && !event.composedPath().some((el) => el instanceof Element && el.matches('[data-file-tools], .file-tools'))) dispatch({ type: 'files_menu', open: false })
   })
   target.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return
+    if (document.querySelector('dialog[open]')) return
     if (isHistoryShortcut(event)) {
       event.preventDefault()
       handlers.toggleHistory()
     } else if (isShortcut(event, 'f')) {
       // ⌘F / Ctrl+F: find anything said in the timeline.
       event.preventDefault()
-      handlers.openSearch()
+      const search = dom.drawer.querySelector<HTMLInputElement>('.reader-tree:focus-within .browse-search')
+        ?? dom.drawer.querySelector<HTMLInputElement>('.file-find input, .reader-tree .browse-search')
+      if (state.files.browser && dom.drawer.contains(document.activeElement)) findWeb(dom.drawer)
+      else if (search && dom.drawer.contains(document.activeElement)) {
+        if (state.files.menu) handlers.toggleOpenMenu()
+        if (search.closest('.file-find[hidden]')) dom.drawer.querySelector<HTMLButtonElement>('[data-file-find]')?.click()
+        search.focus()
+        search.select()
+      }
+      else handlers.openSearch()
     } else if (isShortcut(event, 'o')) {
       // ⌘O / Ctrl+O: the system's folder dialog, as in any desktop app.
       event.preventDefault()
       if (!isBusy(state) && !state.switching && !state.workDir.switching) workDirActions.choose()
+    } else if (event.altKey && dom.drawer.contains(document.activeElement) && state.drawer === 'browse' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault()
+      handlers.browseTravel(event.key === 'ArrowLeft' ? -1 : 1)
     } else if (event.key === 'Escape') {
       closeTopmost()
     }
@@ -930,6 +1104,11 @@ function wireFolderDrop(target: Document = document) {
     if (!event.dataTransfer || !carriesFiles(event)) return
     event.preventDefault()
     showing(null)
+    if (event.composedPath().includes(dom.drawer)) {
+      if (event.dataTransfer.files.length === 1) void filesActions.selectFile(api.pathForFile(event.dataTransfer.files[0]))
+      else historyActions.showToast(t('browse.invalid'))
+      return
+    }
     if (carriesImages(event)) {
       draftImages.add(Array.from(event.dataTransfer.files))
       return dom.input.focus()
@@ -973,7 +1152,11 @@ agentEvents = createAgentEvents({
   },
   refreshFiles: filesActions.filesAfterTurn,
   memoryChanged: memoryActions.onMemoryChanged,
-  filesChanged: filesActions.onFilesChanged,
+  filesChanged: event => filesActions.onFilesChanged(event, () => {
+    const pane = dom.drawer.querySelector<HTMLElement>('.file-preview')
+    return !!pane && !document.hidden && !pane.scrollTop && !dom.drawer.contains(document.activeElement)
+      && !dom.drawer.matches(':hover') && !window.getSelection()?.toString()
+  }),
   refreshSchedules: scheduleActions.loadSchedules,
   rejected: issue => console.warn('[agent:event]', issue.reason, issue.tag),
   overflow: reason => initialization.invalidate(reason),
@@ -1014,11 +1197,20 @@ async function boot() {
   wireComposer()
   wireHub()
   wireDismissal()
+  wireBrowse(handlers)
+  api.onBrowser(browser.receive)
   wireFolderDrop()
   api.onIslandAction?.((action) => handlers.islandAction(action))
   // Coming to the window, or leaving it, changes what 已完成 waits for (done-notice-actions.ts).
   for (const type of ['focus', 'blur']) window.addEventListener(type, () => doneNotice?.check())
-  document.addEventListener('visibilitychange', () => doneNotice?.check())
+  document.addEventListener('visibilitychange', () => {
+    doneNotice?.check()
+    if (state.drawer !== 'browse') return
+    if (document.hidden) { filesActions.leaveReader(); dispatch({ type: 'files_leave' }) }
+    else if (state.files.browser) updateWebLayout()
+    else if (state.files.selected || state.files.requested) void filesActions.refreshPreview()
+    else filesActions.refreshTaskFiles()
+  })
   api.onFocusComposer?.(() => dom.input.focus())
   api.onEvent(value => initialization.receive(value))
   if (state.memory.open) void memoryActions.loadMemory()

@@ -1,6 +1,12 @@
 const NS = 'http://www.w3.org/2000/svg'
 
 const ICONS = {
+  outline: [['path', { d: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11' }]],
+  quote: [['path', { d: 'M10 6H4v7h6v-2c0 5-2 7-5 8M20 6h-6v7h6v-2c0 5-2 7-5 8' }]],
+  wrap: [['path', { d: 'M3 6h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 16h5' }]],
+  expand: [['path', { d: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5' }]],
+  collapse: [['path', { d: 'M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5' }]],
+  refresh: [['path', { d: 'M20 5v6h-6m6 0a8 8 0 1 0-2 7' }]],
   layers: [['path', { d: 'M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5' }]],
   plus: [['path', { d: 'M12 5v14M5 12h14' }]],
   panel: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['path', { d: 'M15 4v16' }]],

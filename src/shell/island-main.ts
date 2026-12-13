@@ -242,7 +242,7 @@ export function registerIslandIpc(ipcMain: IpcRegistry, { desk, window, showWind
         }
         resolve(result)
       } })
-      toWindow({ kind: 'ask', text: ask.text, files: ask.files, images: ask.images, targetKey: snapshot.key, receiptId,
+      toWindow({ kind: 'ask', ...(snapshot.fileQuote ? { fileQuote: snapshot.fileQuote } : {}), text: ask.text, files: ask.files, images: ask.images, targetKey: snapshot.key, receiptId,
         expiresAt: Date.now() + 10_000 })
     })
   })

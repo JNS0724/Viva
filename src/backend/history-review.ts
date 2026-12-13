@@ -1,3 +1,4 @@
+import { checkConversationQuote } from '../shared/file-quote.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { FILES_HEADER } from '../shared/attachments.ts'
 import { assertId, autoTitle } from './history-schema.ts'
@@ -138,7 +139,7 @@ export function reviewQueries(db: DatabaseSync) {
 
   const toReaderMessage = (row: Row) => ({
     id: row.id, seq: row.seq, role: row.role, text: row.text, receipt: row.receipt ? JSON.parse(row.receipt) : null,
-    ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: JSON.parse(row.quote) } : {}), at: row.created_at,
+    ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: checkConversationQuote(JSON.parse(row.quote)) ?? undefined } : {}), at: row.created_at,
   })
 
   /**

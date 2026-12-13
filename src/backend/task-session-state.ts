@@ -79,10 +79,16 @@ function clip(value: unknown, max: number): string {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
 }
 
+export function writtenPath(name: unknown, input: unknown): string | null {
+  const path = recordOf(input).file_path
+  return (name === 'write' || name === 'edit') && typeof path === 'string' && path.trim() ? path : null
+}
+
 function mutatedPaths(step: ToolStep): string[] {
   const args = recordOf(step.args)
   if (step.name === 'write' || step.name === 'edit') {
-    return typeof args.file_path === 'string' && args.file_path.trim() ? [args.file_path.trim()] : []
+    const path = writtenPath(step.name, args)
+    return path ? [path.trim()] : []
   }
   if (step.name === 'str_replace_editor' && args.command !== 'view') {
     return typeof args.path === 'string' && args.path.trim() ? [args.path.trim()] : []

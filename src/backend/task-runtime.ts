@@ -1,3 +1,4 @@
+import { createTaskFiles } from './task-files.ts'
 import { createTaskProgress, type SummarizeProgress } from './task-progress.ts'
 import { randomUUID } from 'node:crypto'
 import { emitDiagnostic, emitDiagnosticFailure, withDetachedOperation, withOperation } from '../diagnostics/node/context.ts'
@@ -142,6 +143,8 @@ export interface TaskRuntimeDeps {
   current: () => Conversation
   agentInfo: () => { mode?: string, model?: string }
   agent: TaskAgent
+  workspaceRoot?: () => string
+  writtenFilesOf?: Parameters<typeof createTaskFiles>[2]
   summariesEnabled?: () => boolean
   summarizeProgress?: SummarizeProgress
   /** Timers for saving what tasks say along the way (tests pass their own). */
@@ -180,7 +183,7 @@ export type TaskPush = { type: 'task_snapshot', taskId: string, snapshot: Window
 
 type PendingEnd = { runId: string, event: Record<string, unknown>, timer?: unknown }
 
-export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, agent, summarizeProgress, summariesEnabled, timers = {},
+export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, agent, summarizeProgress, summariesEnabled, workspaceRoot = () => current()?.cwd ?? '', writtenFilesOf = () => [], timers = {},
   waitsOf = () => ({ permissions: [], questions: [] }), stepsOf = () => [], apply = NO_EVENTS, publish = () => {}, onEnd = () => {}, effects = null,
   now = Date.now, timezone = () => DAILY_MEMORY_DEFAULTS.timezone, newRunId = randomUUID }: TaskRuntimeDeps) {
   const later = timers.later ?? setTimeout
@@ -206,8 +209,10 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
   function sendSnapshot(snapshot: TaskSnapshot, opening?: TaskOpening) {
     const { taskId, runId, status } = snapshot
     if (opening || (status !== 'running' && status !== 'waiting')) progress.drop(taskId)
+    if (opening) taskFiles.drop(taskId)
+    const files = taskFiles.summary(taskId, runId, status !== 'running' && status !== 'waiting')
     const line = status === 'running' ? progress.text(taskId, runId) : undefined
-    publish({ type: 'task_snapshot', taskId, snapshot: { ...snapshot, taskSeq: seqOf(taskId),
+    publish({ type: 'task_snapshot', taskId, snapshot: { ...snapshot, ...files, taskSeq: seqOf(taskId),
       ...(line ? { progress: line } : {}), ...(opening ? { opening } : {}) } })
   }
   /** A piece of a task's stream to the window, numbered; the run it is of. */
@@ -222,6 +227,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     }
     publish({ ...event, type: String(event.type), taskId, runId, taskSeq })
     if (update && !disposed && !pendingEnds.has(taskId) && registry.runOf(taskId) === runId) {
+      taskFiles.accept(taskId, runId, update)
       progress.accept(taskId, runId, taskSeq, update)
     }
   }
@@ -295,6 +301,16 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     const host = db.sideTaskHost(entry.segmentId)
     return { ...summaryOf(entry), ...(host ? { host } : {}) }
   }
+
+  const taskFiles = createTaskFiles(workspaceRoot, taskId => {
+    const row = storeGet(taskId)
+    if (!row || !row.cwd || !row.runId) return null
+    return { taskId, runId: row.runId, segmentId: row.segmentId, cwd: row.cwd, title: row.title }
+  }, writtenFilesOf, ({ taskId, runId }) => {
+    if (disposed || pendingEnds.has(taskId)) return
+    const snapshot = registry.progressSnapshot(taskId, runId, true)
+    if (snapshot) sendSnapshot(snapshot)
+  }, now)
 
   const initAt = now()
   for (const task of store.list()) {
@@ -764,6 +780,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     notifyTurnSettled(taskId)
     clearTaskWaitPlaces(taskId)
     taskWords.drop(taskId)
+    taskFiles.drop(taskId)
     tasks.delete(taskId)
     detach(taskId)
     await agent.closeTask(taskId)
@@ -801,6 +818,7 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
       const mark = typeof entry.runId === 'string' && entry.runId
         ? { mark: { runId: entry.runId, seq: seqOf(entry.id), revision: registry.revisionOf(entry.id) ?? 0 } } : {}
       const lifecycle = {
+        ...taskFiles.summary(entry.id, entry.runId),
         ...(entry.goal ? { goal: entry.goal } : {}),
         ...(typeof entry.lastTouchAt === 'number' ? { lastTouchAt: entry.lastTouchAt } : {}),
         ...(entry.explicitStage ? { explicitStage: entry.explicitStage } : {}),
@@ -1635,9 +1653,11 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
   }
 
   return {
+    resetTaskFiles: taskFiles.clear,
     resetProgress: progress.reset,
     dispose() {
       disposed = true
+      taskFiles.clear()
       progress.clear()
       notifyTurnSettled()
       for (const [taskId, pending] of pendingEnds) {
@@ -1649,6 +1669,8 @@ export function createTaskRuntime({ db, store = NO_STORE, current, agentInfo, ag
     },
     /** The window's channels (task-ipc.ts). */
     window: {
+      files: taskFiles.list,
+      resolveFile: taskFiles.resolve,
       finished,
       close,
       /** Its turn stops; the task stays, to be asked again. */

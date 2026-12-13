@@ -208,12 +208,9 @@ export async function agentReady(win: SmokeWindow, timeoutMs = LIVE_TURN_MS) {
 
 /** The titles of the steps in 过程 for the conversation on screen: the tools the agent used, among others. */
 export async function traceTitles(win: SmokeWindow): Promise<string[]> {
-  const wasOpen = await run(win, `document.getElementById('drawer').dataset.open === 'true'`)
-  if (!wasOpen) await run(win, `document.getElementById('toggle-drawer').click()`)
-  await run(win, `[...document.querySelectorAll('.drawer .tab')].find((el) => el.textContent === '过程')?.click()`)
-  await wait(UI_WAIT_MS)
+  await run(win, `document.getElementById('execution-button').click()`)
   const titles = await run(win, `[...document.querySelectorAll('.trace-row .trace-title')].map((row) => row.textContent)`)
-  if (!wasOpen) await run(win, `document.getElementById('toggle-drawer').click()`)
+  await run(win, `document.getElementById('hub-back').click()`)
   return titles
 }
 

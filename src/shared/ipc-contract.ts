@@ -18,6 +18,7 @@ const MAX_IMAGES = 50
 
 const text = z.string().max(MAX_TEXT_CHARS)
 const id = z.string().max(MAX_ID_CHARS)
+const fileOwner = z.object({ taskId: id, runId: id, segmentId: id }).strict()
 const path = z.string().max(MAX_PATH_CHARS)
 const count = z.number().int().nonnegative()
 const record = z.looseObject({})
@@ -33,6 +34,16 @@ const messageQuote = z.strictObject({
   truncated: z.boolean().optional(),
   tasks: z.array(quotedTask).max(MAX_QUOTE_TASKS).readonly().optional(),
 })
+const hash = z.string().regex(/^[a-f0-9]{64}$/)
+const fileQuote = z.strictObject({
+  kind: z.literal('file'), name: z.string().min(1).max(255), heading: z.string().max(120),
+  text: z.string().min(1).max(MAX_QUOTE_TEXT_CHARS), truncated: z.boolean(), scope: hash, documentId: hash, version: hash,
+})
+const resourceQuote = z.union([fileQuote, z.strictObject({
+  kind: z.literal('web'), name: z.string().min(1).max(255), href: path,
+  text: z.string().max(MAX_QUOTE_TEXT_CHARS), truncated: z.boolean(),
+})])
+const conversationQuote = z.union([messageQuote, resourceQuote])
 const bytes = z.union([z.instanceof(Uint8Array), z.instanceof(ArrayBuffer)])
 const none = z.tuple([])
 const memoryReadOptions = z.strictObject({ budgetMs: z.number().positive().max(10_000) }).optional()
@@ -53,13 +64,23 @@ export const IPC_ARGS = Object.freeze({
   'diagnostics:debug': z.tuple([z.boolean()]),
   'language:get': read(none),
   'language:set': z.tuple([z.enum(['system', 'zh-CN', 'en'])]),
+  'browser:clear': none,
+  'browser:excerpt': z.tuple([count, path]),
+  'browser:command': z.tuple([count, z.union([
+    z.strictObject({ action: z.enum(['open', 'accept', 'navigate']), href: path }),
+    z.strictObject({ action: z.literal('layout'), rect: z.strictObject({
+      x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(),
+    }).nullable() }),
+    z.strictObject({ action: z.literal('find'), text: z.string().max(512), next: z.boolean() }),
+    z.strictObject({ action: z.enum(['back', 'forward', 'reload', 'stop', 'close', 'in', 'out', 'reset', 'dismiss']) }),
+  ])]),
   'theme:get': read(none),
   'theme:set': z.tuple([z.enum(['system', 'dark', 'light'])]),
   'agent:info': read(none),
   'agent:snapshot': read(z.tuple([z.strictObject({ budgetMs: z.number().positive().max(30_000) }).optional()])),
   'agent:waits': read(none),
-  'agent:prompt': z.tuple([text, images.optional(), z.union([operationId, z.array(operationId).max(24)]).optional(), operationId.optional(), messageQuote.optional()]),
-  'agent:steer': z.tuple([text, operationId.optional(), messageQuote.optional()]),
+  'agent:prompt': z.tuple([text, images.optional(), z.union([operationId, z.array(operationId).max(24)]).optional(), operationId.optional(), conversationQuote.optional()]),
+  'agent:steer': z.tuple([text, operationId.optional(), conversationQuote.optional()]),
   'agent:cancel': z.tuple([z.strictObject({ conversationId: id.nullable(), sessionId: id.min(1), turnId: operationId })]),
   'agent:recover': none,
   'agent:compact': none,
@@ -113,6 +134,8 @@ export const IPC_ARGS = Object.freeze({
   'timeline:folded': read(z.tuple([id])),
   'timeline:switch-path': z.tuple([id]),
 
+  'task:files': read(z.tuple([path, fileOwner.nullable()])),
+  'task:resolveFile': read(z.tuple([path, fileOwner, path, count])),
   'task:finished': read(none),
   'task:close': z.tuple([id]),
   'task:stop': z.tuple([id]),
@@ -138,13 +161,14 @@ export const IPC_ARGS = Object.freeze({
   'memory:rebuild-indexes': none,
   'memory:add-docs': none,
 
-  'files:list': read(z.tuple([path])),
-  'files:preview': read(z.tuple([path, count.optional()])),
-  'files:reveal': z.tuple([path]),
-  'files:apps': read(z.tuple([path])),
-  'files:open': z.tuple([path, path.nullable().optional()]),
-  'files:image': read(z.tuple([path])),
-  'files:watch': z.tuple([path.nullable()]),
+  'files:resolve': read(z.tuple([path, path])),
+  'files:list': read(z.tuple([path, path.optional()])),
+  'files:preview': read(z.tuple([path, count.optional(), path.optional()])),
+  'files:reveal': z.tuple([path, path.optional()]),
+  'files:apps': read(z.tuple([path, path.optional()])),
+  'files:open': z.tuple([path, path.nullable().optional(), path.optional()]),
+  'files:image': read(z.tuple([path, path.optional()])),
+  'files:watch': z.tuple([path.nullable(), path.optional()]),
 
   'ext:get': read(none),
   'ext:remove-mcp': z.tuple([id]),
@@ -184,7 +208,7 @@ export const IPC_ARGS = Object.freeze({
   'island:ask': z.tuple([record]),
   'island:ask-result': z.tuple([id, z.object({ ok: z.boolean(), error: text.optional() })]),
   'draft:get': read(none),
-  'draft:update': z.tuple([z.object({ key: id, version: count, epoch: count, sequence: count, baseImages: z.array(id).max(10).optional(), baseFiles: z.array(path).max(10).optional(), owner: z.enum(['main', 'desk']), text,
+  'draft:update': z.tuple([z.object({ key: id, version: count, epoch: count, sequence: count, baseImages: z.array(id).max(10).optional(), baseFiles: z.array(path).max(10).optional(), owner: z.enum(['main', 'desk']), text, fileQuote: resourceQuote.nullable().optional(),
     files: z.array(z.object({ path, name: id, size: count })).max(10),
     images: z.array(z.object({ id, size: count.optional() })).max(10), error: text.nullable(), baseError: text.nullable().optional() })]),
   'draft:append-image': z.tuple([id, z.object({ id, size: count.optional() })]),

@@ -1,12 +1,12 @@
 import { onLocaleChange } from '../shared/i18n/locale.ts'
 import { t } from '../shared/i18n/translate.ts'
-import type { MessageQuote } from '../shared/message-quote.ts'
+import { isResourceQuote, type ConversationQuote } from '../shared/file-quote.ts'
 let FALLBACK_TITLE = t("main.history-export.conversation")
 let SPEAKERS: Readonly<Record<string, string>> = { user: t("main.history-export.you"), assistant: t("main.history-export.assistant") }
 
 /** What an export needs of a conversation and of its messages. */
 interface ExportedConversation { title?: string | null, updatedAt: number, model?: string | null }
-interface ExportedMessage { role: string, text: string, quote?: MessageQuote }
+interface ExportedMessage { role: string, text: string, quote?: ConversationQuote }
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const formatDate = (ts: number) => {
@@ -15,8 +15,8 @@ const formatDate = (ts: number) => {
 }
 
 /** Notes ("已停止本轮任务。") become quotes; questions and answers get a speaker line. */
-const quoteLines = (quote: MessageQuote): string[] => {
-  const header = quote.tasks?.length
+const quoteLines = (quote: ConversationQuote): string[] => {
+  const header = isResourceQuote(quote) ? '> ' + quote.name + (quote.kind === 'web' ? ' · ' + quote.href : '') : quote.tasks?.length
     ? `> ${t('thread.quote.label')} (${quote.tasks.map(task => `#${task.title}`).join(' · ')})`
     : `> ${t('thread.quote.label')}`
   const body = quote.text.split('\n').map(line => `> ${line}`)

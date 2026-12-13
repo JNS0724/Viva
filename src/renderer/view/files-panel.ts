@@ -2,18 +2,11 @@ import { onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { MAX_ROWS, parseTable } from '../csv.ts'
 import { touchedPaths } from '../files-state.ts'
-import { formatSize } from '../selectors.ts'
 import { h } from './dom.ts'
 import { icon } from './icons.ts'
 import { renderMarkdown } from './markdown.ts'
 
-/**
- * The 文件 tab: the workspace as a tree above, the picked file below. Files the agent touched in this
- * conversation carry a dot. Read-only; the two buttons hand the file to the system.
- */
 let REVEAL = t("files-panel.show.file.location")
-/** How close to its end the preview may be scrolled before the next page is read. */
-const MORE_MARGIN_PX = 400
 
 /** The 文件 tab's part of the state (files-state.ts). */
 type Files = State['files']
@@ -93,17 +86,17 @@ function tableView(preview: Preview) {
     h('table', { class: 'file-table' }, h('tbody', null, rows.map((row, i) => h('tr', null,
       h('th', { class: 'file-row-number', text: String(i + 1) }),
       row.map((value) => h('td', { text: value })))))),
-    more ? h('p', { class: 'help', text: t("files-panel.showing.the.first.rows.switch.to.text", { MAX_ROWS: MAX_ROWS, more: more }) }) : null)
+    more < 0 || preview.nextOffset != null ? h('p', { class: 'help', text: t('browse.partial') }) : more ? h('p', { class: 'help', text: t("files-panel.showing.the.first.rows.switch.to.text", { MAX_ROWS: MAX_ROWS, more: more }) }) : null)
 }
 
-function tableToggle(files: Files, handlers: Handlers) {
+export function tableToggle(files: Files, handlers: Handlers) {
   return h('div', { class: 'file-views', role: 'group', 'aria-label': t("files-panel.view.as") },
     [['table', t("files-panel.table")], ['text', t("files-panel.text")]].map(([mode, name]) => h('button', {
       type: 'button', class: 'file-view-btn', 'aria-pressed': String(files.view === mode), text: name, onClick: () => handlers.setTableView(mode),
     })))
 }
 
-function previewBody(files: Files, handlers: Handlers) {
+export function previewBody(files: Files, handlers: Handlers) {
   const { preview } = files
   if (preview.kind === 'markdown') return h('div', { class: 'file-doc' }, renderMarkdown(preview.text, { openLink: handlers.openLink, ...handlers, image: localImage(preview, handlers) }))
   if (preview.kind === 'code') return codeBlock(preview)
@@ -113,68 +106,38 @@ function previewBody(files: Files, handlers: Handlers) {
   return h('p', { class: 'empty', text: t("files-panel.this.file.cannot.be.previewed.here.open") })
 }
 
-/** 打开 opens with the default app; ▾ lists every app that can, then 显示文件位置. A program only has the latter. */
-function openControl(preview: Preview, files: Files, handlers: Handlers) {
-  const reveal = () => handlers.revealFile(preview.path)
-  if (!preview.openable) return h('button', { type: 'button', class: 'btn btn-outline btn-small', text: REVEAL, onClick: reveal })
-  // Undefined while the system is still asked (the first time, it reads every app's icon).
-  const listed: App[] | undefined = files.apps[preview.path]
-  const apps = listed ?? []
-  const preferred = apps.find((app) => app.default) ?? apps[0] ?? null
-  return h('div', { class: 'open-split' },
-    h('button', {
-      type: 'button', class: 'btn btn-outline btn-small open-main', title: preferred ? t("files-panel.open.with", { name: preferred.name }) : t("files-panel.open.with.default.app"),
-      onClick: () => handlers.openFile(preview.path, preferred?.id ?? null),
-    }, preferred?.icon ? h('img', { class: 'app-icon', src: preferred.icon, alt: '' }) : null, t("files-panel.open")),
-    h('button', {
-      type: 'button', class: 'btn btn-outline btn-small open-more', 'aria-label': t("files-panel.choose.an.app"), 'aria-haspopup': 'menu', 'aria-expanded': String(files.menu),
-      onClick: handlers.toggleOpenMenu,
-    }, icon('chevron', 12)),
-    files.menu ? h('div', { class: 'open-menu', role: 'menu' },
-      listed ? null : h('span', { class: 'open-item open-pending', text: t("files-panel.finding.apps.that.can.open.this.file") }),
-      apps.map((app) => h('button', { type: 'button', role: 'menuitem', class: 'open-item', onClick: () => handlers.openFile(preview.path, app.id) },
-        app.icon ? h('img', { class: 'app-icon', src: app.icon, alt: '' }) : h('span', { class: 'app-icon' }),
-        h('span', { class: 'open-name', text: app.name }),
-        app.default ? h('span', { class: 'open-default', text: t("files-panel.default") }) : null)),
-      h('button', { type: 'button', role: 'menuitem', class: 'open-item open-reveal', onClick: reveal }, h('span', { class: 'app-icon' }), h('span', { class: 'open-name', text: REVEAL }))) : null)
-}
-
-/** The rest of a long text: read as the preview is scrolled to its end, or with the button. */
-function moreRow(files: Files, handlers: Handlers) {
-  if (files.preview.nextOffset == null) return null
-  return h('button', { type: 'button', class: 'btn btn-outline btn-small file-more', disabled: files.loadingMore, text: files.loadingMore ? t("extensions.loading") : t("files-panel.load.more"), onClick: handlers.loadMorePreview })
-}
-
-function previewPane(files: Files, handlers: Handlers) {
-  const { preview } = files
-  if (files.loading) return h('div', { class: 'file-preview' }, h('p', { class: 'empty', text: t("extensions.loading") }))
-  if (!preview) return h('div', { class: 'file-preview' }, h('p', { class: 'empty', text: t("files-panel.select.a.file.to.view.its.contents") }))
-  const pane = h('div', {
-    class: 'file-preview', 'data-path': preview.path,
-    onScroll: (event: Event) => {
-      const el = event.currentTarget as HTMLElement
-      if (!el.isConnected) return
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < MORE_MARGIN_PX) handlers.loadMorePreview()
-    },
-  },
-  h('div', { class: 'file-head' },
-    h('div', { class: 'file-title' }, h('span', { class: 'file-title-name', text: preview.name }), h('span', { class: 'file-size', text: formatSize(preview.size) })),
-    h('div', { class: 'file-actions' }, openControl(preview, files, handlers), preview.kind === 'csv' ? tableToggle(files, handlers) : null)),
-  previewBody(files, handlers),
-  moreRow(files, handlers))
-  return pane
+// Keep the app picker inside the file popover. Executables only offer reveal.
+export function openControl(preview: Preview, files: Files, handlers: Handlers) {
+  const reveal = h('button', { type: 'button', class: 'open-item open-reveal', onClick: () => handlers.revealFile(preview.path) },
+    icon('folder', 16), REVEAL)
+  if (!preview.openable) return h('div', { class: 'file-actions' }, reveal)
+  const apps: App[] | undefined = files.apps[preview.path]
+  const preferred = apps?.find(app => app.default)
+  const open = h('button', {
+    type: 'button', class: 'open-item open-main',
+    title: preferred ? t('files-panel.open.with', { name: preferred.name }) : t('files-panel.open.with.default.app'),
+    onClick: () => handlers.openFile(preview.path, preferred?.id ?? null),
+  }, preferred?.icon ? h('img', { class: 'app-icon', src: preferred.icon, alt: '' }) : icon('external', 16), t('files-panel.open'))
+  const choose = apps?.length ? h('details', null,
+    h('summary', { class: 'open-item open-more' }, icon('layers', 16), t('files-panel.choose.an.app'), icon('chevron', 14)),
+    apps.map(app => h('button', { type: 'button', class: 'open-item', onClick: () => handlers.openFile(preview.path, app.id) },
+      app.icon ? h('img', { class: 'app-icon', src: app.icon, alt: '' }) : icon('file', 16),
+      h('span', { class: 'open-name', text: app.name }),
+      app.default ? h('span', { class: 'open-default', text: t('files-panel.default') }) : null)))
+    : apps ? null : h('span', { class: 'open-item open-pending', text: t('files-panel.finding.apps.that.can.open.this.file') })
+  return h('div', { class: 'file-actions' }, open, choose, reveal)
 }
 
 export function filesView(state: State, handlers: Handlers): HTMLElement[] {
   const { files } = state
   const top = files.folders['']
   return [h('div', { class: 'files' },
+    Object.values(files.truncated).some(Boolean) ? h('small', { text: t('browse.partial') }) : null,
     files.error ? h('p', { class: 'form-error', role: 'alert', text: files.error }) : null,
     h('nav', { class: 'file-tree', 'aria-label': t("files-panel.workspace.files") },
       top === undefined ? h('p', { class: 'empty', text: t("extensions.loading") })
         : top.length ? rows('', 0, files, touchedPaths(state), handlers)
-          : h('p', { class: 'empty', text: t("files-panel.no.files.in.this.workspace.yet") })),
-    previewPane(files, handlers))]
+          : h('p', { class: 'empty', text: t("files-panel.no.files.in.this.workspace.yet") })))]
 }
 
 onLocaleChange(() => {

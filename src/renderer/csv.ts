@@ -11,14 +11,17 @@ export function parseTable(text: string, delimiter: ',' | '\t'): { rows: string[
   let field = ''
   let quoted = false
   let more = 0
+  let cells = 0
   const endRow = () => {
     row.push(field)
+    cells += row.length
     if (rows.length < MAX_ROWS) rows.push(row)
     else more += 1
     row = []
     field = ''
   }
   for (let i = 0; i < text.length; i += 1) {
+    if (cells >= 5000 || row.length >= 100 || cells + row.length >= 5000) return { rows, more: -1 }
     const char = text[i]
     if (quoted) {
       if (char === '"' && text[i + 1] === '"') {
@@ -35,6 +38,7 @@ export function parseTable(text: string, delimiter: ',' | '\t'): { rows: string[
       endRow()
     } else field += char
   }
+  if (quoted || row.length >= 100 || cells + row.length >= 5000) return { rows, more: -1 }
   if (field !== '' || row.length > 0) endRow()
   return { rows, more }
 }

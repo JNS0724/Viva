@@ -2,7 +2,7 @@ import { operationId } from '../memory/contracts/memory-contract.ts'
 import { t } from '../shared/i18n/translate.ts'
 /** Validation shared by the history database and the IPC boundary. */
 import { checkImages, type ImageRef } from '../shared/images.ts'
-import { checkMessageQuote, type MessageQuote } from '../shared/message-quote.ts'
+import { checkConversationQuote, type ConversationQuote } from '../shared/file-quote.ts'
 
 export const MAX_TEXT_CHARS = 200_000
 const MAX_STOP_REASON_CHARS = 40
@@ -23,7 +23,7 @@ export class HistoryValidationError extends Error {
 export interface Receipt { ms: number, tools: number, thoughts: number, stopReason: string }
 
 /** A message as it is kept. */
-export type StoredMessage = { role: 'user' | 'assistant' | 'note', text: string, receipt: Receipt | null, images?: ImageRef[], quote?: MessageQuote, sourceId?: string, key?: string,
+export type StoredMessage = { role: 'user' | 'assistant' | 'note', text: string, receipt: Receipt | null, images?: ImageRef[], quote?: ConversationQuote, sourceId?: string, key?: string,
   /** Trusted read metadata only; normalizeMessages deliberately ignores caller claims. */
   delivery?: 'pending' | 'not-sent' }
 
@@ -48,7 +48,7 @@ export function normalizeMessage(message: any): StoredMessage {
   if (message.key !== undefined && (typeof message.key !== 'string' || !message.key || message.key.length > 1000)) throw new HistoryValidationError(t('main.history-schema.invalid.message.key'))
   const images = checkImages(message.images)
   if (!images) throw new HistoryValidationError(t("main.history-schema.invalid.message.images"))
-  const quote = checkMessageQuote(message.quote)
+  const quote = checkConversationQuote(message.quote)
   if (quote === null) throw new HistoryValidationError(t("main.history-schema.invalid.message.quote"))
   const sourceId = operationId.safeParse(message.sourceId)
   return {

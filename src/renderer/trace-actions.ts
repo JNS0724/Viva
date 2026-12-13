@@ -33,7 +33,7 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
     if (!conversationId) return
     const seq = ++requestSeq
     const entry = item.entry
-    if (!ownerId && (state.drawer !== 'trace' || state.island)) dispatch({ type: 'open_drawer', tab: 'trace' })
+    if (!ownerId && !state.history.execution) dispatch({ type: 'execution_open' })
     dispatch({ type: 'trace_detail_open', key: item.key, conversationId, loading: entry.kind === 'model' })
     if (entry.kind !== 'model') {
       activeModelRef = null
@@ -43,7 +43,7 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
     const taskCalls = ownerId
       ? state.tasks.list.find(task => (task.segmentId ?? task.id) === ownerId)?.view.modelCalls
       : undefined
-    const call = taskCalls?.[entry.ref] ?? state.modelCalls[entry.ref]
+    const call = ownerId ? taskCalls?.[entry.ref] : state.modelCalls[entry.ref]
     if (!call) {
       activeModelRef = null
       loadedAttempts = null
@@ -64,7 +64,7 @@ export function createTraceActions({ api, getState, dispatch, errorMessage, show
       return
     }
     const taskCalls = state.tasks.list.find(task => (task.segmentId ?? task.id) === active.conversationId)?.view.modelCalls
-    const call = taskCalls?.[activeModelRef] ?? (active.conversationId === state.conversationId ? state.modelCalls[activeModelRef] : undefined)
+    const call = active.conversationId === state.conversationId ? state.modelCalls[activeModelRef] : taskCalls?.[activeModelRef]
     if (!call || loadedAttempts === null || call.attempts === loadedAttempts) return
     loadedAttempts = call.attempts
     const seq = ++requestSeq

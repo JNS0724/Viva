@@ -1,5 +1,5 @@
 import type { QuestionAnswer } from '../shared/question-answer.ts'
-import type { MessageQuote } from '../shared/message-quote.ts'
+import type { ConversationQuote } from '../shared/file-quote.ts'
 import type { ModelCallSummary } from '../shared/trace.ts'
 
 export interface StreamBlock { index: number, text: string }
@@ -12,10 +12,12 @@ export interface ConversationMessage extends StreamText {
   /** True once backend confirmed this prompt entered the foreground history writer (cannot be retracted on later errors). */
   persisted?: boolean
   shown?: number
+  /** In-memory only. Never inferred for restored messages. */
+  traceTurn?: string
   receipt?: TurnReceipt | null
   restored?: boolean
   images?: readonly { id: string }[]
-  quote?: MessageQuote
+  quote?: ConversationQuote
   via?: string | null
   steered?: boolean
   failed?: boolean
@@ -34,7 +36,7 @@ export interface ConversationTool {
   at?: number
 }
 export type DoneNotice = 'fresh' | 'still' | 'seen'
-interface TraceBase { ref: string, at: number }
+interface TraceBase { traceTurn?: string, ref: string, at: number }
 export type ConversationTrace = TraceBase & (
   | { kind: 'thought' } | { kind: 'tool' } | { kind: 'model' }
   | { kind: 'permission', title: string, request?: AskedPermission } | { kind: 'question', title: string, questions?: readonly QuestionItem[] } | { kind: 'secret', title: string, server?: string, names?: readonly string[] }
@@ -99,10 +101,10 @@ export interface ForegroundWaits {
 
 /** Only conversation payloads. Task identity and stream order belong to separate task actions. */
 export interface ConversationPayloads {
-  user_prompt: { text: string, sourceId?: string, at: number, via?: string | null, images?: readonly { id: string }[], quote?: MessageQuote, turnId?: string }
+  user_prompt: { text: string, sourceId?: string, at: number, via?: string | null, images?: readonly { id: string }[], quote?: ConversationQuote, turnId?: string }
   prompt_persisted: { sourceId: string }
   prompt_retracted: { sourceId: string }
-  user_steer: { text: string, sourceId?: string, streamKey?: string, via?: string | null, quote?: MessageQuote }
+  user_steer: { text: string, sourceId?: string, streamKey?: string, via?: string | null, quote?: ConversationQuote }
   user_steer_retracted: { streamKey: string }
   steer_failed: { id: string | undefined }
   steer_delivery: { sourceId: string, delivery: 'pending' | 'not-sent' | 'sent' }

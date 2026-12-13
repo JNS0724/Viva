@@ -86,6 +86,7 @@ export const testLevels = {
     'extensions-state',
     'extensions',
     'files-state',
+    'files-sidebar',
     'foreground-history',
     'frame',
     'fresh-sessions',
