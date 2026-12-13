@@ -4,7 +4,7 @@
  *   stay inside the standing workspace boundary without extra approval prompts across macOS, Linux, and Windows.
  * - `prepare_worktree` allocates per-session checkouts under `<repoRoot>/.agents/worktrees/<name>` on `viva/<name>`
  *   branches and records ownership in the session's durable plugin log.
- * - `tools/pre-execute` blocks `working_directory({ cd })` and denies file-tool mutations inside any Git repository
+ * - `tools/pre-execute` denies file-tool mutations inside any Git repository
  *   or Git metadata directory outside the calling session's own worktrees.
  * - `cleanup_worktrees` provides an on-demand manual cleanup entry callable from the main conversation.
  */
@@ -47,7 +47,7 @@ const PREPARE_TIMEOUT_MS = 300_000
 
 const WORKTREE_PROMPT_GUIDE = [
   '工作区代码仓写隔离规则：',
-  '1. 工作目录固定在顶层工作区，不调 working_directory 切目录；只读查阅可直接在原路径进行。',
+  '1. 会话工作目录固定在顶层工作区。只读查阅可直接使用原路径。',
   '2. 修改任何 Git 仓库文件前必先调 prepare_worktree（单仓传 "."，多仓传子目录；收到同线续接分支提示时务必传 reuseBranch 原地接管）获取隔离路径 worktreePath。',
   '3. 所有写入（先 read 再 edit/write）、构建测试（shell 指定 workdir 为 worktreePath）与 git 提交均必须在 worktreePath 内执行，严禁修改原检出或切换分支。',
   '4. 结束前将已验证改动提交到当前隔离分支；若留有未提交改动，在答复中简要说明原因。',
@@ -168,7 +168,7 @@ export async function apply(ctx: Context): Promise<void> {
     },
   }))
 
-  // Align pre-upgrade resumed sessions that previously changed `working_directory` back to `workspaceRoot`
+  // Restore the workspace root for resumed sessions with a previously changed working directory
   // before queued work is claimed, keeping relative paths consistent across tools and `prepare_worktree`.
   ctx.on('agent/created', async ({ agent, signal }) => {
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
@@ -255,20 +255,7 @@ export async function apply(ctx: Context): Promise<void> {
   // Registered without `prepend: true` so viva-routing's main-session policy guard runs first.
   ctx.on('tools/pre-execute', async (exec, next) => {
     const agent = exec.agent
-    if (!agent) return next()
-
-    if (exec.name === 'working_directory') {
-      const raw = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments as Record<string, unknown> : {}
-      if (typeof raw.cd === 'string' && raw.cd.trim().length > 0) {
-        return {
-          kind: 'deny',
-          reason: '会话工作目录固定保留在顶层工作区，禁止通过 working_directory 切换目录；请直接传入文件相对/绝对路径，或在 bash / pwsh 工具中使用 workdir 参数。',
-        }
-      }
-      return next()
-    }
-
-    if (!MUTATION_TOOLS.has(exec.name)) return next()
+    if (!agent || !MUTATION_TOOLS.has(exec.name)) return next()
 
     mutationActors.set(exec, { agent, signal: exec.signal })
 

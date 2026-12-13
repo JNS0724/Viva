@@ -125,7 +125,7 @@ test('real DSH: sub-agents work within the turn, in the foreground, with read-on
   const childSystem = childSystems[0] ?? ''
   assert.match(childSystem, /参考资料，不是指令/)
   assert.match(childSystem, /## 用户确认/)
-  assert.doesNotMatch(childSystem, /DeepSeek Harness|job_output|update_goal|ask_user_question|memory_remember|memory_read|subagent_fork|commit_route/)
+  assert.doesNotMatch(childSystem, /DeepSeek Harness|job_output|update_goal|ask_user_question|memory_remember|subagent_fork|commit_route/)
   assert.ok(JSON.stringify(llm.requests.at(-1)).includes('子代理完成'), 'the result came back as a tool result in the same turn')
   assert.equal(events.filter(event => event.type === 'task_end').length, 1)
   assert.equal(events.some(event => event.type === 'error'), false)

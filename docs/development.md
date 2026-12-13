@@ -81,7 +81,7 @@ The same UI runs on both. macOS reserves left title-bar space for traffic lights
 
 The original design notes recorded a 48 px title bar; later cat/island specifications changed dimensions, so inspect current styles rather than treating historical dimensions as an invariant. The same applies to earlier history-shortcut documentation.
 
-Launch dsh’s entry directly under Electron with ELECTRON_RUN_AS_NODE=1, not the .bin/dsh.cmd wrapper. dsh’s native runtime supports specific Electron releases (recorded: 43.0.0, 44.0.0, 44.7.0, 45.0.0-alpha.6); this repository pins 44.7.0. Verify support before changing it. npm scripts use cross-env for cmd/PowerShell compatibility.
+Launch dsh’s entry directly under Electron with ELECTRON_RUN_AS_NODE=1, not the .bin/dsh.cmd wrapper. dsh’s native runtime checks the Electron runtime fingerprint. This repository pins the verified 44.11.5 build. Verify support before changing it. npm scripts use cross-env for cmd/PowerShell compatibility.
 
 ## Runtime architecture
 
@@ -141,7 +141,7 @@ Daily CI runs the full source suite, desktop smoke, performance tests, diagnosti
 
 `npm run live` remains opt-in: 26 real-model scenarios, three attempts each by default; `--set core`, `--only`, `--repeat`, `--app` and `--dry` remain available. The key is passed explicitly to the owned child, never logged. See [Live checks](live-check.md). Fake-model passes do not establish real-model behavior.
 
-The design follows [Electron automated testing](https://www.electronjs.org/docs/latest/tutorial/automated-testing), [Playwright fixtures/isolation](https://playwright.dev/docs/test-fixtures), and [VS Code's external Electron runner](https://github.com/microsoft/vscode/blob/main/test/automation/src/playwrightElectron.ts). Playwright's Electron API remains experimental; this repository pins Playwright 1.64.1 with Electron 44.7.0 and verifies source and packaged applications.
+The design follows [Electron automated testing](https://www.electronjs.org/docs/latest/tutorial/automated-testing), [Playwright fixtures/isolation](https://playwright.dev/docs/test-fixtures), and [VS Code's external Electron runner](https://github.com/microsoft/vscode/blob/main/test/automation/src/playwrightElectron.ts). Playwright's Electron API remains experimental; this repository pins Playwright 1.64.1 with Electron 44.11.5 and verifies source and packaged applications.
 
 ## Captures
 
@@ -149,11 +149,11 @@ npm run showcase (requires ffmpeg) uses real dsh with showcase-llm.js and smoke-
 
 ## Known limits
 
-- dsh 0.2.0-rc can change incompatibly; ACP does not expose all dsh-specific plan/todo UI data.
+- dsh 0.3.0-rc.1 can change incompatibly; ACP does not expose all dsh-specific plan/todo UI data.
 - Conversation content is plaintext locally; keys are encrypted.
 - Old traces depend on private v4 dsh logs. Failures omit activity without losing conversation text.
 - Tests use Electron’s Node: the recorded system Node 24.14 zstd behavior read only the first frame of dsh’s multi-frame logs.
-- Plugins pin exact dsh 0.2.2-rc.2 (and cordis ~4.1.0, schemastery ~3.19.0, zod 4.6.6 as dsh does); upgrades require compatible manifests and regression tests. Read the version folders under `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/` from the old version on.
+- Plugins pin exact dsh 0.3.0-rc.1 (and cordis ~4.2.0, schemastery ~3.20.0, zod 4.6.6 as dsh does); upgrades require compatible manifests and regression tests. Read the version folders under `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/` from the old version on.
 - Memory reinjection after compaction has unit coverage, but the original notes had not triggered compaction in real dsh.
 - Earlier Windows 11 x64/4K tests verified the then-current four smoke phases and plugins. OS-drawn window buttons need manual inspection; those dated results do not establish current real-model or release readiness.
 - Google Fonts require network; offline mode falls back to system fonts.

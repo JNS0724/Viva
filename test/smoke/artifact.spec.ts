@@ -16,8 +16,8 @@ test('installed artifact completes memory and restart acceptance', async ({ scen
     const { sources } = await run(app.window, fileDetail(note.identity))
     const place = (sources as Array<{ link: string | null }>).flatMap(({ link }) => link ? timelinePlace(link) ?? [] : [])[0]
     expect(place, 'The installed app must retain an original source link').toBeTruthy()
-    const reopened = await run(app.window, `window.agent.resumeTopic(${JSON.stringify(place!.segmentId)})`)
-    expect(reopened.ok).toBe(true)
+    const source = await app.page.evaluate(ref => window.agent.locateMessage(ref), place!)
+    expect(source.status).toBe('found')
     const query = '查一下 Weekly report is due to Zhang San every Friday by close of business.'
     const grounded = (offset: number) => check.model!.requests.slice(offset).some(request => {
       const results = JSON.stringify(modelToolResults(request as { messages: readonly { content?: unknown }[] }, 'memory_recall'))

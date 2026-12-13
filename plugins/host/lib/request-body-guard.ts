@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { Context, Events } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import type {
@@ -42,7 +43,7 @@ import {
 export const DEFAULT_MAX_HTTP_413_RECOVERIES = 2
 
 const ENVELOPE_OVERHEAD_BYTES = 512
-const PREFIX_BINDING_SEED = 'dsh-llm-pi-ai/prefix-binding/v1'
+const PREFIX_BINDING_SEED = 'dsh-llm-pi-ai/prefix-binding/v2'
 const PREFIX_BOUND_API = 'anthropic-messages'
 const COMPLETIONS_REASONING_FIELDS = new Set(['reasoning_content', 'reasoning', 'reasoning_text'])
 const VALID_REPLAY_STOP_REASONS = new Set(['stop', 'length', 'toolUse', 'error', 'aborted'])
@@ -211,7 +212,7 @@ function resolveSameAdapterProviders(ctx: Context, targetProvider: string): Read
 /**
  * Reconstruct a `pi-ai` assistant history entry identically to `dsh-llm` (`forAdapter`) +
  * `dsh-llm-pi-ai/src/replay.ts` (`toPiAssistant`), preserving exact property insertion order
- * for `prefix-binding/v1` digests.
+ * for `prefix-binding/v2` digests.
  */
 function reconstructPiAssistant(
   message: HarnessAssistantMessage,
@@ -394,10 +395,7 @@ function measureAssistantMessageBytes(
 }
 
 function flattenText(blocks: readonly ContentBlock[]): string {
-  return blocks
-    .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-    .map(block => block.text)
-    .join('')
+  return extractTextContent(blocks, { separator: '\n\n', trim: true })
 }
 
 function splitLeadingSystemPrompt(options: GenerateOptions): {
@@ -497,7 +495,7 @@ function resolveAnthropicSignedThinkingRetention(params: {
       let hasAny = false
       for (const block of message.content) {
         if (block.type === 'text') {
-          if (block.text.length > 0) hasAny = true
+          if (block.text.trim().length > 0) hasAny = true
         } else if (block.type === 'tool-addition') {
           if (!activeTools.some(tool => tool.name === block.toolName)) return 'unsupported'
           hasAny = true
@@ -544,13 +542,11 @@ function resolveAnthropicSignedThinkingRetention(params: {
 
     if (message.role === 'developer') {
       const devMsg = message as Extract<Message, { role: 'developer' }>
-      const content: Array<{ type: 'text'; text: string }> = []
+      const content = flattenText(devMsg.content)
       const toolsAdded: Array<{ name: string; description: string; parameters: ToolSchema['parameters'] }> = []
       const toolsRemoved: Array<{ name: string }> = []
       for (const block of devMsg.content) {
-        if (block.type === 'text' && block.text.length > 0) {
-          content.push({ type: 'text', text: block.text })
-        } else if (block.type === 'tool-addition') {
+        if (block.type === 'tool-addition') {
           const tool = activeTools.find(item => item.name === block.toolName)!
           toolsAdded.push({ name: tool.name, description: tool.description, parameters: tool.parameters })
         } else if (block.type === 'tool-removal') {
@@ -627,25 +623,19 @@ function resolveAnthropicSignedThinkingRetention(params: {
       }
     }
 
-    const userOrToolContent = parts.every(part => part.type === 'text')
-      ? parts.map(part => part.text).join('')
-      : parts
-
     if (message.role === 'tool') {
       digest = chainPrefixDigest(digest, {
         role: 'toolResult',
         toolCallId: message.toolCallId,
         toolName: toolNames.get(message.toolCallId) ?? 'unknown',
-        content: typeof userOrToolContent === 'string'
-          ? [{ type: 'text', text: userOrToolContent || '(no output)' }]
-          : userOrToolContent,
+        content: parts.length ? parts : [{ type: 'text', text: '(no output)' }],
         isError: message.isError ?? false,
         timestamp: 0,
       })
     } else {
       digest = chainPrefixDigest(digest, {
         role: 'user',
-        content: userOrToolContent,
+        content: parts,
         timestamp: 0,
       })
     }
@@ -656,9 +646,9 @@ function resolveAnthropicSignedThinkingRetention(params: {
 
 /**
  * Exact zero-I/O passthrough condition from `dsh-attachment-local/src/request-image.ts`:
- * ONLY when `target.width >= ref.width && target.height >= ref.height && ref.bytes <= target.maxBytes`
+ * ONLY when `target.width >= ref.width && target.height >= ref.height && ref.bytes <= target.imageTargetBytes`
  * is `readImageRequest` guaranteed to return `attachment.data` (`ref.bytes`) without re-encoding.
- * Re-encoded images (especially noisy RGBA WebP fallbacks) can exceed both `ref.bytes` and `target.maxBytes`,
+ * Re-encoded images (especially noisy RGBA WebP fallbacks) can exceed both `ref.bytes` and the preferred encoding target,
  * so non-passthrough images always resolve their exact encoded size via `readImageRequest()`.
  */
 function passthroughImageInlineBytes(
@@ -666,7 +656,7 @@ function passthroughImageInlineBytes(
   target: ImageRequestTarget,
   access: ReturnType<typeof resolveImageAttachmentAccess>,
 ): number | null {
-  if (target.width < ref.width || target.height < ref.height || ref.bytes > target.maxBytes) {
+  if (target.width < ref.width || target.height < ref.height || ref.bytes > target.imageTargetBytes) {
     return null
   }
   const handle = requestImageHandleText(ref, { width: ref.width, height: ref.height }, access)
@@ -879,7 +869,7 @@ export async function measureOutboundRequestBytes(
   }
 
   // Provable zero-I/O fast path: only when every retained image satisfies DSH's passthrough
-  // condition (`target >= source` and `ref.bytes <= target.maxBytes`) AND the conservative total fits.
+  // condition (`target >= source` and `ref.bytes <= target.imageTargetBytes`) AND the conservative total fits.
   if (retainedOccurrences.every(item => item.passthroughSaving !== null)) {
     const passthroughSavings = retainedOccurrences.map(item => item.passthroughSaving!)
     const passthroughTotal = passthroughSavings.reduce((sum, item) => sum + item, 0)

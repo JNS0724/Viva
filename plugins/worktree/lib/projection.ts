@@ -1,4 +1,5 @@
-import { pluginRecordOf, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import { CREATED_RECORD, type WorktreeRecord } from './types.ts'

@@ -1,6 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { WebRuntime } from '@deepseek-ai/dsh-web'
 import { createDshBridge } from '../src/backend/dsh-bridge.ts'
 import { dshEnv, dshHomeFor, dshRuntime } from '../src/backend/dsh-runtime.ts'
 import { CRASH_WINDOW_MS, RESTART_DELAYS_MS, restartDelay } from '../src/shared/restart-delay.ts'
@@ -12,6 +14,7 @@ test("dsh gets the user's environment without anything that steers dsh, then wha
     PATH: '/usr/bin',
     HOME: '/Users/a',
     DSH_HOME: '/Users/a/.dsh',
+    DSH_WEB_SEARCH_PROVIDER: 'from-shell',
     dsh_node: '/opt/node',
     DEEPSEEK_BASE_URL: 'https://gateway.internal',
     DEEPSEEK_API_KEY: 'users-own',
@@ -25,6 +28,7 @@ test("dsh gets the user's environment without anything that steers dsh, then wha
     HOME: '/Users/a',
     OPENAI_API_KEY: 'kept',
     DSH_HOME: '/data/Viva/dsh',
+    DSH_WEB_SEARCH_PROVIDER: 'deepseek-search-api',
     DSH_AGENTS_HOME: path.join('/data/Viva/dsh', 'agents'),
     ELECTRON_RUN_AS_NODE: '1',
     DEEPSEEK_API_KEY: 'app-key',
@@ -32,6 +36,22 @@ test("dsh gets the user's environment without anything that steers dsh, then wha
   assert.equal(dshEnv({ base, dshHome: '/h', runtime: { electron: false }, settings: {} }).ELECTRON_RUN_AS_NODE, undefined)
   assert.equal(dshHomeFor('/data/Viva'), path.join('/data/Viva', 'dsh'))
   assert.deepEqual(dshRuntime({ env: {}, execPath: '/apps/Viva' }), { nodeBin: '/apps/Viva', electron: true })
+})
+
+test('DSH searches with the app default and honors an explicit profile provider on the same model route', async t => {
+  const env = dshEnv({ base: {}, dshHome: '/h', runtime: { electron: true }, settings: {} })
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  for (const searchProvider of [undefined, 'private-search']) {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await ctx.plugin(WebRuntime, { searchProvider })
+    for (const id of ['deepseek-official', 'deepseek-search-api', 'private-search']) {
+      ctx.web.registerSearchProvider({ id, available: () => true,
+        search: async () => ({ content: id, sources: [], truncated: false }) })
+    }
+    const result = await ctx.web.search({ query: 'route probe', llmProvider: 'deepseek-official' })
+    assert.equal(result.content, searchProvider ?? 'deepseek-search-api')
+  }
 })
 
 test('a crashed dsh is started again, waiting longer each time, until it keeps crashing', () => {

@@ -20,7 +20,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord, pluginRecordOf, SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 
 const ADOPT_WORKTREES_RECORD = 'plugin:viva-host/adopt-worktrees' as const
 
@@ -1167,17 +1168,15 @@ export function apply(
           throw new HostRpcError(HOST_RPC_INTERNAL_ERROR, 'connection closed during session.resume')
         }
         sessions.set(sid, record)
-        if (persisted.origin !== 'fork') {
-          for (const ev of record.agent.session.snapshotEvents()) {
-            const rec = pluginRecordOf(ev)
-            if (rec?.type !== ADOPT_WORKTREES_RECORD) continue
-            const data = rec.data as Partial<HostWorktreeAdoptionGrant> | null | undefined
-            if (data && typeof data.previousSessionId === 'string' && data.previousSessionId && Array.isArray(data.branches)) {
-              worktreeAdoptionGrants.set(sid, {
-                previousSessionId: data.previousSessionId,
-                branches: data.branches.filter((b): b is string => typeof b === 'string' && b.length > 0),
-              })
-            }
+        for (const ev of record.agent.session.ownEvents()) {
+          const rec = pluginRecordOf(ev)
+          if (rec?.type !== ADOPT_WORKTREES_RECORD) continue
+          const data = rec.data as Partial<HostWorktreeAdoptionGrant> | null | undefined
+          if (data && typeof data.previousSessionId === 'string' && data.previousSessionId && Array.isArray(data.branches)) {
+            worktreeAdoptionGrants.set(sid, {
+              previousSessionId: data.previousSessionId,
+              branches: data.branches.filter((b): b is string => typeof b === 'string' && b.length > 0),
+            })
           }
         }
         try {

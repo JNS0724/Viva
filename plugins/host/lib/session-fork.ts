@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { buildForkCreation } from '@deepseek-ai/dsh-session-data'
 import type { HostForkReply } from '../../../src/shared/dsh-host-protocol.ts'
 import {
   extractHumanSpans,
@@ -12,21 +12,10 @@ import {
 
 type SessionEvent = ReturnType<NonNullable<ReturnType<Context['sessions']['get']>>['snapshotEvents']>[number]
 
-const DELIVERY_MARKER = 'session-log-deepseek/delivery-accepted'
 const WORD_EVENTS = new Set(['agent/inbox/spliced', 'user/message'])
 
 function refuse(reason: 'missing' | 'invalid' | 'failed', message: string) {
   return Object.assign(new Error(message), { reason })
-}
-
-function ownMarkers(events: readonly SessionEvent[], sourceId: string, childId: string): SessionEvent[] {
-  return events.map(event => {
-    const raw = event as { type: string, data?: { sessionId?: unknown, [k: string]: unknown } }
-    if (raw.type === DELIVERY_MARKER && raw.data?.sessionId === sourceId) {
-      return { ...event, data: { ...raw.data, sessionId: childId } } as SessionEvent
-    }
-    return event
-  })
 }
 
 function boundaryOf(events: readonly SessionEvent[], before: number | undefined): SessionSeq | undefined {
@@ -193,12 +182,14 @@ export async function forkSession(
       : (request.before ?? turnUnderWay(events))
     const boundary = boundaryOf(events, point)
     const childId = SessionId(`fork-${randomUUID()}`)
-    const seed = boundary === undefined ? [] : ownMarkers(buildForkSeed(events, boundary), String(source.id), String(childId))
+    const meta = { cwd: request.cwd ?? source.header.cwd, origin: 'rewind' as const, parentSession: source.id }
+    // Complete the parent write before persistence resolves the shared prefix.
+    if (!(await ctx.sessions.flush(source))) throw refuse('failed', 'parent session could not be flushed')
+    const fork = boundary === undefined ? undefined : buildForkCreation(source.readonlyView(), childId, { at: boundary, meta })
     const handle = await ctx.agents.create({
       sessionId: childId,
-      seed,
-      inheritedEventCount: SessionLogOffset(boundary === undefined ? 0 : Number(boundary) + 1),
-      meta: { cwd: request.cwd ?? source.header.cwd, isSeeded: boundary !== undefined },
+      ...fork?.options,
+      meta: { ...meta, isSeeded: fork !== undefined },
     })
     await ctx.sessions.flush(handle.agent.session)
     await handle.dispose()

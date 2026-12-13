@@ -451,7 +451,7 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
     })
     if (!decision.allowed) return { kind: 'deny', reason: decision.reason ?? '' }
     if (decision.state !== currentGrants) {
-      const tool = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
+      const tool = exec.definition
       if (!tool) return next()
       const violations = preExecuteSchemaViolations(tool.parameters, exec.arguments)
       if (violations.length > 0) {
@@ -470,12 +470,12 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
     const id = String(exec.agent?.session.id ?? '')
     if (mains.has(id) && !isMemoryTool(exec.name)) {
       const layer = layerOf(exec.name)
-      return executeToolCall(exec, next, { declared: ctx.tools.get(exec.name, exec.agent, exec.toolSet)?.timeoutMs,
+      return executeToolCall(exec, next, { declared: exec.definition?.timeoutMs,
         mutates: layer === 'app-change' || layer === 'route', cooperativeReceipt: exec.name === ROUTE_TOOL })
     }
     const result = await next()
     const code = (result as { isError?: boolean, error?: { info?: { code?: unknown } } } | null)?.error?.info?.code
-    if (result?.isError && exec.agent && exec.name === 'read_image' && code === 'IMAGE_UNSUPPORTED_MODEL' && !mains.has(id)) {
+    if (result?.isError && exec.agent && exec.name === 'read_image' && code === 'MODEL_DOES_NOT_SUPPORT_IMAGES' && !mains.has(id)) {
       const switched = await runtimePool.upgradeToImageModel(exec.agent).catch(() => null)
       if (switched) {
         const deferContext = (exec as unknown as { deferContext?: (msg: ReturnType<typeof userNote>) => void }).deferContext

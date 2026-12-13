@@ -1,6 +1,7 @@
+import { detachedSession } from './fixtures/detached-session.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createSessionIngestion, extractHumanMessages } from '../plugins/memory/lib/ingestion.ts'
 import type { SettleTurnInput, StageOpenTurnInput } from '../src/memory/node/owner.ts'
@@ -66,7 +67,7 @@ test('unified extractor keeps human originals and skips generated context', asyn
 test('persisted intake advances once for both completed and cancelled turns and skips inherited events', async () => {
   const persisted = new Map<string, Session>()
   const { ingestion, settled, owner, sessions, persistence } = fixture(async () => true, persisted)
-  const session = Session.create(SessionId('original'))
+  const session = detachedSession(SessionId('original'))
   session.append('turn/start', { turn: 1 })
   const message = userWords('原始输入')
   session.append('user/message', message, { surfaceOp: 'append' })
@@ -80,7 +81,7 @@ test('persisted intake advances once for both completed and cancelled turns and 
 
   const events = session.snapshotEvents()
   const id = SessionId('child')
-  const fork = Session.create(id, events, { ...session.header, id, isSeeded: true }, SessionLogOffset(events.length))
+  const fork = detachedSession(id, events, { ...session.header, id, isSeeded: true }, SessionLogOffset(events.length))
   persisted.set(String(fork.id), fork)
   await ingestion.synchronize(fork)
 
@@ -94,7 +95,7 @@ test('persisted intake advances once for both completed and cancelled turns and 
 test('replay waits for a durable acknowledgement and persisted read handle before using the native log', async () => {
   const persisted = new Map<string, Session>()
   const { ingestion, settled } = fixture(async () => false, persisted)
-  const session = Session.create(SessionId('not-yet-persisted'))
+  const session = detachedSession(SessionId('not-yet-persisted'))
   session.append('turn/start', { turn: 1 })
   session.append('user/message', userWords('Do not reread until durable'), { surfaceOp: 'append' })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })

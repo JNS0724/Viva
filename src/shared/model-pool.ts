@@ -5,7 +5,7 @@
  * 1. Modality safety (`any` | `require-image`):
  *    - `any`: vision and text-only models share normal traffic equally to maximize RPM headroom.
  *    - `require-image`: strictly require `supportsImage === true` (sessions already holding image blocks or upgrading
- *      after `read_image` returned `IMAGE_UNSUPPORTED_MODEL`). Never falls back to text-only or unknown routes.
+ *      after `read_image` returned `MODEL_DOES_NOT_SUPPORT_IMAGES`). Never falls back to text-only or unknown routes.
  * 2. Provider affinity: stay within `preferredProvider` while it has >= 1 healthy candidate in the active tier; fall
  *    back across other configured providers only when the preferred provider has no healthy candidates left.
  * 3. Idle, foreground avoidance & user priority: prefer routes with fewer active logical streams (`inFlight`), then

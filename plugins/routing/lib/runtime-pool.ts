@@ -360,7 +360,7 @@ export function createRuntimeModelPool(ctx: Context, {
     return { ok: true, provider: decision.route.provider, model: decision.route.model }
   }
 
-  /** Called from `tools/execute` when `read_image` fails with `IMAGE_UNSUPPORTED_MODEL` on a background session. */
+  /** Called from `tools/execute` when `read_image` fails with `MODEL_DOES_NOT_SUPPORT_IMAGES` on a background session. */
   async function upgradeToImageModel(agent: Agent): Promise<ModelRoute | null> {
     const id = String(agent.session.id)
     if (isForegroundOrMain(id) || isSourceSession(id)) return null

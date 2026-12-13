@@ -74,6 +74,8 @@ export async function launchSmokeApplication(options: ApplicationOptions): Promi
   const args = [
     ...(!artifact ? [PROJECT_ROOT] : []), '--enable-smoke-test-driver',
     `--user-data-dir=${options.profile.userData}`, '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
+    // Keep an isolated macOS profile from prompting for the developer's login keychain.
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
     ...(options.fullAccessibility ? ['--force-renderer-accessibility'] : []),
   ]
   const importHome = path.join(options.profile.root, 'dsh-import')

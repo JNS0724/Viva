@@ -224,7 +224,7 @@ test('real DSH: partial text + valid sibling call + malformed tool JSON retracts
   await agent.start()
   await agent.prompt('帮我看下两个文件')
 
-  assert.equal(step2Attempts, 2, 'Step 2 retried once in place after MALFORMED_RESPONSE')
+  assert.equal(step2Attempts, 2, 'Step 2 retried once in place after INVALID_TOOL_ARGUMENTS')
   const toolCalls = events.filter(event => objectUpdateKind(event) === 'tool_call')
   // 1 commit_route + 2 reads from attempt 2 = 3 tool calls total; 0 from failed attempt 1!
   assert.equal(toolCalls.length, 3, 'failed attempt dispatched zero sibling tool calls')
@@ -240,43 +240,51 @@ test('real DSH: partial text + valid sibling call + malformed tool JSON retracts
   assert.equal(JSON.stringify(assistantTexts).includes('错误草稿半截正文'), false)
   assert.equal(mainRequests(llm.requests as ModelRequest[]).length, 4)
 
-  // Exhaustion path: 3 consecutive MALFORMED_RESPONSE attempts (1 initial + 2 fallback retries) fail the turn cleanly and retract provisional text:
-  let exhaustAttempts = 0
-  const { events: exhaustEvents, bridge: exhaustBridge } = await startHarness(t, {
-    decideFirst: (request: ModelRequest) => {
-      if (!toolsOf(request).includes('commit_route')) return null
-      const serialized = JSON.stringify(request.messages)
-      if (!serialized.includes('"name":"commit_route"')) {
-        const id = /【请求 ID：([\w-]+)】/.exec(serialized)?.[1]
-        return {
-          tool: {
-            name: 'commit_route',
-            input: {
-              requestId: id,
-              goals: [{ goal: '回答', disposition: 'answer' }],
-              actions: [{ kind: 'reply', scope: '回答' }],
+  for (const configuredRetries of [undefined, 3]) {
+    let exhaustAttempts = 0
+    const { events: exhaustEvents, bridge: exhaustBridge, profileDir } = await startHarness(t, {
+      decideFirst: (request: ModelRequest) => {
+        if (!toolsOf(request).includes('commit_route')) return null
+        const serialized = JSON.stringify(request.messages)
+        if (!serialized.includes('"name":"commit_route"')) {
+          const id = /【请求 ID：([\w-]+)】/.exec(serialized)?.[1]
+          return {
+            tool: {
+              name: 'commit_route',
+              input: {
+                requestId: id,
+                goals: [{ goal: '回答', disposition: 'answer' }],
+                actions: [{ kind: 'reply', scope: '回答' }],
+              },
             },
-          },
+          }
         }
-      }
-      exhaustAttempts += 1
-      return {
-        text: `被撤回草稿#${exhaustAttempts}`,
-        rawTools: [{ name: 'read', partialJson: '{"file_path":"still-broken' }],
-      }
-    },
-  })
-  const agent2 = exhaustBridge()
-  await agent2.start()
-  await agent2.prompt('连续坏 JSON 测试')
-  assert.equal(exhaustAttempts, 3, 'initial attempt + 2 fallback retries = 3 total attempts before failing')
-  assert.equal(exhaustEvents.some(e => e.type === 'error'), true, 'turn settles with an error event after exhausting fallback retries')
-  let exhaustView = reduce(initialState, { type: 'user_prompt', text: '连续坏 JSON 测试', at: 1 })
-  for (const event of exhaustEvents) {
-    const update = decodeUpdate(event.update)
-    if (update) exhaustView = reduce(exhaustView, { type: 'acp_update', update, at: 2 })
+        exhaustAttempts += 1
+        return {
+          text: `被撤回草稿#${exhaustAttempts}`,
+          rawTools: [{ name: 'read', partialJson: '{"file_path":"still-broken' }],
+        }
+      },
+    })
+    if (configuredRetries !== undefined) {
+      fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), JSON.stringify([{
+        id: 'llm-deepseek',
+        config: { retryPolicy: { mode: 'normal', maxRetries: configuredRetries,
+          backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 } } },
+      }]))
+    }
+    const agent2 = exhaustBridge()
+    await agent2.start()
+    await agent2.prompt('连续坏 JSON 测试')
+    assert.equal(exhaustAttempts, 1 + (configuredRetries ?? DEFAULT_MAX_MALFORMED_RETRIES))
+    assert.equal(exhaustEvents.some(e => e.type === 'error'), true, 'turn settles with an error event after exhausting provider retries')
+    let exhaustView = reduce(initialState, { type: 'user_prompt', text: '连续坏 JSON 测试', at: 1 })
+    for (const event of exhaustEvents) {
+      const update = decodeUpdate(event.update)
+      if (update) exhaustView = reduce(exhaustView, { type: 'acp_update', update, at: 2 })
+    }
+    assert.deepEqual(exhaustView.messages.filter(m => m.role === 'assistant').map(m => m.text), [])
   }
-  assert.deepEqual(exhaustView.messages.filter(m => m.role === 'assistant').map(m => m.text), [])
 })
 
 test('real DSH: invalid viva_mcp_add arguments fail pre-execute without prompting permission or consuming app_action grant, then valid retry prompts once and executes once', { timeout: DSH_TIMEOUT_MS }, async (t) => {

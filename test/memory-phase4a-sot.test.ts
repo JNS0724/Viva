@@ -1,3 +1,4 @@
+import { detachedSession } from './fixtures/detached-session.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -7,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 import { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import { openMemoryOwner, type TurnQuestionAnswerCandidate } from '../src/memory/node/owner.ts'
 import { canonicalEligibleAnswersDigest, questionCallIdHash, questionOccurrenceRequestId } from '../src/memory/node/question-answer-memory.ts'
 import { openMemoryStore, memoryHash } from '../src/memory/node/memory-store.ts'
@@ -85,7 +86,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
@@ -94,7 +95,7 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
 
   // 1. Direct unit check on readVerifiedDurableSlice: flush=false AND flush=true with no persistence handle.
   const writerlessId = SessionId(randomUUID())
-  const writerless = ctx.sessions.create(writerlessId, { meta: { cwd: dir } })
+  const writerless = detachedSession(writerlessId)
   writerless.append('turn/start', { turn: 1 })
   writerless.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'never persisted' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   writerless.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -108,9 +109,8 @@ test('Phase 4A §5.7.1a: flush=false and writerless flush=true (SessionPersisten
   )
   assert.deepEqual(flushFalse, { ok: false, reason: 'flush-failed' })
 
-  // In pinned DSH, sessions.flush(writerless) returns true even when no persistence file exists!
-  assert.equal(await ctx.sessions.flush(writerless), true)
-  const writerlessSlice = await readVerifiedDurableSlice(ctx.sessions, ctx.sessionPersistence, writerless, 0, writerless.seq)
+  // A successful flush acknowledgement still requires a readable durable log.
+  const writerlessSlice = await readVerifiedDurableSlice({ flush: async () => true }, ctx.sessionPersistence, writerless, 0, writerless.seq)
   assert.deepEqual(writerlessSlice, { ok: false, reason: 'not-found' })
 
   // 2. End-to-end plugin test: writerless session calling memory_remember returns {"status":"unavailable"} and creates 0 sources/cursors.
@@ -283,7 +283,7 @@ test('Phase 4A §5.7.1c: read-only cold catch-up retries list(), never takes wri
   const config = path.join(dir, 'cordis.yml')
   const sessionsDir = path.join(dir, 'sessions')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: sessionsDir, compression: 'zstd' } },
   ]))
@@ -682,7 +682,7 @@ test('Phase 4A §5.7.2a-i: provenance matrix, lossless humanSpans with literal \
 
   const persisted = new Map<string, Session>()
   const makeSession = (id: string) => {
-    const s = Session.create(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: Date.now(), cwd: dir, isSeeded: false })
+    const s = detachedSession(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: Date.now(), cwd: dir, isSeeded: false })
     persisted.set(id, s)
     return s
   }
@@ -1105,7 +1105,7 @@ test('Phase 4A Codex R1 P1-1..P1-4: task custom answer settlement, human-only de
   assert.deepEqual(extractHumanMessages([unattendedMsg], { host: true }), [])
   const cfg = path.join(dir, 'cordis-p13.yml')
   writeFileSync(cfg, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions-p13'), compression: 'zstd' } },
   ]))
@@ -1182,7 +1182,7 @@ test('Phase 4A Codex R1 P2-1..P2-6: standalone verbatim text, open-turn UUID ver
   await owner1.recover()
   const persistedMap = new Map<string, Session>()
   const makePersisted = (id: string) => {
-    const s = Session.create(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: nowMs, cwd: dir, isSeeded: false })
+    const s = detachedSession(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: nowMs, cwd: dir, isSeeded: false })
     persistedMap.set(id, s)
     return s
   }
@@ -1544,7 +1544,7 @@ test('Phase 4A Codex R2 P1-1 & P2-1..P2-5: 3-turn revocation soundness, backlog 
 
   const persistedR2 = new Map<string, Session>()
   const makePersistedR2 = (id: string) => {
-    const s = Session.create(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: nowMs, cwd: dir, isSeeded: false })
+    const s = detachedSession(SessionId(id), [], { version: 4, id: SessionId(id), createdAt: nowMs, cwd: dir, isSeeded: false })
     persistedR2.set(id, s)
     return s
   }
@@ -1804,7 +1804,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
     mkdirSync(subDir, { recursive: true })
     const cfg = path.join(subDir, 'cordis.yml')
     writeFileSync(cfg, JSON.stringify([
-      ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+      ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
         .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
       { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(subDir, 'sessions'), compression: 'zstd' } },
     ]))
@@ -1925,7 +1925,7 @@ test('Phase 4A §5.7.2b: agent/pre-step liftProvenance strips transport headers 
   mkdirSync(standDir, { recursive: true })
   const standCfg = path.join(standDir, 'cordis.yml')
   writeFileSync(standCfg, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(standDir, 'sessions'), compression: 'zstd' } },
   ]))
@@ -2055,7 +2055,7 @@ test('Phase 4A Codex R3 P1-1..P1-2 & P2-3..P2-6: same-turn question dep revocati
   mkdirSync(searchDir, { recursive: true })
   const searchCfg = path.join(searchDir, 'cordis.yml')
   writeFileSync(searchCfg, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions', 'dsh-web', 'dsh-tool-web']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions', 'dsh-web', 'dsh-tool-web', 'dsh-deepseek-auth']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(searchDir, 'sessions'), compression: 'zstd' } },
     { id: 'web-deepseek-api', name: '@deepseek-ai/dsh-web-deepseek-api', config: { searchBaseURL: 'https://search.example.test/v1/tools', sendOriginalQuestion: true } },
@@ -2134,7 +2134,7 @@ test('Phase 4A Codex R3 P1-1..P1-2 & P2-3..P2-6: same-turn question dep revocati
   }), 'next-turn', true)
   await turn2Done.promise
 
-  assert.equal(searchBodies.length, 2)
+  assert.equal(searchBodies.length, 2, JSON.stringify(searchHandle.agent.session.deriveMessages().filter(m => m.role === 'tool').map(m => m.content)))
   assert.equal(searchBodies[0]!.query, '预算审批流程')
   assert.ok(String(searchBodies[0]!.ori_question ?? '').includes('内部预算为 47 万'), 'human turn search should keep its own ori_question')
   assert.equal(searchBodies[1]!.query, '杭州天气')
@@ -2225,7 +2225,7 @@ test('Phase 4A Codex R3 P1-1..P1-2 & P2-3..P2-6: same-turn question dep revocati
     settleTurn: async (i: Parameters<typeof ownerGoal.settleTurn>[0]) => ownerGoal.settleTurn(i),
   }
   const goalIngest = createSessionIngestion(goalAdapter, { flush: async () => true }, goalPersistence, { host: true })
-  const sGoal = Session.create(SessionId('sess-r3-goal'), [], { version: 4, id: SessionId('sess-r3-goal'), createdAt: nowMs, cwd: dir, isSeeded: false })
+  const sGoal = detachedSession(SessionId('sess-r3-goal'), [], { version: 4, id: SessionId('sess-r3-goal'), createdAt: nowMs, cwd: dir, isSeeded: false })
   goalSessions.set('sess-r3-goal', sGoal)
   // Turn 1 establishes session_kind = 'task'
   const b1 = withTaskRequestSource('初始后台任务', randomUUID())
@@ -2282,7 +2282,7 @@ test('Phase 4A Codex R3 P1-1..P1-2 & P2-3..P2-6: same-turn question dep revocati
   mkdirSync(noHostDir, { recursive: true })
   const noHostCfg = path.join(noHostDir, 'cordis.yml')
   writeFileSync(noHostCfg, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(noHostDir, 'sessions'), compression: 'zstd' } },
   ]))

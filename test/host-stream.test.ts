@@ -205,7 +205,7 @@ test('toolContentBlockToWire and projectToolResultContent bound per-block and ag
   assert.match((projected.at(-1)?.content as { text: string }).text, /omitted for live wire budget/)
 })
 
-test('viva-host fails closed on main session without routing, maps report I/O errors to failed, preserves outputTail order, and fails oversized settle', async () => {
+test('viva-host fails closed on main session without routing, maps report I/O errors to failed, preserves outputTail order, and fails oversized settle', async t => {
   const { EventEmitter } = await import('node:events')
   const { Duplex } = await import('node:stream')
   const { Context } = await import('@deepseek-ai/cordis')
@@ -270,6 +270,7 @@ test('viva-host fails closed on main session without routing, maps report I/O er
         header: { id: sessionId, cwd },
         get seq() { return events.length },
         snapshotEvents: () => [...events],
+        ownEvents: () => [...events],
         requestContext: () => undefined,
       }
       const agent: any = {
@@ -628,7 +629,7 @@ test('viva-host fails closed on main session without routing, maps report I/O er
     const { VivaHostService } = await import('../plugins/host/lib/service.ts')
 
     const rCtx = new Context()
-    const sp = new SystemPrompt(rCtx, { personaPrefix: 'DEFAULT_WORKER_PREFIX', personaSuffix: '' })
+    const sp = new SystemPrompt(rCtx, SystemPrompt.Config({ personaPrefix: 'DEFAULT_WORKER_PREFIX', personaSuffix: '' }))
     let registeredHandlers: any = null
     new VivaHostService(rCtx, {
       setStreamGate: () => () => {},
@@ -666,13 +667,13 @@ test('viva-host fails closed on main session without routing, maps report I/O er
     fakeAgent.ctx = scope.ctx
     realAgents.set('w-real-sp', fakeAgent)
 
-    // Pre-occupy the suffix section so installPersona fails synchronously on the SECOND section (after prefix & restrict!).
-    const releaseConflict = fakeAgent.ctx.systemPrompt.section({
-      name: PERSONA_SUFFIX_SECTION,
-      order: sp.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
-      text: 'CONFLICT_SUFFIX',
+    // Fail the second registration after the prefix and tool restriction have been installed.
+    const registerSection = SystemPrompt.prototype.section
+    const registration = t.mock.method(SystemPrompt.prototype, 'section', function (this: InstanceType<typeof SystemPrompt>, section: Parameters<typeof registerSection>[0]) {
+      if (section.name === PERSONA_SUFFIX_SECTION) throw new Error('suffix registration failed')
+      return registerSection.call(this, section)
     })
-    assert.throws(() => registeredHandlers.onBindWorker('w-real-sp', 'unattended'), /already registered/)
+    assert.throws(() => registeredHandlers.onBindWorker('w-real-sp', 'unattended'), /suffix registration failed/)
     assert.equal(registeredHandlers.isWorkerBound(fakeAgent, 'unattended'), false, 'failed bind must not mark boundRole')
     assert.equal(activeDeny, null, 'tools.restrict rolled back after persona suffix collision')
     const afterRollback = await sp.assemble({ scope: fakeAgent })
@@ -680,7 +681,7 @@ test('viva-host fails closed on main session without routing, maps report I/O er
     assert.doesNotMatch(afterRollback.sections.map(s => s.text).join('\n'), /UNATTENDED_CLEAN_PREFIX/)
 
     // Remove the conflict and retry: binding now succeeds and assembles the unattended persona cleanly.
-    releaseConflict()
+    registration.mock.restore()
     assert.equal(registeredHandlers.onBindWorker('w-real-sp', 'unattended'), true)
     assert.equal(registeredHandlers.isWorkerBound(fakeAgent, 'unattended'), true)
     assert.deepEqual(activeDeny, ['schedule_create'])

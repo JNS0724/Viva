@@ -35,6 +35,8 @@ export function dshEnv({ base, dshHome, runtime, settings }: {
   return {
     ...inherited,
     DSH_HOME: dshHome,
+    // DSH gives an explicit profile search provider precedence over this app default.
+    DSH_WEB_SEARCH_PROVIDER: 'deepseek-search-api',
     DSH_AGENTS_HOME: agentsHomeFor(dshHome),
     ...(runtime.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     ...settings,

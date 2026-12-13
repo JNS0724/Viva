@@ -160,7 +160,7 @@ test('a decision sent and not answered is not taken as refused: the host may hav
 test('routing model history reads user messages from the current surface and invalidates after compaction', async () => {
   const { routingModelHistory } = await import('../plugins/routing/lib/model-history.ts')
   const { createUserMessage, createAssistantMessage } = await import('@deepseek-ai/dsh-llm')
-  const surface = { nodes: [], replaceGeneration: 0, contentGeneration: 0 }
+  const surface = { nodes: [], systemNodes: [], replaceGeneration: 0, contentGeneration: 0 }
   const current = [createUserMessage({ content: [{ type: 'text', text: 'Current user request' }], source: { kind: 'user' } }),
     createAssistantMessage({ source: { provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Current safe reply' }] })]
   const session = { surface, deriveMessages: () => current,
