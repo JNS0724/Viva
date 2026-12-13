@@ -17,7 +17,7 @@ test('standalone DSH without a model retains storage tools and unloads/reloads t
   const directory = mkdtempSync(join(tmpdir(), 'memory-plugin-lifecycle-'))
   const config = join(directory, 'cordis.yml'), root = join(directory, 'memory')
   writeFileSync(config, JSON.stringify([
-    'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions', 'dsh-commands',
+    'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-user-questions', 'dsh-commands',
   ].map(name => ({ id: name, name: '@deepseek-ai/' + name }))))
   const ctx = await boot('memory-lifecycle-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
   t.after(async () => { await ctx.fiber.dispose(); rmSync(directory, { recursive: true, force: true }) })

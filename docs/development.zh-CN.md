@@ -90,7 +90,7 @@ npm run dist:win    # Windows：在 Windows 上运行，dist/Viva-x.y.z-win-x64-
 - **窗口大小**：按屏幕可用区域计算，开了 125% 到 150% 显示缩放的笔记本也放得下；最小 880×600。
 - **窄窗口**：宽度不到 1100px 时，展开的抽屉浮在对话上面，不再挤压对话。
 - **快捷键**：历史面板在 macOS 上是 ⌘K，在 Windows 上是 Ctrl+K，提示文字跟着平台变。
-- **启动 dsh**：用应用自己的 Electron（`ELECTRON_RUN_AS_NODE=1`）运行 dsh 的入口文件，不经过 `.bin/dsh(.cmd)` 包装脚本（Windows 不允许不经 shell 启动 `.cmd`）。dsh 的原生模块只认它列出的几个 Electron 版本（43.0.0、44.0.0、44.7.0、45.0.0-alpha.6），所以 `package.json` 把 Electron 固定在 44.7.0；升级 Electron 前要先确认 dsh 支持。
+- **启动 dsh**：用应用自己的 Electron（`ELECTRON_RUN_AS_NODE=1`）运行 dsh 的入口文件，不经过 `.bin/dsh(.cmd)` 包装脚本（Windows 不允许不经 shell 启动 `.cmd`）。dsh 的原生模块会校验 Electron 运行时指纹，`package.json` 已固定到验过的 44.11.5；升级 Electron 前要先确认 dsh 支持。
 - **npm 脚本**：用 `cross-env`，在 cmd、PowerShell 里也能跑。
 
 ## 架构
@@ -151,7 +151,7 @@ memory 的各个前置以命名 Playwright step 展示，stdout 输出 JSON 阶�
 
 `npm run live` 仍需主动执行：默认 26 个真模型场景各 3 次，保留 `--set core`、`--only`、`--repeat`、`--app`、`--dry`。密钥只显式传给独立子进程，不写日志。详见[真模型验证](live-check.zh-CN.md)。假模型通过不代表真模型行为通过。
 
-设计参考 [Electron 自动化测试](https://www.electronjs.org/docs/latest/tutorial/automated-testing)、[Playwright fixture 与隔离](https://playwright.dev/docs/test-fixtures)、[VS Code 外部 Electron runner](https://github.com/microsoft/vscode/blob/main/test/automation/src/playwrightElectron.ts)。Playwright Electron API 仍为实验性；仓库固定 Playwright 1.64.1 与 Electron 44.7.0，并验证源码和安装产物。
+设计参考 [Electron 自动化测试](https://www.electronjs.org/docs/latest/tutorial/automated-testing)、[Playwright fixture 与隔离](https://playwright.dev/docs/test-fixtures)、[VS Code 外部 Electron runner](https://github.com/microsoft/vscode/blob/main/test/automation/src/playwrightElectron.ts)。Playwright Electron API 仍为实验性；仓库固定 Playwright 1.64.1 与 Electron 44.11.5，并验证源码和安装产物。
 
 ## README 的图
 
@@ -168,11 +168,11 @@ npm run showcase    # 需要 ffmpeg
 
 ## 已知限制
 
-- `@deepseek-ai/dsh` 还是 0.2.0-rc，官方说明会有不兼容改动；ACP profile 是「自动化」定位，不提供 plan、todo 等 DSH 专有界面数据。
+- `@deepseek-ai/dsh` 还是 0.3.0-rc.1，官方说明会有不兼容改动；ACP profile 是「自动化」定位，不提供 plan、todo 等 DSH 专有界面数据。
 - 聊天内容以明文保存在本机（key 是加密的）。
 - 旧对话的「过程」依赖 dsh 私有的 v4 日志格式，dsh 升级后可能读不出来；读不出时只是不显示过程，对话本身不受影响。
 - 测试必须用 Electron 自带的 Node：系统 Node 24.14 的 zstd 只能解开多帧文件的第一帧，而 dsh 的日志正是多帧的。
-- 记忆插件依赖 dsh 的插件接口，插件声明的 dsh 版本是精确的 `0.2.2-rc.2`（cordis ~4.1.0、schemastery ~3.19.0、zod 4.6.6 与 dsh 一致），升级 dsh 时要同步更新各插件的 `package.json`，并从旧版本起读 `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/` 里的各版本说明，否则 dsh 会拒绝加载插件（对话不受影响，只是没有记忆）。
+- 记忆插件依赖 dsh 的插件接口，插件声明的 dsh 版本是精确的 `0.3.0-rc.1`（cordis ~4.2.0、schemastery ~3.20.0、zod 4.6.6 与 dsh 一致），升级 dsh 时要同步更新各插件的 `package.json`，并从旧版本起读 `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/` 里的各版本说明，否则 dsh 会拒绝加载插件（对话不受影响，只是没有记忆）。
 - 对话压缩后重新带上画像的逻辑有单元测试，但还没在真实 dsh 里触发过压缩来验证。
 - Windows 已在真实的 Windows 11（x64，4K 屏）上用 `scripts\verify-windows.ps1` 跑通全部测试和当时四个阶段的 smoke，包括真实 dsh 加记忆、过程记录和工具策略插件（profile 写入、插件加载）；系统窗口按钮本身由系统绘制，页面截图拍不到，需要人工看一眼。真实模型在 Windows 上的对话还没验证（需要 key）。
 - 字体从 Google Fonts 加载，离线时回退到系统字体。

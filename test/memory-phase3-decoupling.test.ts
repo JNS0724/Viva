@@ -243,7 +243,7 @@ test('L2 3-step boot, late-subscriber replay, unavailable immediate clear, empty
 
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
@@ -297,7 +297,7 @@ test('real memory-worker updates L2 overview on file create/disable and excludes
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
@@ -425,7 +425,7 @@ test('real plugin -> worker RPC enforces 429 Retry-After cooldown across Note, D
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))
@@ -775,7 +775,7 @@ test('Dream edited in-flight preserves Retry-After cooldown on newer generation 
   const root = path.join(dir, 'memory')
   const config = path.join(dir, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
-    ...['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
+    ...['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions']
       .map(name => ({ id: name, name: '@deepseek-ai/' + name })),
     { id: 'session-persistence-jsonl', name: '@deepseek-ai/dsh-session-persistence-jsonl', config: { root: path.join(dir, 'sessions'), compression: 'zstd' } },
   ]))

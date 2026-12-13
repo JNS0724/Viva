@@ -53,7 +53,7 @@ test('an OpenAI-compatible provider sits beside DeepSeek and answers once picked
   const agent = bridge()
 
   const info: AgentInfo = await agent.start()
-  assert.deepEqual([...new Set(info.models.map((model) => model.group))].sort(), ['DeepSeek', 'OpenAI 兼容'])
+  assert.deepEqual([...new Set(info.models.map((model) => model.group))].sort(), ['DeepSeek API', 'OpenAI 兼容'])
   const picked: AgentInfo = await agent.setConfig('model', modelValue({ provider: 'custom-openai', model: 'oa-model' }))
   assert.equal(picked.modelValue, modelValue({ provider: 'custom-openai', model: 'oa-model' }))
 

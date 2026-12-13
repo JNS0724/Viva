@@ -1,3 +1,4 @@
+import { detachedSession } from './fixtures/detached-session.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -7,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
 import { openAppDb } from '../src/backend/app-db.ts'
 import { openHistoryDb } from '../src/backend/history-db.ts'
 import { createQuestionDesk } from '../src/backend/question-channel.ts'
@@ -336,7 +337,7 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
   const taskSid = randomUUID()
   const taskStore = createTaskStore({ db: appDb.db })
   const persistedSessions = new Map<string, Session>()
-  const taskSession = Session.create(SessionId(taskSid), [], { version: 4, id: SessionId(taskSid), createdAt: nowMs, cwd: dir, isSeeded: false })
+  const taskSession = detachedSession(SessionId(taskSid), [], { version: 4, id: SessionId(taskSid), createdAt: nowMs, cwd: dir, isSeeded: false })
   persistedSessions.set(taskSid, taskSession)
 
   let turnCounter = 0
@@ -701,7 +702,7 @@ test('§5.2 cross-topic task reuse isolation: routed rebind vs drawer keep-topic
   })
   // Bump Topic B so Dream scans ONLY Topic B's card and check BOTH consolidate & profile inputs!
   const topicBFollowupSid = 'sess-main-b-followup'
-  const topicBFollowupSession = Session.create(SessionId(topicBFollowupSid), [], { version: 4, id: SessionId(topicBFollowupSid), createdAt: nowMs, cwd: dir, isSeeded: false })
+  const topicBFollowupSession = detachedSession(SessionId(topicBFollowupSid), [], { version: 4, id: SessionId(topicBFollowupSid), createdAt: nowMs, cwd: dir, isSeeded: false })
   topicBFollowupSession.append('turn/start', { turn: 1 })
   topicBFollowupSession.append('user/message', createUserMessage({ content: [{ type: 'text', text: '话题 B 用户补充确认' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   topicBFollowupSession.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -917,7 +918,7 @@ test('§5.3 pure option selection & agent-answer real host + owner-worker subpro
   )
 
   const makeSession = (sid: string) => {
-    const s = Session.create(SessionId(sid), [], { version: 4, id: SessionId(sid), createdAt: nowMs, cwd: dir, isSeeded: false })
+    const s = detachedSession(SessionId(sid), [], { version: 4, id: SessionId(sid), createdAt: nowMs, cwd: dir, isSeeded: false })
     persisted.set(sid, s)
     return s
   }

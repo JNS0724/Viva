@@ -94,7 +94,7 @@ export function assembleMemoryPlugin({ compiledRoot, destination, manifestFile =
   if (existsSync(license)) cpSync(license, path.join(destination, 'LICENSE'))
   writeFileSync(path.join(destination, 'README.md'), [
     '# Viva memory for DSH', '',
-    'Install this package into a DSH 0.2.2-rc.2 server. A supervised owner process stores memory in ordinary Node. The dsh plugin handles native sessions and model calls.',
+    'Install this package into a DSH 0.3.0-rc.1 server. A supervised owner process stores memory in ordinary Node. The dsh plugin handles native sessions and model calls.',
     'Keep memory and native sessions in private absolute directories. The persistence entry starts the memory owner alongside DSH session persistence.',
     'The example disables session-log-deepseek uploads. Memory adds optional context and stores completed human turns independently of model transport.',
     '', 'Example DSH profile patch (substitute the existing absolute session and storage roots for your private profile):', '',
@@ -105,7 +105,7 @@ export function assembleMemoryPlugin({ compiledRoot, destination, manifestFile =
     '    - id: portable-memory', '      name: viva-memory', '      inject: [sessionPersistence]', '      config:',
     '        dataRoot: /absolute/private/memory', '        dailyNotes: true', '```', '',
     'Use `/memory-remember <text>` to save an entry and `/memory-forget <id>` to forget an entry by its saved or recalled ID.',
-    'DSH Web 0.2.2-rc.2 shows command receipts once a conversation has a normal turn. The receipt reports when removal of the selected file and its index is still pending.',
+    'DSH Web 0.3.0-rc.1 shows command receipts once a conversation has a normal turn. The receipt reports when removal of the selected file and its index is still pending.',
     '',
     'The plugin opens a v15 memory database. If the existing database is incompatible, memory is unavailable and the existing files stay in place.',
     '',

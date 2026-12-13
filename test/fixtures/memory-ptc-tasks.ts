@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { PtcExecutor } from '@deepseek-ai/dsh-tool-executor-ptc'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
 import { existsSync, writeFileSync } from 'node:fs'
 import z from '@deepseek-ai/schemastery'
 
@@ -25,7 +25,7 @@ export function apply(ctx: Context, config: { rejectSearch?: boolean, crashBefor
   }, { prepend: true })
   ctx.on('system-prompt/assemble', (_presentation, { agent }, next) => {
     if (agent && !agent.ctx.tools.get('commit_route', agent) && !selected.has(agent)) {
-      agent.ctx.tools.setExecutor(new PtcExecutor(agent.ctx))
+      new PtcToolRegistry(agent.ctx, { name: 'run_code' }).mountRoot()
       selected.add(agent)
     }
     return next()

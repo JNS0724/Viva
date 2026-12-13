@@ -154,7 +154,9 @@ test('联网搜索 off restates dsh-base\'s tool-web row with only search off; o
   const base = fs.readFileSync(DSH_BASE_PATCH, 'utf8')
   assert.equal(WEB_SEARCH_OFF.join('\n').replace('\n    search: false', ''), baseRow(base, 'tool-web'), 'tool-web drifted from dsh-base: copy it again')
   assert.ok(patchFor({ plugins: [], webSearch: false }).includes(`${WEB_SEARCH_OFF.join('\n')}\n`))
-  assert.doesNotMatch(patchFor({ plugins: [] }), /- id: tool-web\n/)
+  const enabled = patchFor({ plugins: [] })
+  assert.doesNotMatch(enabled, /- id: tool-web\n/)
+  assert.match(enabled, /- id: web\n  config: \{"searchProvider":"deepseek-search-api","fetchProvider":"http"\}/)
 })
 
 test('upgrading an existing profile idempotently strips @deepseek-ai/dsh-acp-app while keeping user bundles and dependencies', (t) => {

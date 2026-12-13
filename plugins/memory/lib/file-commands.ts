@@ -19,7 +19,7 @@ export function registerMemoryFileCommands(commands: Pick<CommandRuntime, 'regis
   const unavailable = { kind: 'error', text: 'Memory is unavailable in this session. Try again once the session is ready.' } as const
   const notFound = { kind: 'error', text: 'No memory with this ID is available in this session.' } as const
   const validSession = ({ agent, signal }: CommandInvocation) => !signal.aborted
-    && agent.session.header.origin !== 'subagent' && agent.session.header.origin !== 'schedule'
+    && (agent.session.header.origin === undefined || agent.session.header.origin === 'rewind' || agent.session.header.origin === 'side')
   const failed = (error: unknown) => {
     const { domainCode } = memoryHostFailure(error)
     if (domainCode === 'not.found') return notFound

@@ -35,10 +35,16 @@ function channelFixture() {
 
 test('two expired callers retain actual read slots; late terminals settle before a third fresh retry', async t => {
   const f = channelFixture(); t.after(() => f.channel.close())
-  const first = f.channel.readBatch(call => call('profilePage', { args: [] }), { budgetMs: 20 })
-  await assert.rejects(first, RequestTimeout)
-  const second = f.channel.readBatch(call => call('profilePage', { args: [] }), { budgetMs: 20 })
-  await assert.rejects(second, RequestTimeout)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const budgetMs = 5_000
+  for (let count = 1; count <= 2; count++) {
+    const read = f.channel.readBatch(call => call('profilePage', { args: [] }), { budgetMs })
+    const expired = assert.rejects(read, RequestTimeout)
+    await tick()
+    assert.equal(f.sent.length, count, 'the owner received the read before its caller timed out')
+    t.mock.timers.tick(budgetMs)
+    await expired
+  }
   assert.deepEqual(f.channel.readState(), { batches: 2, executions: 2 })
   await assert.rejects(f.channel.readBatch(call => call('profilePage', { args: [] })), MemoryReadBusy)
   assert.equal(f.sent.length, 2, 'busy rejection does not add another owner request')

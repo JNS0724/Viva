@@ -55,12 +55,12 @@
     "test:memory-plugin": "cross-env ELECTRON_RUN_AS_NODE=1 electron --test test/memory-package.test.ts"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.2",
-    "@deepseek-ai/dsh-app-boot": "0.2.2-rc.2",
-    "@deepseek-ai/dsh-mcp-manager": "0.2.2-rc.2",
-    "@deepseek-ai/dsh-native-command": "0.2.2-rc.2",
-    "@deepseek-ai/dsh-schedule": "0.2.2-rc.2",
-    "@deepseek-ai/dsh-tool-ask-user": "0.2.2-rc.2",
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-mcp-manager": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-native-command": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-schedule": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-ask-user": "0.3.0-rc.1",
     "@modelcontextprotocol/client": "2.0.0",
     "@playwright/mcp": "0.0.86",
     "highlight.js": "11.11.1",
@@ -81,7 +81,7 @@
     "@types/node": "24.19.2",
     "@types/yazl": "3.3.1",
     "cross-env": "7.0.3",
-    "electron": "44.7.0",
+    "electron": "44.11.5",
     "electron-builder": "26.17.0",
     "typescript": "6.0.3"
   },

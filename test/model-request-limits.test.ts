@@ -630,7 +630,7 @@ test('compaction summarization (purpose === "compaction") shares the same outbou
       return { provider: 'custom-compact', id: 'm-compact', name: 'm-compact', inputModalities: ['text', 'image'] as const }
     }
     override imageRequestTarget() {
-      return { width: 1024, height: 1024, maxBytes: 380_000 }
+      return { width: 1024, height: 1024, imageTargetBytes: 380_000, maxImageBytes: 380_000 }
     }
     override async *stream() {
       downstreamCalls += 1
@@ -887,7 +887,7 @@ test('agent/request-error guard prevents infinite loops under retryPolicy.mode =
   }
 })
 
-test('real DSH end-to-end: 10 noisy images stay <= 1 MB via offload, DeepSeek official and pasted/ task forwarding keep full fidelity, and lowering maxRequestMb governs resumed topics and compaction summaries', { timeout: DSH_TIMEOUT_MS * 2 }, async (t) => {
+test('real DSH end-to-end: 10 noisy images fit inline under 1 MB, DeepSeek official and pasted/ task forwarding keep full fidelity, and lowering maxRequestMb governs resumed topics and compaction summaries', { timeout: DSH_TIMEOUT_MS * 2 }, async (t) => {
   let currentMaxRequestMb = 1
   const gateway = await startMultiProtocolServer()
   t.after(() => gateway.close())
@@ -936,8 +936,7 @@ test('real DSH end-to-end: 10 noisy images stay <= 1 MB via offload, DeepSeek of
   assert.ok(topicSessionId)
 
   // 1. Send 10 complex noisy images in a single prompt under `maxRequestMb = 1` (1,000,000 bytes):
-  //    Raw PNGs total > 26 MB; compressed variants total > 2.2 MB Base64.
-  //    `viva-host` offloads leading occurrences so every outbound HTTP call is strictly <= 1,000,000 bytes!
+  //    Inspect the encoded HTTP bodies and count the images the gateway actually received.
   await agent.prompt(
     '请查看这 10 张截图并简要回复',
     tenImages.map(({ base64, mimeType }) => ({ data: base64, mimeType })),
@@ -952,8 +951,7 @@ test('real DSH end-to-end: 10 noisy images stay <= 1 MB via offload, DeepSeek of
     )
   }
   const latestCustomBody = JSON.stringify(gateway.captured.at(-1)!.body)
-  assert.match(latestCustomBody, /image omitted to fit request image limits/, 'oldest images offloaded to placeholders to fit 1 MB')
-  assert.match(latestCustomBody, /data:image\//, 'newest images still delivered inline within the 1 MB budget')
+  assert.equal(latestCustomBody.match(/data:image\//g)?.length, tenImages.length, 'all ten encoded images fit the byte budget')
 
   // 2. Verify Viva's `pasted/` original is 100% untouched AND Official DeepSeek (`deepseek-official`) is completely unaffected:
   const keptPath = imageStore.pathOf(kept.id)
@@ -1396,7 +1394,7 @@ test('deleting historical custom Provider A aligns Guard and DSH replay degradat
   assert.equal(blockedFinish.reason.failure.code, VIVA_REQUEST_BODY_TOO_LARGE_CODE)
 })
 
-test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, target.maxBytes, pixels * 0.75) resolve exact variant bytes and block >1MB sends', async (t) => {
+test('the request guard accounts for encoded RGBA images and blocks a mixed text/image request over 1 MB', async (t) => {
   const { dir: tmpHome, defer } = scratch(t, 'viva-rgba-bound-')
   const originalFetch = globalThis.fetch
   const wireBytes: number[] = []
@@ -1416,9 +1414,7 @@ test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, targe
     globalThis.fetch = originalFetch
   })
 
-  // Build two 512x512 RGBA PNGs with 4-bit-per-pixel palette entropy (~150 KB in PNG deflate,
-  // strictly between `target.maxBytes` = 95,000 and `512 * 512 * 0.75` = 196,608) whose high-frequency
-  // RGB + alpha jumps cause Sharp's WebP Q60 fallback to expand each image to >260 KB!
+  // Generate two distinct high-entropy RGBA attachments that the adapter re-encodes for the wire.
   const makeExpandingRgbaPng = (seed: number): Buffer => {
     const w = 512
     const h = 512
@@ -1508,7 +1504,7 @@ test('non-passthrough RGBA PNGs whose WebP fallback exceeds max(ref.bytes, targe
   const messages: GenerateOptions['messages'] = [
     createUserMessage({
       content: [
-        { type: 'text', text: 'x'.repeat(370_000) },
+        { type: 'text', text: 'x'.repeat(950_000) },
         { type: 'image', attachment: ref1 },
         { type: 'image', attachment: ref2 },
       ],

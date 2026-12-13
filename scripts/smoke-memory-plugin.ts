@@ -361,7 +361,7 @@ try {
   const checkpoint = inputNotes()
   await page.screenshot({ path: path.join(output, 'web-dream-completed.png'), fullPage: true })
   assert.deepEqual(errors, [])
-  const report = { packedArtifact: true, isolatedInstallation: true, dshPeers: 'existing installed 0.2.2-rc.2 runtime', ordinaryNode: true,
+  const report = { packedArtifact: true, isolatedInstallation: true, dshPeers: 'existing installed 0.3.0-rc.1 runtime', ordinaryNode: true,
     ipcParent: false, nativeRemember: true, nativeRecall: true, injection: true, dailyNotes: beforeRestart,
     standaloneFileCommands: true, sameSessionDailyUpdate: true, recoveredGeneration, fileDeletionPreservesChat: true,
     standaloneOwnerRestart: true, restart: true,

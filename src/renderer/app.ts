@@ -1036,6 +1036,7 @@ function wireDismissal(target: Document = document) {
   })
   target.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return
+    if (event.target instanceof Element && event.target.closest('select:open')) return
     if (document.querySelector('dialog[open]')) return
     if (isHistoryShortcut(event)) {
       event.preventDefault()

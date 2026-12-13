@@ -159,7 +159,7 @@ test('real DSH agent-loop delivers L1 rules and L2 O(1) bucket overview without 
   const config = path.join(dir, 'cordis.yml')
   const root = path.join(dir, 'memory')
   writeFileSync(config, JSON.stringify([
-    'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-executor-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions',
+    'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-tool-registry-native', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-user-questions',
   ].map(name => ({ id: name, name: '@deepseek-ai/' + name }))))
 
   const ctx = await boot('memory-r4-receipt-test', config, [], undefined, new URL('../package.json', import.meta.url).href)
