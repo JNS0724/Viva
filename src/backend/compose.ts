@@ -49,7 +49,9 @@ import { registerFilesIpc } from './files-ipc.ts'
 import { LEGACY_FEED_ARCHIVE_ID, openHistoryDb, type Conversation } from './history-db.ts'
 import { createForegroundHistory, type ForegroundHistory } from './foreground-history.ts'
 import { checkImages, type ImageRef } from '../shared/images.ts'
-import { checkMessageQuote, formatQuotedReply, type MessageQuote } from '../shared/message-quote.ts'
+import type { MessageQuote } from '../shared/message-quote.ts'
+import { checkConversationQuote, formatConversationQuote, isResourceQuote, type ConversationQuote } from '../shared/file-quote.ts'
+import { fileScope } from './workspace-files.ts'
 import { createDroppedFileRegistry, inlineAttachedFiles } from './attached-files.ts'
 import { imagesForPrompt, registerImageIpc } from './image-ipc.ts'
 import type { IpcRegistry } from '../shared/ipc-contract.ts'
@@ -934,7 +936,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       if (sessions.isChanging()) throw new Error(t("main.main.preparing.a.new.topic.please.wait"))
       // With pictures the words may be left out.
       const question = images?.length && text === '' ? '' : assertText(text, 'prompt', MAX_PROMPT_CHARS)
-      const quote = checkMessageQuote(rawQuote)
+      const quote = checkConversationQuote(rawQuote)
       if (quote === null) throw new Error(t('main.history-schema.invalid.message.quote'))
       const pictures = imagesForPrompt(imageStore, images)
       const imageRefs = checkImages(images) ?? []
@@ -956,7 +958,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     /** Words said while a HumanTurn runs steer into it; during a ReportTurn they queue as the next HumanTurn. */
     ipcMain.handle('agent:steer', async (_event, text, operation, rawQuote) => {
       const words = assertText(text, 'steer', MAX_PROMPT_CHARS)
-      const quote = checkMessageQuote(rawQuote)
+      const quote = checkConversationQuote(rawQuote)
       if (quote === null) throw new Error(t('main.history-schema.invalid.message.quote'))
       const deliveryId = operation ?? randomUUID()
       if (coordinator.turn().stopping || coordinator.stoppedContext() !== null) {
@@ -972,10 +974,12 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       }
       if (historyDb.promptPending([deliveryId])) throw new Error(t('main.memory.change.pending'))
       const agent = requireBridge(), origin = sessions.context(), originTopicId = sessions.topicId(), generation = coordinator.lease(), admitted = coordinator.admission(), originalTurn = coordinator.turn()
-      const resolvedQuote = resolveMessageQuote(origin.conversationId, quote)
+      const resolvedQuote = validateQuote(origin.conversationId, quote)
+      if (historyDb.promptDelivery(deliveryId) === 'not-sent' && !historyDb.matchesPromptText([deliveryId], words, resolvedQuote))
+        throw new Error(t('main.memory.operation.conflict'))
       historyDb.reservePromptDelivery([deliveryId])
       foregroundHistory?.userSteer({ text: words, ...(resolvedQuote ? { quote: resolvedQuote } : {}), sourceId: deliveryId })
-      const wireQuote = resolvedQuote && !resolvedQuote.link ? resolveMessageQuote(origin.conversationId, resolvedQuote) : resolvedQuote
+      const wireQuote = resolvedQuote && !isResourceQuote(resolvedQuote) && !resolvedQuote.link ? resolveMessageQuote(origin.conversationId, resolvedQuote) : resolvedQuote
       const selected = () => generation() && dsh.current === agent
         && !sessions.isChanging() && !agent.isSwitching() && !coordinator.turn().stopping && coordinator.stoppedContext() === null && sameContext(origin, sessions.context())
       const held = () => selected() && coordinator.canSteerHuman() && coordinator.turn().id === originalTurn.id && (!admitted || admitted.current())
@@ -1091,11 +1095,11 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   async function deliverHumanSteer(words: string, deliveryId: string, agent: Bridge,
-    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string, turnId?: string, quote?: MessageQuote): Promise<IpcResults['agent:steer']> {
+    held: () => boolean, selected: () => boolean, onDispatch?: () => void, threadId?: string, turnId?: string, quote?: ConversationQuote): Promise<IpcResults['agent:steer']> {
     // A normally finished turn asks the renderer to resend as a new question;
     // cancellation or a replacement selection must never do so.
     const retiredReason = (): 'idle' | 'unavailable' => selected() ? 'idle' : 'unavailable'
-    const wireWords = quote ? [formatQuotedReply(quote), words].join('\n\n') : words
+    const wireWords = quote ? [formatConversationQuote(quote), words].join('\n\n') : words
     let dispatched = false
     try {
       const result = !held() ? { ok: false, reason: retiredReason(), delivery: 'not-sent' as const }
@@ -1110,6 +1114,12 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     }
   }
 
+  function validateQuote(conversationId: string | null | undefined, quote?: ConversationQuote) {
+    if (!isResourceQuote(quote)) return resolveMessageQuote(conversationId, quote)
+    if (quote.kind === 'file' && quote.scope !== fileScope(workDirNow() ?? lastInfo.cwd ?? '')) throw new Error(t('browse.quoteExpired'))
+    return quote
+  }
+
   /** Authoritatively resolves a quoted assistant reply's timeline link in `conversationId`, ignoring client-supplied links. */
   function resolveMessageQuote(conversationId: string | null | undefined, quote: MessageQuote | undefined): MessageQuote | undefined {
     if (!quote) return undefined
@@ -1121,26 +1131,26 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   /** A retained prompt keeps its original selection and operation through a report turn, then opens its own HumanTurn. */
-  function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = [], quote?: MessageQuote): Promise<IpcResults['agent:prompt']> {
+  function sendHumanPrompt(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), turnId: string = randomUUID(), imageRefs: readonly ImageRef[] = [], quote?: ConversationQuote): Promise<IpcResults['agent:prompt']> {
     let agent = requireBridge()
     let origin = sessions.context()
     let originTopicId = sessions.topicId()
-    const resolvedQuote = resolveMessageQuote(origin.conversationId, quote)
+    const resolvedQuote = validateQuote(origin.conversationId, quote)
     const retained = coordinator.deferred()
     const key = JSON.stringify(operation)
     const fingerprint = createHash('sha256').update(JSON.stringify({ origin, question, pictures, quote: resolvedQuote ?? null })).digest('hex')
     const prior = pendingHumanPrompts.get(key)
     if (prior) return prior.fingerprint === fingerprint ? prior.promise
       : Promise.reject(new Error(t('main.memory.context.stale')))
-    if (Array.isArray(operation) && !historyDb.matchesPromptText(operation, question)) {
+    if (Array.isArray(operation) && !historyDb.matchesPromptText(operation, question, resolvedQuote)) {
       return Promise.reject(new Error(t('main.memory.context.stale')))
     }
     if (typeof operation === 'string' && historyDb.promptDelivery(operation) === 'not-sent'
-      && !historyDb.matchesPromptText([operation], question)) {
+      && !historyDb.matchesPromptText([operation], question, resolvedQuote)) {
       return Promise.reject(new Error(t('main.memory.operation.conflict')))
     }
     if (typeof operation === 'string' && historyDb.promptDelivery(operation) === 'sent') {
-      return historyDb.matchesPromptText([operation], question) ? Promise.resolve(undefined)
+      return historyDb.matchesPromptText([operation], question, resolvedQuote) ? Promise.resolve(undefined)
         : Promise.reject(new Error(t('main.memory.context.stale')))
     }
     const sources = typeof operation === 'string' ? [operation] : [...operation]
@@ -1230,7 +1240,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
   }
 
   /** chat.said's route: the question goes to the conversation on screen. */
-  async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), quote?: MessageQuote) {
+  async function sayInChat(question: string, pictures: ReturnType<typeof imagesForPrompt>, operation: string | string[] = randomUUID(), quote?: ConversationQuote) {
     let agent = requireBridge()
     const admission = coordinator.admission()
     const assertAdmitted = () => { if (admission && !admission.current()) throw new ForegroundRequestRetired() }
@@ -1278,7 +1288,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
     emitToRenderer({ type: 'turn_started', turnId: activeTurn.id, by: 'user', context: sessions.context() })
     const carried = sessions.takeCarried()
     const inlined = !replay && question ? inlineAttachedFiles(question, file => droppedFiles.has(file)) : ''
-    const quoted = quote ? formatQuotedReply(quote) : ''
+    if (isResourceQuote(quote)) validateQuote(sessions.context().conversationId, quote)
+    const quoted = quote ? formatConversationQuote(quote) : ''
     const held = admission ? () => admission.current() : undefined
     const words = [carried, inlined, quoted, question].filter(Boolean).join('\n\n')
     const failed = (error: unknown) => {
@@ -1358,6 +1369,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         return { ...started, conversationId: next.id, topicId: next.topicId ?? next.id, remembersHistory: false }
       })
       : await sessions.switchDirectory(dir)
+    taskRuntime?.resetTaskFiles()
     emitToRenderer({ type: 'workdir', cwd: dir, info })
     return info
   }
@@ -1617,6 +1629,8 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
         return dsh.current === bridge && modelStore.summaryModel() === selected ? result : null
       },
       waitsOf: (taskId) => dsh.current?.taskWaits(taskId) ?? { permissions: [], questions: [] },
+      workspaceRoot: () => workDirNow() ?? config.cwd,
+      writtenFilesOf: id => traceDb?.writtenFilesOf(id) ?? [],
       stepsOf: (taskId, options) => traceDb ? traceDb.toolStepsOf(taskId, options) : [],
       apply: applyChange,
       publish: emitToRenderer,

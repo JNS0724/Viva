@@ -97,3 +97,10 @@ test('a channel missing from the contract cannot be registered', () => {
   assert.throws(() => (ipc.handle as RawIpc['handle'])('agent:unchecked', () => {}), /agent:unchecked has no entry in ipc-contract\.ts/)
   assert.throws(() => (ipc.on as RawIpc['on'])('agent:unchecked', () => {}), /has no entry/)
 })
+
+test('browser operations are bounded and cannot pass a script or arbitrary command', () => {
+  assert.equal(argsProblem('browser:command', [1, { action: 'open', href: 'https://reader.invalid/' }]), null)
+  for (const command of [{ action: 'evaluate' }, { action: 'stop', code: 'ignored' },
+    { action: 'find', text: 'a'.repeat(513), next: false }, { action: 'layout', rect: { x: 1, y: 1, width: -1, height: 50 } }])
+    assert.ok(argsProblem('browser:command', [2, command]))
+})

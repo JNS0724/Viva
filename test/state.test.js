@@ -172,7 +172,7 @@ test('drawer and island toggles', () => {
   const opened = run([{ type: 'toggle_drawer' }, { type: 'toggle_island' }])
   const closed = run([{ type: 'close_drawer' }, { type: 'close_island' }], opened)
 
-  assert.equal(opened.drawer, 'trace')
+  assert.equal(opened.drawer, 'browse')
   assert.equal(opened.island, true)
   assert.equal(closed.drawer, null)
   assert.equal(closed.island, false)

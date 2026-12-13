@@ -17,8 +17,8 @@
     {
       "en": "docs/features.md",
       "zh": "docs/features.zh-CN.md",
-      "enHash": "219b0f4c6d18d6f27a442890cccb25daf62e8bc7f6b4011cf31a96fd9285abcc",
-      "zhHash": "6fc47e25963b657e9358fe70447fd3809b0be0169ca6ec547842f13ba39f7cb1"
+      "enHash": "f9470823f87ff46dfd9cfff0032cfb322bca2bb2d172d8cdba64fe954c5ea74d",
+      "zhHash": "0d84864ffa1654db93f12cc5c55cbc0f547b1b8bf13806502f79d7076a769573"
     },
     {
       "en": "docs/live-check.md",
@@ -65,8 +65,8 @@
     {
       "en": "docs/ui-guidelines.md",
       "zh": "docs/ui-guidelines.zh-CN.md",
-      "enHash": "17af3a10874a414fc9e8e68f8f5fb182a43bbec74451ed9a2cac927ec4a5ab42",
-      "zhHash": "f1eda4f80dd35765b7627e547e3710457bad9f0243696d3962cc9fc51070938e"
+      "enHash": "067dbc34aa3c0bd55129024a87e1a21b7d8da641536d180a42f1b51c3bb424cf",
+      "zhHash": "6de35546230b1fb93fb09de3d584a1a9e86b5d0abad99567613dc4e8c8d1df01"
     },
     {
       "en": "docs/system-design.md",
@@ -109,6 +109,12 @@
       "zh": "docs/context-and-task-progress-plan.zh-CN.md",
       "enHash": "b5e3adf2230d899da6a9e295d43b639786ba8b3f922e7da61ca57f8645bb9256",
       "zhHash": "dd1f45f5927498031f1145a622a5b8797cc53aa0a5e9a75d6cdbcb880d0f14c0"
+    },
+    {
+      "en": "docs/sidebar-browsing-plan.md",
+      "zh": "docs/sidebar-browsing-plan.zh-CN.md",
+      "enHash": "f53c1b7eb783ad64d9db3b017fcfcb488bb7f5c966a0cdd8d62efdb77ee3c348",
+      "zhHash": "a36149007dba58af0f3b2b45096006d447754a63d56388cc773e34da0650526f"
     }
   ],
   "bilingual": [

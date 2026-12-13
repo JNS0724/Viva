@@ -1,3 +1,5 @@
+import { registerBrowser } from './browser.ts'
+import { pathToFileURL } from 'node:url'
 import { t } from '../shared/i18n/translate.ts'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
@@ -590,6 +592,7 @@ app.whenReady().then(async () => {
   const started = await keeper.start()
   forwardChannels(started)
   shellPreferences = await started.connection.control<Preferences>('preferences-get')
+  registerBrowser(ipcMain, () => win, pathToFileURL(path.join(CODE_ROOT, 'src', 'renderer', 'index.html')).href)
   registerThemeIpc(ipcMain, {
     getTheme: () => shellPreferences.theme,
     saveTheme: async (theme) => {

@@ -6,6 +6,8 @@ import type { TaskWindow } from './task-runtime.ts'
  * holds and writes the tasks. Nothing is kept here.
  */
 export function registerTaskIpc(ipcMain: Pick<IpcRegistry, 'handle'>, tasks: TaskWindow): void {
+  ipcMain.handle('task:files', (_event, cwd, key) => tasks.files(cwd, key))
+  ipcMain.handle('task:resolveFile', (_event, cwd, key, path, epoch) => tasks.resolveFile(cwd, key, path, epoch))
   ipcMain.handle('task:finished', () => tasks.finished())
   ipcMain.handle('task:close', (_event, taskId) => tasks.close(taskId))
   ipcMain.handle('task:stop', (_event, taskId) => tasks.stop(taskId))

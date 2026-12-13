@@ -1,3 +1,4 @@
+import { isFileQuote } from '../../shared/file-quote.ts'
 import { onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { localeRevision } from '../../shared/i18n/locale.ts'
@@ -9,6 +10,7 @@ import { h } from './dom.ts'
 import { renderDrawer } from './drawer.ts'
 import { renderEarlier } from './earlier.ts'
 import { queueLayout } from './reconcile.ts'
+import { renderExecution, releaseExecution } from './execution.ts'
 import { renderHistoryPanel, renderToast } from './history-panel.ts'
 import { renderHome } from './home.ts'
 import { renderHub } from './hub.ts'
@@ -67,15 +69,20 @@ function renderTopicLabelIfChanged(area: HTMLElement | null, state: State, handl
 }
 
 let renderedPermissionInputs: unknown[] = []
+let changedQuote: State['quote'] = null
 let renderedQuoteInputs: unknown[] = []
 
 function renderDraftQuoteIfChanged(container: HTMLElement | null, state: State, handlers: Handlers) {
   if (!container) return
   const shown = state.question ? null : state.quote
-  const inputs = [localeRevision(), shown]
+  if (changedQuote !== state.quote) changedQuote = null
+  if (isFileQuote(shown) && state.files.preview?.documentId === shown.documentId &&
+    (state.files.updated || state.files.preview.version !== shown.version)) changedQuote = shown
+  const changed = !!shown && changedQuote === shown
+  const inputs = [localeRevision(), shown, changed]
   if (inputs.every((value, i) => value === renderedQuoteInputs[i])) return
   renderedQuoteInputs = inputs
-  renderDraftQuote(container, shown, handlers)
+  renderDraftQuote(container, shown, handlers, changed)
 }
 
 /** The permission picker by the input: redrawn when the level, its menu or whether a turn runs changes. */
@@ -158,9 +165,7 @@ function renderThreadIfChanged(dom: Dom, state: State, handlers: Handlers, now: 
 
 /** The drawer only depends on these slices; skipping identical renders keeps its scroll and hover state intact. */
 function renderDrawerIfChanged(container: HTMLElement, state: State, handlers: Handlers) {
-  const inputs = state.drawer === 'files'
-    ? [state.files, state.timeline, state.tools, state.info.cwd]
-    : [state.timeline, state.tools, state.modelCalls, state.thoughts, state.usage, state.restoredTrace, state.traceDetail]
+  const inputs: unknown[] = state.drawer === 'browse' ? [state.files, state.tabs] : []
   inputs.unshift(localeRevision(), state.drawer, Boolean(state.permission || state.question || state.secret))
   if (inputs.length === renderedDrawerInputs.length && inputs.every((value, i) => value === renderedDrawerInputs[i])) return
   renderedDrawerInputs = inputs
@@ -169,10 +174,21 @@ function renderDrawerIfChanged(container: HTMLElement, state: State, handlers: H
 
 /** The panel only depends on its own slice; skipping identical renders keeps hover and focus in the list. */
 function renderHistoryIfChanged(dom: Dom, state: State, handlers: Handlers) {
-  const inputs = [localeRevision(), state.history, state.review]
-  if (inputs.every((value, i) => value === renderedHistoryInputs[i])) return
+  const active = Boolean(state.history.open && state.history.execution)
+  const inputs = [localeRevision(), state.history, state.review, ...(active ?
+    [state.timeline, state.tools, state.modelCalls, state.thoughts, state.usage, state.restoredTrace, state.traceDetail] : [])]
+  if (inputs.length === renderedHistoryInputs.length && inputs.every((value, i) => value === renderedHistoryInputs[i])) return
   renderedHistoryInputs = inputs
-  renderHistoryPanel(dom, state, handlers)
+  dom.execution.hidden = !active
+  dom.historyList.hidden = active
+  dom.historyList.parentElement!.querySelector<HTMLElement>('.history-search')!.hidden = active
+  dom.executionButton.setAttribute('aria-pressed', String(active))
+  dom.conversationsButton.setAttribute('aria-pressed', String(!active))
+  if (active) renderExecution(dom.execution, state, handlers)
+  else {
+    releaseExecution(dom.execution)
+    renderHistoryPanel(dom, state, handlers)
+  }
 }
 
 let renderedTasksPage: unknown[] = []

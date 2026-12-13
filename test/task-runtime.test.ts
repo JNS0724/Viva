@@ -1,3 +1,4 @@
+import { createTaskFiles } from '../src/backend/task-files.ts'
 import { decodeUpdate } from '../src/renderer/agent-event-decoder.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -1011,4 +1012,84 @@ test('task:resume one-click resumes an interrupted task and rejects running, end
   const afterEnded = await later.call<{ ok: boolean, problem?: string }>('task:resume', task.id)
   assert.equal(afterEnded.ok, false)
   h.db.close()
+})
+
+test('a write followed by a question still publishes its file count while waiting', async t => {
+  const { start, switchContext, emit, snapshots, tasks } = setup()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-files-'))
+  t.after(() => { tasks.dispose(); fs.rmSync(root, { force: true, recursive: true }) })
+  switchContext(root)
+  const { task } = await start('report')
+  fs.writeFileSync(path.join(root, 'report.md'), '# Ready')
+  for (const update of [
+    { sessionUpdate: 'tool_call', title: 'write', toolCallId: 'w', rawInput: { file_path: 'report.md' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'w', status: 'completed' },
+  ]) emit({ type: 'task_update', taskId: task.id, update })
+  emit({ type: 'task_question', taskId: task.id, questionId: 'q1', questions: [] })
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(snapshots.at(-1)?.status, 'waiting')
+  assert.equal(snapshots.at(-1)?.artifactCount, 1)
+  assert.equal(snapshots.at(-1)?.progress, undefined)
+  const list = tasks.window.files(root, null)
+  assert.ok('path' in list.rows[0])
+  assert.equal(list.rows[0].path, 'report.md')
+  tasks.resetTaskFiles()
+  assert.throws(() => tasks.window.resolveFile(root, list.rows[0], 'report.md', list.epoch))
+})
+
+test('task sources pair successful fetches, stay out of snapshots and never become file paths', async t => {
+  const { start, switchContext, emit, snapshots, tasks } = setup()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-links-'))
+  t.after(() => { tasks.dispose(); fs.rmSync(root, { force: true, recursive: true }) })
+  switchContext(root)
+  const { task } = await start('research')
+  const fetchLink = (url: string, status = 'completed') => {
+    for (const update of [
+      { sessionUpdate: 'tool_call', title: 'web_fetch', toolCallId: 'ref', rawInput: { url } },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'ref', status },
+    ]) emit({ type: 'task_update', taskId: task.id, update })
+  }
+  fetchLink('https://reader.invalid/error', 'failed')
+  fetchLink('https://u:pass@reader.invalid/')
+  fetchLink('file:///tmp/report')
+  fetchLink('https://reader.invalid/' + 'a'.repeat(3980))
+  fetchLink('https://READER.invalid/a')
+  fetchLink('https://reader.invalid/a')
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(snapshots.at(-1)?.artifactCount, 1)
+  assert.ok(!JSON.stringify(snapshots.at(-1)).includes('reader.invalid'))
+  const list = tasks.window.files(root, null)
+  const row = list.rows[0]
+  assert.ok('href' in row)
+  assert.equal(row.href, 'https://reader.invalid/a')
+  assert.throws(() => tasks.window.resolveFile(root, row, row.href, list.epoch))
+  for (let i = 0; i < 30; i++) fetchLink('https://reader.invalid/source/' + i)
+  const full = tasks.window.files(root, row)
+  assert.equal(full.rows.length, 20)
+  assert.equal(full.limited, true)
+  tasks.resetTaskFiles()
+  assert.equal(tasks.window.files(root, null).rows.length, 0)
+})
+
+test('a run interrupted by workspace changes cannot claim a single complete result', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-reset-'))
+  const owner = { taskId: 't', runId: 'r', segmentId: 's', cwd: root, title: 'Report' }
+  const history = [{ name: 'write', args: { file_path: 'a.md' }, at: 1 }]
+  const files = createTaskFiles(() => root, () => owner, () => history, () => {})
+  t.after(() => { files.clear(); fs.rmSync(root, { force: true, recursive: true }) })
+  const write = (name: string) => {
+    fs.writeFileSync(path.join(root, name), '# Ready')
+    files.accept('t', 'r', { sessionUpdate: 'tool_call', title: 'write', toolCallId: name, rawInput: { file_path: name } })
+    files.accept('t', 'r', { sessionUpdate: 'tool_call_update', toolCallId: name, status: 'completed' })
+  }
+  files.begin('t', 'r')
+  write('a.md')
+  files.clear()
+  write('b.md')
+  files.summary('t', 'r', true)
+  const list = files.list(root, owner)
+  assert.equal(list.limited, true)
+  assert.equal(list.historical, true)
+  assert.deepEqual(list.rows.map(row => 'path' in row && row.path), ['b.md', 'a.md'])
+  assert.equal(files.resolve(root, owner, 'a.md', list.epoch), 'a.md')
 })

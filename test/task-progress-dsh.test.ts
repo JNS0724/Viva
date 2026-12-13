@@ -11,7 +11,7 @@ import { createTaskRuntime, type TaskRuntime, type WindowSnapshot } from '../src
 import { DEEPSEEK_DEFAULT, piAiProviders, providerEnv, modelValue, type Provider } from '../src/backend/model-providers.ts'
 import { startFakeLlm } from './fixtures/fake-llm.ts'
 
-for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavailable'] as const) test('five DSH workers share the global summary model ' + mode, { timeout: DSH_TIMEOUT_MS }, async t => {
+for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavailable', 'files'] as const) test('five DSH workers share the global summary model ' + mode, { timeout: DSH_TIMEOUT_MS }, async t => {
   let release!: () => void
   const gate = { promise: new Promise<void>(resolve => { release = resolve }), resolve: () => release() }
   const snapshots: WindowSnapshot[] = []
@@ -34,6 +34,7 @@ for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavaila
     const sample = input.match(/WORKER_([0-4])/)?.[1]
     if (!sample) return { text: 'main context' }
     workers.set(sample, request.model)
+    if (mode === 'files' && !input.includes('tool_result')) return { tool: { name: 'write', input: { file_path: 'output-' + sample + '.md', content: '# report ' + sample } } }
     if (!input.includes('tool_result')) return { tool: { name: 'read', input: { file_path: 'sample-' + sample + '.txt' } } }
     return { text: 'finished worker ' + sample, waitFor: gate.promise }
   }
@@ -43,7 +44,7 @@ for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavaila
     baseURL: gateway?.url ?? '', models: ['worker', 'private-small', 'worker-b', 'worker-c', 'worker-d', 'worker-e'].map(id => ({ id })),
   }
   const h = await startHarness(t, custom ? {
-    decideFirst,
+    decideFirst, allow: mode === 'files',
     models: () => ({ providers: piAiProviders([p]),
       deepseek: true, defaultModel: { provider: p.id, model: 'worker' } }),
     env: providerEnv([p]),
@@ -66,6 +67,7 @@ for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavaila
   const reports: string[] = []
   runtime = createTaskRuntime({ db, store, current: () => current, agentInfo: () => ({ mode: 'live' }), agent,
     effects: { queue: (_kind, key) => { reports.push(key) }, cancel: () => {}, cancelStarting: () => {} },
+    summariesEnabled: () => mode !== 'files',
     summarizeProgress: async (request, signal) => {
       requests.push(request.sessionId)
       const selected = mode === 'disabled' ? 'off'
@@ -89,7 +91,18 @@ for (const mode of ['official', 'main', 'pinned', 'cross', 'disabled', 'unavaila
     await agent.prompt('seed two')
     const ids = await Promise.all(Array.from({ length: 5 }, async (_, i) => (await tasks.start('WORKER_' + i)).taskId))
     assert.equal(new Set(ids).size, 5)
-    if (mode === 'disabled' || mode === 'unavailable') {
+    if (mode === 'files') {
+      assert.ok(await eventually(() => new Set(snapshots.filter(s => s.artifactCount === 1).map(s => s.taskId)).size === 5, { timeoutMs: 8000 }),
+        JSON.stringify(snapshots.map(s => [s.status, s.currentAction, s.artifactCount]).slice(-15)))
+      assert.equal(requests.length, 0)
+      const recent = runtime.window.files(h.workspace, null)
+      assert.equal(recent.rows.length, 5)
+      for (const [i, id] of ids.entries()) {
+        const row = recent.rows.find(item => item.taskId === id)
+        assert.ok(row && 'path' in row)
+        assert.equal(runtime.window.resolveFile(h.workspace, row, row.path, recent.epoch), 'output-' + i + '.md')
+      }
+    } else if (mode === 'disabled' || mode === 'unavailable') {
       assert.ok(await eventually(() => new Set(snapshots.filter(s => s.progress).map(s => s.taskId)).size === 5))
       assert.ok(await eventually(() => replies.length === 5))
       assert.deepEqual(replies, Array(5).fill(null))

@@ -151,8 +151,8 @@ async function pageSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   await until(win, `(() => { const seen = ${pageState}; return seen.open && !document.getElementById('tasks-page').hidden && seen })()`, 'back on the 后台 page')
   await run(win, escape)
   await wait(UI_WAIT_MS)
-  const closed = await run(win, `({ open: document.getElementById('tasks-page').dataset.open, tabs: document.querySelectorAll('#drawer .tab-task').length })`)
-  expect(closed.open === 'false' && closed.tabs === 0, 'Esc should close the page; the drawer has no task tabs', closed)
+  const closed = await run(win, `document.getElementById('tasks-page').dataset.open`)
+  expect(closed === 'false', 'Esc should close the task page', closed)
 }
 
 const BIG_ASK = '把全部文档整理好，顺手接入演示服务'

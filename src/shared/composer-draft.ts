@@ -1,7 +1,8 @@
+import { checkResourceQuote, type ResourceQuote } from './file-quote.ts'
 /** One application-run draft per selected conversation, shared by the two composer hosts. */
 export interface DraftFile { path: string, name: string, size: number }
 export interface DraftImage { id: string, size?: number }
-export interface DraftContent { text: string, files: DraftFile[], images: DraftImage[], error: string | null }
+export interface DraftContent { fileQuote?: ResourceQuote | null, text: string, files: DraftFile[], images: DraftImage[], error: string | null }
 export interface DraftSnapshot extends DraftContent { key: string, version: number, epoch: number, sequence: number, owner: 'main' | 'desk', baseImages?: string[], baseFiles?: string[], baseError?: string | null }
 export const EMPTY_DRAFT: Readonly<DraftContent> = Object.freeze({ text: '', files: [], images: [], error: null })
 
@@ -45,8 +46,10 @@ export function createComposerDraftStore(changed: (snapshot: DraftSnapshot) => v
       const fileBase = new Set(next.baseFiles ?? content().files.map(file => file.path)), paths = new Set(next.files.map(file => file.path))
       const files = [...next.files, ...content().files.filter(file => !fileBase.has(file.path) && !paths.has(file.path))].slice(0, 10)
       const error = next.baseError === undefined || next.baseError === content().error ? next.error : content().error
+      const fileQuote = next.fileQuote ? checkResourceQuote(next.fileQuote) : undefined
+      if (next.fileQuote && !fileQuote) return { ok: false, draft: snapshot() }
       sequence = next.sequence
-      drafts.set(key, { text: next.text, files: structuredClone(files), images: structuredClone(images), error, version: content().version + 1 })
+      drafts.set(key, { ...(fileQuote ? { fileQuote } : {}), text: next.text, files: structuredClone(files), images: structuredClone(images), error, version: content().version + 1 })
       return { ok: true, draft: publish() }
     },
     appendImage(target: string, image: DraftImage) {

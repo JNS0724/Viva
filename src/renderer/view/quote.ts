@@ -1,3 +1,4 @@
+import { isResourceQuote, type ConversationQuote } from '../../shared/file-quote.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import {
   MAX_QUOTE_TASK_TITLE_CHARS,
@@ -85,7 +86,7 @@ export function replyQuoteFor(
 }
 
 /** Staged quote preview bar above the composer textarea. */
-export function renderDraftQuote(container: HTMLElement, quote: MessageQuote | null, handlers: Handlers) {
+export function renderDraftQuote(container: HTMLElement, quote: ConversationQuote | null, handlers: Handlers, changed = false) {
   if (!quote) {
     container.hidden = true
     container.replaceChildren()
@@ -96,10 +97,11 @@ export function renderDraftQuote(container: HTMLElement, quote: MessageQuote | n
     h('div', { class: 'draft-quote', role: 'group', 'aria-label': t('composer.quote.label') },
       h('div', { class: 'draft-quote-body' },
         h('div', { class: 'draft-quote-head' },
-          h('span', { class: 'draft-quote-label', text: t('composer.quote.label') }),
-          ...(quote.tasks ?? []).map(task => h('span', { class: 'draft-quote-task', title: `#${task.title}`, text: `#${task.title}` })),
+          h('span', { class: 'draft-quote-label', text: isResourceQuote(quote) ? [quote.name, quote.kind === 'web' ? new URL(quote.href).host : quote.heading, changed ? t('browse.old') : ''].filter(Boolean).join(' · ') : t('composer.quote.label') }),
+          ...(isResourceQuote(quote) ? [] : quote.tasks ?? []).map(task => h('span', { class: 'draft-quote-task', title: `#${task.title}`, text: `#${task.title}` })),
         ),
-        h('div', { class: 'draft-quote-text', text: quotePreviewLine(quote.text, 160) }),
+        h('div', { class: 'draft-quote-text', text: quotePreviewLine(quote.text || (isResourceQuote(quote) && quote.kind === 'web' ? quote.href : ''), 160),
+          title: isResourceQuote(quote) && quote.kind === 'web' ? quote.href : undefined }),
       ),
       h('button', {
         class: 'draft-quote-x',
@@ -113,7 +115,14 @@ export function renderDraftQuote(container: HTMLElement, quote: MessageQuote | n
 }
 
 /** Compact quote block shown at the top of a sent user bubble. */
-export function messageQuoteView(quote: MessageQuote, handlers?: Handlers, jumpable = false): HTMLElement {
+export function messageQuoteView(quote: ConversationQuote, handlers?: Handlers, jumpable = false): HTMLElement {
+  if (isResourceQuote(quote) && quote.kind === 'web') return h('button', {
+    class: 'msg-quote msg-quote-link', type: 'button', title: quote.href, onClick: () => handlers?.openLink?.(quote.href),
+  }, h('strong', { text: new URL(quote.href).host + ' · ' + quote.name }),
+  h('div', { class: 'msg-quote-text', text: quotePreviewLine(quote.text || quote.href, 140), title: quote.text || quote.href }))
+  if (isResourceQuote(quote) && quote.kind === 'file') return h('div', { class: 'msg-quote' },
+    h('strong', { text: [quote.name, quote.heading].filter(Boolean).join(' · ') }),
+    h('div', { class: 'msg-quote-text', text: quotePreviewLine(quote.text, 140), title: quote.text }))
   const tasks = quote.tasks?.length
     ? h('div', { class: 'msg-quote-tasks' },
         quote.tasks.map(task => h('span', { class: 'msg-quote-task', title: `#${task.title}`, text: `#${task.title}` })))

@@ -51,6 +51,8 @@ export interface ActiveTool { toolCallId: string, title: string }
 
 /** A task as `task:finished` gives it back: ended; at work in this launch (a reloaded window); or one Viva quit on. */
 export type KeptTask = ({
+  artifactCount?: number
+  artifactVersion?: number
   mark?: TaskMark
   goal?: string
   lastTouchAt?: number
@@ -71,6 +73,11 @@ export type KeptTask = ({
 export interface TaskOpening { words: string, images?: readonly ImageRef[], task?: TaskSummary, hostSession?: string | null }
 
 export interface IpcResults {
+  'files:apps': readonly import('./file-preview.ts').FileApp[]
+  'files:resolve': string
+  'files:preview': import('./file-preview.ts').FilePreview
+  'files:list': { path: string, entries: import('./file-preview.ts').FolderEntry[], truncated: boolean }
+  'files:image': string
   'diagnostics:export': { status: 'saved' | 'cancelled' | 'failed' | 'busy'; reason?: string }
   'diagnostics:open-folder': void
   'diagnostics:binding': string | undefined
@@ -78,6 +85,9 @@ export interface IpcResults {
   'diagnostics:clear': { status: 'cleared' | 'cleanup_pending' | 'busy' }
   'diagnostics:debug': void
   'diagnostics:status': { state: 'initializing' | 'ready' | 'stalled' | 'unavailable' | 'closed'; droppedCount: number; queuedBytes: number; activeCount: number; exporting: boolean; debugRemainingMs: number; cleanupPending: boolean }
+  'browser:clear': boolean
+  'browser:excerpt': import('./file-quote.ts').WebQuote | null
+  'browser:command': boolean
   'theme:get': import('./theme.ts').ThemeState
   'theme:set': import('./theme.ts').ThemeState
   'draft:get': import('./composer-draft.ts').DraftSnapshot
@@ -103,6 +113,8 @@ export interface IpcResults {
   'schedules:decline': void
   'schedules:pause': ScheduleView
   'schedules:delete': { deleted: boolean }
+  'task:files': import('./file-preview.ts').TaskFileList
+  'task:resolveFile': string
   'task:finished': KeptTask[]
   /** Said on the live channel (`waits`, a SessionWaits), in its place among the pushes. */
   'agent:waits': true
@@ -144,4 +156,4 @@ export interface TaskSnapshot {
   goal?: string, lastTouchAt?: number, explicitStage?: ExplicitTaskStage, stageAt?: number,
   hasFileWrites?: boolean, worktrees?: readonly TaskWorktreeRef[],
 }
-export type WindowSnapshot = TaskSnapshot & { progress?: string, taskSeq: number, opening?: TaskOpening }
+export type WindowSnapshot = TaskSnapshot & { artifactCount?: number, artifactVersion?: number, progress?: string, taskSeq: number, opening?: TaskOpening }

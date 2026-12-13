@@ -5,6 +5,7 @@ import type { ActionHandlers } from './action-types.ts'
  */
 export const initialHistory = Object.freeze({
   open: false,
+  execution: null as { turn?: string } | null,
   query: '',
   /** null until the hits for `query` are in: messages of the timeline (timeline-search.js) */
   results: null,
@@ -13,8 +14,10 @@ export const initialHistory = Object.freeze({
 const withHistory = (state: State, changes: Partial<State['history']>): State => ({ ...state, history: { ...state.history, ...changes } })
 
 export const HISTORY_ACTIONS: ActionHandlers = {
-  history_open: (state) => withHistory({ ...state, island: false, picker: false }, { open: true }),
-  history_close: (state) => withHistory(state, { open: false }),
+  execution_open: (state, { turn }) => withHistory({ ...state, island: false, picker: false, traceDetail: null },
+    { open: true, execution: { turn } }),
+  history_open: (state) => withHistory({ ...state, island: false, picker: false, traceDetail: null }, { open: true, execution: null }),
+  history_close: (state) => withHistory(state.history.execution ? { ...state, traceDetail: null } : state, { open: false, execution: null }),
   history_toggle: (state) => (state.history.open
     ? HISTORY_ACTIONS.history_close!(state, {})
     : HISTORY_ACTIONS.history_open!(state, {})),

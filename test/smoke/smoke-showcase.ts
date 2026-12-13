@@ -133,14 +133,14 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
 
   // Open 查看过程 on the finished turn and inspect its read-only model call prompt detail.
   await run(win, `[...document.querySelectorAll('#thread button.receipt')].at(-1)?.click()`)
-  await until(win, `[...document.querySelectorAll('.drawer .trace-node')].some((el) => el.dataset.traceKey?.startsWith('model-'))`, 'the trace model node')
-  await run(win, `[...document.querySelectorAll('.drawer .trace-node')].filter((el) => el.dataset.traceKey?.startsWith('model-')).at(-1)?.click()`)
-  await until(win, q('.drawer .trace-model-overview'), 'the read-only model prompt detail')
+  await until(win, `[...document.querySelectorAll('#execution .trace-node')].some((el) => el.dataset.traceKey?.startsWith('model-'))`, 'the trace model node')
+  await run(win, `[...document.querySelectorAll('#execution .trace-node')].filter((el) => el.dataset.traceKey?.startsWith('model-')).at(-1)?.click()`)
+  await until(win, q('#execution .trace-model-overview'), 'the read-only model prompt detail')
   await run(win, `(() => { const jump = document.getElementById('jump-latest'); if (jump && !jump.hidden) jump.click(); })()`)
   await wait(UI_WAIT_MS)
   await capture(win, outDir, 'agent-activity-detail')
-  await run(win, `document.getElementById('toggle-drawer').click()`)
-  await until(win, `document.getElementById('drawer').dataset.open !== 'true'`, 'the drawer closed')
+  await run(win, `document.getElementById('hub-back').click()`)
+  await until(win, `document.getElementById('hub').dataset.open !== 'true'`, 'the drawer closed')
 
   // 自动 lets ordinary steps through and asks before removing files, so the cleanup shows its permission card.
   await run(win, `${q('#perm-area .perm-chip')}.click()`)
@@ -171,7 +171,7 @@ async function chatScenes(win: SmokeWindow, outDir: string, desk: SmokeDesk) {
 
 async function filesScene(win: SmokeWindow, outDir: string) {
   await run(win, `document.getElementById('drawer').dataset.open === 'true' || document.getElementById('toggle-drawer').click()`)
-  await run(win, `[...document.querySelectorAll('.drawer .tab')].find((el) => el.textContent === '文件').click()`)
+  await run(win, `document.querySelector('#drawer [aria-label="文件树"][aria-pressed="false"]')?.click()`)
   await until(win, `[...document.querySelectorAll('.file-row .file-name')].some((el) => el.textContent === '本周进展.md')`, 'the workspace tree')
   await run(win, `[...document.querySelectorAll('.file-row')].find((el) => el.querySelector('.file-name')?.textContent === '本周进展.md').click()`)
   await until(win, q('.file-doc h1, .file-doc h2, .file-doc h3'), 'the Markdown preview')

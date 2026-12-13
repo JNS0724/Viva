@@ -1,3 +1,5 @@
+import { isFileQuote } from '../shared/file-quote.ts'
+import { fileScope } from './workspace-files.ts'
 import { onLocaleChange } from '../shared/i18n/locale.ts'
 import { t } from '../shared/i18n/translate.ts'
 /**
@@ -63,6 +65,8 @@ export function registerRewindIpc(ipcMain: Pick<IpcRegistry, 'handle'>, deps: {
     const stored = db.get(previous.id)
     const original = stored?.messages[keep]
     if (!stored || original?.role !== 'user' || original.text !== words) return { ok: false, problem: REWIND_PROBLEMS.unsaved }
+    if (isFileQuote(original.quote) && original.quote.scope !== fileScope(previous.cwd ?? ''))
+      return { ok: false, problem: t('browse.quoteExpired') }
     const reusedSource = text === words ? original.sourceId : undefined
     const sourceId = reusedSource ?? randomUUID()
     const isNewSource = !reusedSource

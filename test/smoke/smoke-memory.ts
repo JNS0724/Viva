@@ -215,10 +215,11 @@ async function steps(win: SmokeWindow, outDir: string, expect: Expect, hooks: Sm
   expect(sent.some(request => hasDirectoryMemory(request, note.identity, REPORT_TITLE)), 'L2 directory exposes the recent daily note in a new conversation', sent.length)
   expect(sent.some(request => readsFileMemory(request, note.identity, REPORT_MEMORY)), 'a different conversation actively recalls the stored note', sent.length)
   expect(sent.every(request => !JSON.stringify(request).includes('<memory-recall')), 'retired L3 <memory-recall> is never injected', sent.length)
-  await run(win, `document.getElementById('toggle-drawer').click()`)
+  await run(win, `document.getElementById('execution-button').click()`)
   await until(win, `[...document.querySelectorAll('.trace-row')].some(row => row.textContent.includes('memory_recall'))`,
     'the trace showing the active memory_recall tool call', UI_WAIT_MS * 10)
   await capture(win, outDir, 'memory-trace')
+  await run(win, `document.getElementById('hub-back').click()`)
 
   await smokeStep(hooks, 'file memory pause, resume and history independence', () => fileLifecycleSteps(win, outDir, expect, hooks))
 

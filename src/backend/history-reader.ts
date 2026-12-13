@@ -1,3 +1,4 @@
+import { checkConversationQuote } from '../shared/file-quote.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { assertId } from './history-schema.ts'
 import type { ReviewTopic } from './history-review.ts'
@@ -104,7 +105,7 @@ export function readerQueries(db: DatabaseSync, reviewTopic: (topicId: unknown) 
         ...(row.foreground_only ? { foregroundOnly: true as const } : {}),
         ...(typeof row.session_id === 'string' ? { sessionId: row.session_id } : {}),
         ...delivery,
-        receipt: row.receipt ? JSON.parse(row.receipt) : null, ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: JSON.parse(row.quote) } : {}), at: row.created_at,
+        receipt: row.receipt ? JSON.parse(row.receipt) : null, ...(row.images ? { images: JSON.parse(row.images) } : {}), ...(row.quote ? { quote: checkConversationQuote(JSON.parse(row.quote)) ?? undefined } : {}), at: row.created_at,
       }] : []
     })
   }

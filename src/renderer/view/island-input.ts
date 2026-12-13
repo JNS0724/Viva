@@ -23,9 +23,9 @@ let PLACEHOLDER_IMAGES = t("island-input.what.would.you.like.to.know.about")
 let TARGET = t("island-input.send.to.current.conversation")
 let TARGET_STEER = t("island-input.the.assistant.is.working.and.will.read")
 
-export function createIslandInput({ send, dismiss, removeFile, removeImage = () => {}, paste = null }: {
+export function createIslandInput({ send, dismiss, removeFile, removeQuote, removeImage = () => {}, paste = null }: {
   send: (text: string) => void, dismiss: () => void, removeFile: (path: string) => void,
-  removeImage?: (id: string) => void, paste?: ((event: ClipboardEvent) => void) | null,
+  removeQuote?: () => void, removeImage?: (id: string) => void, paste?: ((event: ClipboardEvent) => void) | null,
 }) {
   const field = h('textarea', { class: 'isl-field', name: 'island-draft', rows: '1', 'aria-label': PLACEHOLDER, spellcheck: 'false' })
   const enter = h('button', { class: 'isl-send', type: 'button', disabled: true, 'aria-label': t('render.send'),
@@ -88,10 +88,13 @@ export function createIslandInput({ send, dismiss, removeFile, removeImage = () 
     const topic = view.steering ? null : topicHint(view.targetLabel ?? '')
     const target = view.steering ? TARGET_STEER : topic ? t('island-input.send.to.topic', { title: topic }) : TARGET
     const images = view.images ?? []
-    if (view.files.length || images.length) {
+    const quote = view.fileQuote ? h('span', { class: 'isl-file', title: view.fileQuote.text },
+      h('span', { class: 'isl-file-name', text: view.fileQuote.name + ' · ' + view.fileQuote.text.slice(0, 60) }),
+      h('button', { type: 'button', class: 'isl-file-x', 'aria-label': t('composer.quote.remove'), text: '×', onClick: removeQuote })) : null
+    if (view.files.length || images.length || quote) {
       return [
-        h('div', { class: 'isl-body', tabindex: '0', 'aria-label': t('island-input.attachments', { count: images.length + view.files.length }) },
-          h('div', { class: 'isl-files' }, images.map(imageChip), view.files.map(fileChip)), error),
+        h('div', { class: 'isl-body', tabindex: '0', 'aria-label': t('island-input.attachments', { count: images.length + view.files.length + (quote ? 1 : 0) }) },
+          h('div', { class: 'isl-files' }, quote, images.map(imageChip), view.files.map(fileChip)), error),
         h('div', { class: 'isl-footer' },
           hint(target), enter),
       ]

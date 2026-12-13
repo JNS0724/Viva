@@ -1,6 +1,6 @@
 import { t } from '../shared/i18n/translate.ts'
 import type { ImageRef } from '../shared/images.ts'
-import type { MessageQuote } from '../shared/message-quote.ts'
+import type { ConversationQuote } from '../shared/file-quote.ts'
 import { answerText, type AnsweredQuestion, type QuestionAnswer } from '../shared/question-answer.ts'
 import { isSilentReply } from '../shared/task-report.ts'
 import { turnProblem } from '../shared/turn-outcome.ts'
@@ -563,7 +563,7 @@ export function createForegroundHistory({
   function userPrompt({ text, images, quote, sourceId, advanceCheckpoint: shouldAdvance = false, strict = false, deferred = false }: {
     text: string
     images?: readonly ImageRef[]
-    quote?: MessageQuote
+    quote?: ConversationQuote
     sourceId?: string
     advanceCheckpoint?: boolean
     strict?: boolean
@@ -614,7 +614,7 @@ export function createForegroundHistory({
     return result.saved
   }
 
-  function userSteer({ text, quote, sourceId }: { text: string, quote?: MessageQuote, sourceId?: string }) {
+  function userSteer({ text, quote, sourceId }: { text: string, quote?: ConversationQuote, sourceId?: string }) {
     const selected = current()
     const plain = active?.conversationId === selected.id ? drainPlainOps(active) : []
     if (active?.conversationId === selected.id) active.lastTurnMessage = { role: 'user' }

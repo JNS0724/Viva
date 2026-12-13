@@ -46,6 +46,7 @@ let payload: Payload | null = null
  * The input's own state: files dropped so far, pictures pasted (kept in the pictures folder), the last refusal,
  * files being dragged over (their count).
  */
+let fileQuote: DraftContent['fileQuote']
 let files: Array<{ path: string, name: string, size: number }> = []
 let images: Array<{ id: string, size: number }> = []
 let error: string | null = null
@@ -83,6 +84,7 @@ async function addImages(pasted: readonly File[]) {
 const input = createIslandInput({
   send: (text) => ask(text),
   dismiss: () => api.act({ kind: 'dismiss' }),
+  removeQuote: () => { fileQuote = null; saveDraft(); show() },
   removeFile: (path) => {
     files = files.filter((file) => file.path !== path)
     saveDraft()
@@ -109,9 +111,10 @@ if (!stage) throw new Error('desk.html has no #desk')
 stage.append(island.el)
 input.field.addEventListener('input', saveDraft)
 draftActions = createComposerDraftActions({ api, host: 'desk',
-  read: (): DraftContent => ({ text: input.field.value, files, images, error }),
+  read: (): DraftContent => ({ text: input.field.value, files, images, error, fileQuote: fileQuote ?? null }),
   write: draft => {
     if (input.field.value !== draft.text) input.field.value = draft.text
+    fileQuote = draft.fileQuote
     files = draft.files
     images = draft.images.map(image => ({ ...image, size: image.size ?? 0 }))
     error = draft.error
@@ -131,7 +134,7 @@ function shownView(): IslandShown {
     if (view.form === 'pending') return { ...view, ...context }
     return { ...context, form: 'input', tone: 'done', mood: view.mood, label: t("desk.ask.viva"), recent: [], steering: view.target?.working ?? view.form === 'working',
       action: view.action, startedAt: view.startedAt,
-      waitingNotice: view.form === 'waiting' || view.form === 'asking' ? view : null, files, images, error, sending }
+      waitingNotice: view.form === 'waiting' || view.form === 'asking' ? view : null, files, images, error, sending, fileQuote }
   }
   if (payload?.expanded && payload.panel === 'background') return { ...view, ...context, form: 'background' }
   if (payload?.expanded && payload.panel === 'request') {

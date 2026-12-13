@@ -46,9 +46,19 @@ Drag either conversation edge to resize from 560 px up to the available width; d
 <a id="文件"></a>
 ## Files
 
-The drawer is a read-only workspace browser. Folders load on expansion; `.git` and `node_modules` are subdued. Files read/written in the current conversation have blue markers; the tree refreshes after turns. Markdown renders local workspace images, code uses main-process highlight.js, CSV/TSV tables show up to 2,000 rows with a raw-text toggle, images display directly, and binary files show name/size. Text pages are 200 KB and load on scroll. Disk changes refresh the open preview.
+The drawer is a read-only workspace browser. Folders load on expansion; `.git` and `node_modules` are subdued. Files read/written in the current conversation have blue markers; the tree refreshes after turns. The drawer opens to a new tab. Use + to search loaded filenames, recent items and task outputs or enter a URL. Typing makes no network requests. If a name could be a website or a file, choose the intended result. The window holds up to ten tabs and twelve recent items. The tree button toggles the workspace directory. Click an absolute workspace path in a reply, choose a file in Files or drop a workspace file on the drawer. Enlarge the reader, jump to headings, search loaded text or inspect sources and open them in the drawer. Back and forward retain reading positions within this window.
 
-Open uses the default application. Its menu lists compatible apps with icons/default indication and Reveal in Finder/Explorer, using dsh's native-command module. Executables/scripts (`.exe`, `.sh`, `.js`, `.ps1`, etc.) only offer Reveal. Main validates paths and rejects traversal, absolute paths, and links escaping the workspace (`workspace-files.ts`).
+The web reader has back, forward, reload, stop, find and zoom controls. Click the site address to edit the URL. More includes copy, find, zoom and open externally. Confirm a new window request to open it in the current view. Up to two web pages stay live. Hidden pages are muted and can still run scripts. Opening a third page asks which page to put to sleep. Unsaved input can be lost. Reload a sleeping tab manually. Switching workspaces or quitting closes all tabs. Pages run scripts in a persistent session shared across workspaces in this Viva profile, separate from personal browsers and task Chrome. Sign-ins survive restarts when allowed by the website. Use Settings → Sidebar browser → Clear site data to sign out of all sidebar sites. Downloads and device access are disabled. The drawer supports public sites, intranet sites and local HTTP(S) services. Navigations and subresource requests can reach these hosts subject to browser security policies.
+
+Browse supports Markdown, code, text and images with verifiable dimensions. CSV/TSV tables stop at 2,000 rows, 100 columns or 5,000 cells. Text loads in groups of three 200 KiB pages. Large or complex documents fall back to text. While reading or selecting text, use Refresh to see changes. An idle reader at the top may refresh automatically.
+
+Quote selection adds an excerpt of up to 800 characters to the draft. Remove it in either the main window or desktop island. A file update preserves the selected wording. Sending shares the filename and excerpt with the model. Remove or reselect an expired reference after switching workspaces.
+
+Click Quote to add the title, source URL and up to 800 characters selected in the main page to your draft. Without a selection only the title and address are quoted. Query parameters and fragments are removed, so reopening a citation may lose search results or the original position. Review the title and excerpt for sensitive information before sending.
+
+The task panel and task details list verified writes and edits alongside source URLs from successful web fetches. A complete, current task list with exactly one file and no links opens the file directly. Source links stay in memory and open in the drawer only when selected. A file can still be in progress. After restart, task details can show historical changes on demand. Script output can be opened from an absolute path in a reply.
+
+Open uses the default application. Its menu lists compatible apps with icons/default indication and Reveal in Finder/Explorer, using dsh's native-command module. Executables/scripts (`.exe`, `.sh`, `.js`, `.ps1`, etc.) only offer Reveal. Main validates paths and accepts absolute paths inside the current workspace and rejects paths or links escaping it (`workspace-files.ts`).
 
 Assistant file access differs from read-only preview and follows dsh's permission level alone: at Workspace changes, dsh's sandbox keeps the writes of file tools and commands in the workspace and asks before writing outside it, while reads are not limited, outside files included; at Read only nothing may be written without asking. Auto uses dsh review; Full does not ask. One-time approval does not become permanent.
 
@@ -148,7 +158,7 @@ Search highlights matches with nearby messages; Details navigates and highlights
 
 **Clear context** starts a blank main session after confirmation. History, long-term memory and background tasks remain available. The new session does not automatically inherit earlier messages or summaries.
 
-Old activity is restored from `sessions/…/session.v4.jsonl.zstd`; unavailable logs produce an explanation. Context actions wait for the main reply to finish. Sending pauses during context changes while background tasks continue.
+View activity opens Review → Execution records. Live replies with a turn key show the matching turn. After restart, restored records from `sessions/…/session.v4.jsonl.zstd` cover the session. Missing logs produce an explanation. Context actions wait for the main reply to finish. Sending pauses during context changes while background tasks continue.
 
 <a id="记忆"></a>
 ## Memory
@@ -160,7 +170,7 @@ In About You, you can read, disable, or delete a memory file. Disabled files rem
 <a id="消息里的-markdown"></a>
 ## Markdown in messages
 
-Assistant answers support headings, emphasis/strikethrough, inline/fenced code with language labels, ordered/unordered/task/nested lists, aligned tables, quotes, rules, and links. User messages remain original text. `marked` lexes; `h()` creates nodes without `innerHTML`. Raw HTML displays literally; remote images become links instead of loading. Internal viva://timeline links open the referenced record; only http(s)/mailto links open externally and main revalidates before opening the external browser/mail app; renderer navigation/new windows are blocked. Streaming parses incomplete code fences and reparses only when visible text changes.
+Assistant answers support headings, emphasis/strikethrough, inline/fenced code with language labels, ordered/unordered/task/nested lists, aligned tables, quotes, rules, and links. User messages remain original text. `marked` lexes; `h()` creates nodes without `innerHTML`. Raw HTML displays literally; remote images become links instead of loading. Internal viva://timeline links open the referenced record; the main process validates web and mail links. Web links open in the drawer and mail links in the mail app. Cmd/Ctrl-click a link in the text to open it externally. The host page cannot navigate or open windows. Streaming parses incomplete code fences and reparses only when visible text changes.
 
 <a id="形象"></a>
 ## Character

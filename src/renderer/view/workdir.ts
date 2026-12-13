@@ -1,3 +1,4 @@
+import { hasLiveWeb } from '../tabs-state.ts'
 import { t } from '../../shared/i18n/translate.ts'
 import { localeRevision } from '../../shared/i18n/locale.ts'
 import { DEFAULT_DIR_NAME, workDirMenu, workspaceName } from '../selectors.ts'
@@ -84,6 +85,8 @@ function renderConfirm(root: HTMLElement, state: State, handlers: Handlers) {
       h('div', { class: 'workdir-sheet-path mono', text: dir }),
       h('p', { class: 'workdir-sheet-text', text: t("workdir.viva.will.read.files.and.run.commands") }),
       h('p', { class: 'workdir-sheet-text', text: t("workdir.project.switch.new.conversation") }),
+      hasLiveWeb(state)
+        ? h('p', { class: 'workdir-sheet-text', text: t('web.switch') }) : null,
       h('div', { class: 'workdir-sheet-actions' },
         h('button', { class: 'btn btn-secondary', type: 'button', text: t("extensions.cancel"), onClick: () => handlers.cancelWorkDir() }),
         h('button', { class: 'btn btn-accent', type: 'button', text: t("workdir.work.here"), onClick: () => handlers.confirmWorkDir() }))))

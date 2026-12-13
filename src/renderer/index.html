@@ -64,6 +64,11 @@
         </nav>
         <div class="hub-main">
           <section class="hub-page hub-search" data-page="search" aria-label="回顾" data-i18n-aria-label="shell.search" hidden>
+            <div class="tabs">
+              <button id="conversations-button" type="button" class="tab" data-i18n="review.conversations">对话记录</button>
+              <button id="execution-button" type="button" class="tab" data-i18n="review.execution">执行记录</button>
+            </div>
+            <div id="execution" hidden></div>
             <div class="history-search">
               <span class="sr-only"><span data-i18n="shell.search.conversations">搜索说过的话</span></span>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>

@@ -31,6 +31,7 @@
   --quiet-opacity: .75;
   --quiet-bg: transparent;
   --overlay-bg: rgba(6, 11, 22, .82);
+  --reader-query-shadow: 0 3px 14px rgba(0, 0, 0, .20);
   --shadow-tip: 0 10px 28px rgba(0, 0, 0, .45);
   --shadow-toast: 0 16px 40px rgba(0, 0, 0, .5);
   --shadow-menu: 0 20px 50px rgba(0, 0, 0, .5);
@@ -89,7 +90,32 @@
   /* macOS: room for the traffic lights */
   --reserve-left: 84px;
   --reserve-right: 0px;
-  --drawer-width: 440px;
+  --drawer-width: 560px;
+  --reader-height: 52px;
+  --file-nav-height: 44px;
+  --file-menu-width: 236px;
+  --file-menu-gap: 6px;
+  --file-line-height: 1.75;
+  --file-code-line-height: 1.6;
+  --reader-button: 28px;
+  --reader-close: 24px;
+  --reader-label: 12px;
+  --reader-control: 13px;
+  --reader-text: 14px;
+  --reader-query: 43px;
+  --reader-shortcut: 68px;
+  --reader-start-gap: 184px;
+  --split-gutter: 36px;
+  --split-max: 940px;
+  --split-scrollbar: 10px;
+  --split-composer: 110px;
+  --split-send: 40px;
+  --split-radius: 18px;
+  --caption-fallback: 140px;
+  --browse-gap: 8px;
+  --tree-width: 200px;
+  --reader-tab-width: 187px;
+  --browse-main: 692px;
   /* How much of a long message shows folded (view/message-fold.ts); it folds only from about twice this. */
   --msg-fold-h: 280px; --msg-fold-fade: linear-gradient(to bottom, #000 70%, transparent);
   /* Quiet breathing space and soft top fade between the title-bar badge and scrolling conversation content. */
@@ -124,7 +150,7 @@
   --white: #0F172A;
   --orange: #AB3F03;
   --red: #D42336;
-  --drawer-bg: #E9EFF7;
+  --drawer-bg: #F9FBFE;
   --island-bg: #FFFFFF;
   --line-3: #A4B6D1;
   --user-line: #C2D4EC;
@@ -135,6 +161,7 @@
   --quiet-opacity: 1;
   --quiet-bg: color-mix(in srgb, var(--panel-2) 70%, var(--bg));
   --overlay-bg: rgba(15, 23, 42, .38);
+  --reader-query-shadow: 0 3px 14px color-mix(in srgb, var(--ink) 4%, transparent);
   --shadow-tip: 0 8px 24px rgba(15, 23, 42, .10);
   --shadow-toast: 0 12px 32px rgba(15, 23, 42, .12);
   --shadow-menu: 0 16px 40px rgba(15, 23, 42, .12);
@@ -168,9 +195,9 @@ input[type="checkbox"]:focus-visible, .markdown:focus-visible,
 /* ---------- shell ---------- */
 /* Windows / Linux: the system draws its caption buttons on the right (titleBarOverlay); env() reports where they start.
    Keep this viewport-dependent value in the title bar so resizing does not invalidate every message's inherited style. */
-html:not([data-platform="darwin"]) .titlebar {
+html:not([data-platform="darwin"]) :is(.titlebar, .drawer-head) {
   --reserve-left: 0px;
-  --reserve-right: calc(100vw - env(titlebar-area-width, calc(100vw - 140px)));
+  --reserve-right: calc(100vw - env(titlebar-area-width, calc(100vw - var(--caption-fallback))));
 }
 .app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--titlebar-h) minmax(0, 1fr); height: 100vh; }
 .titlebar {
@@ -183,10 +210,10 @@ html:not([data-platform="darwin"]) .titlebar {
 body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) .titlebar { border-bottom-color: var(--line); }
 .titlebar button, .isl { -webkit-app-region: no-drag; }
 .titlebar-left { min-width: 0; }
-/* Centred on the window, not on the space between the reserved areas; pinned from the top so her portrait disc shares the midline of the window controls. */
+/* Centre on the title bar (chat in split view) and align the portrait with the window controls. */
 .titlebar-center {
   position: absolute; left: 50%; top: var(--bar-top); transform: translateX(-50%); display: flex; align-items: flex-start;
-  max-width: calc(100vw - 2 * (max(var(--reserve-left), var(--reserve-right)) + var(--titlebar-gutter) + var(--titlebar-actions) + 16px));
+  max-width: calc(100% - 2 * (max(var(--reserve-left), var(--reserve-right)) + var(--titlebar-gutter) + var(--titlebar-actions) + 16px));
 }
 .titlebar:has(.task-progress:not([hidden])) { --titlebar-actions: calc(78px + 6px + var(--progress-toggle)); }
 .titlebar-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
@@ -337,7 +364,10 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
   gap: 4px var(--progress-pad); align-items: center; align-content: center; border: 0; border-radius: var(--progress-pad);
   padding: 8px; text-align: left; background: transparent; color: var(--ink); font-size: var(--progress-title); cursor: pointer;
 }
-.progress-list button + button::before { content: ''; position: absolute; inset: 0 8px auto 28px; border-top: 1px solid var(--line); }
+.progress-entry { display: flex; position: relative; align-items: center; }
+.progress-entry > button:first-child { flex: 1; min-width: 0; }
+.progress-entry > button.progress-files { display: block; width: auto; color: var(--accent); font-size: var(--progress-size); }
+.progress-entry + .progress-entry::before { content: ''; position: absolute; inset: 0 8px auto 28px; border-top: 1px solid var(--line); }
 .progress-list button:hover, .progress-list button:focus-visible { background: var(--raised); outline-offset: -2px; }
 .progress-list .task-mark { border-color: var(--accent); border-top-color: transparent; }
 .progress-list strong, .progress-list span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -730,26 +760,203 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .btn-text:hover { color: var(--ink); }
 .btn-outline { height: 40px; background: transparent; color: var(--ink); border: 1px solid var(--line-3); font-size: 13px; }
 
+/* view/drawer.ts — use the same split for the title bar and the body. The hub, enlarged
+   reader and narrow overlay retain the full system title bar. */
+@media (width > 1132px) {
+  .app:has(> .body > .hub[data-open=false]):has(> .body > .drawer[data-open=true][data-enlarged=false]) {
+    > .titlebar {
+      margin-right: var(--reader-width);
+      --reserve-right: 0px;
+    }
+    .drawer { margin-top: calc(-1 * var(--titlebar-h)); }
+    .drawer-head {
+      -webkit-app-region: drag;
+      padding-right: calc(var(--reserve-right) + var(--titlebar-gutter));
+    }
+    .drawer-head :is(button, .reader-tabs) { -webkit-app-region: no-drag; }
+    .main {
+      --col: var(--split-max);
+      padding-inline: var(--split-gutter);
+    }
+    .col-grip { display: none; }
+    .scroll { width: calc(100% + 2 * var(--split-scrollbar)); }
+    .composer {
+      min-height: var(--split-composer);
+      border-radius: var(--split-radius);
+      padding-block: calc(var(--browse-gap) * 1.75) calc(var(--browse-gap) * 1.5);
+    }
+    .composer textarea { display: block; min-height: 1lh; }
+    .send-btn { width: var(--split-send); height: var(--split-send); }
+  }
+  html:not([data-platform=darwin]) .app:has(> .body > .hub[data-open=false]) .drawer[data-enlarged=false][data-open=true] .drawer-head {
+    min-height: var(--titlebar-h);
+  }
+}
+.titlebar, .drawer { --reader-width: min(var(--drawer-width), 55vw, calc(100vw - var(--browse-main))); }
+.app:has(> .body > .drawer[data-open=true]):has(> .body > .hub[data-open=false], > .body > .drawer[data-over-hub=true]) #toggle-drawer { display: none; }
+
 /* ---------- drawer ---------- */
 .drawer { flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--drawer-bg); }
-.drawer[data-open="true"] { width: var(--drawer-width); }
+.drawer[data-open="true"] { position: relative; width: var(--reader-width); font-size: var(--reader-control); }
 .drawer[data-open="false"] { width: 0; border-left: none; }
-.drawer-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.drawer-head {
+  display: flex; align-items: center; gap: var(--browse-gap); padding-inline: var(--titlebar-gutter);
+  min-height: var(--reader-height); flex: none; border-bottom: 1px solid var(--line);
+}
 /* view/drawer.ts: a way back to the pending request when the drawer covers the thread. */
 .drawer-request { display: none; }
+.drawer:is([data-enlarged=true], [data-over-hub=true]) .drawer-request:not([hidden]) {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--browse-gap);
+  padding: var(--browse-gap); border-bottom: 1px solid var(--line); color: var(--orange);
+}
 .tabs { flex: 1; display: flex; gap: 4px; padding: 4px; background: var(--panel-2); border-radius: 12px; }
 .tab { flex: 1; height: 34px; border: none; border-radius: 9px; font-size: 13px; font-weight: 700; cursor: pointer; background: transparent; color: var(--ink-2); }
 .tab[aria-selected="true"] { background: var(--accent); color: var(--bg); }
-/* A task's tab (view/drawer.js): as narrow as its name allows; with many, the row scrolls. */
-.tabs:has(.tab-task) { overflow-x: auto; scrollbar-width: none; }
-.tab-task { flex: 0 1 auto; min-width: 4em; max-width: 9em; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .drawer-body > .row-between .label { color: var(--ink-3); }
 
-/* ---------- 文件 tab (view/files-panel.js): the tree above, the picked file below, each scrolling ---------- */
-.drawer[data-tab="files"] .drawer-body { overflow: hidden; }
+/* view/browse.ts, view/drawer.ts and view/files-panel.ts */
+.drawer-resize { position: absolute; z-index: 2; -webkit-app-region: no-drag; inset: 0 auto 0 0; width: var(--browse-gap); cursor: ew-resize; touch-action: none; }
+.drawer-resize:hover, .drawer-resize:focus-visible { background: var(--line); }
+.drawer[data-open=true][data-over-hub=true], .drawer[data-open=true][data-enlarged=true] { position: absolute; inset: 0 0 0 auto; z-index: 33; }
+.drawer[data-open=true][data-enlarged=true] { width: 100% !important; }
+.drawer[data-enlarged=true] .drawer-resize { display: none; }
+.drawer[data-tab=browse] .drawer-body { overflow: hidden; }
+/* view/browser.ts — the native page is clipped to this rectangle. */
+.browse-bar > button.file-name.md-link {
+  min-height: var(--titlebar-compact-button); padding-inline: var(--browse-gap);
+  border: 0; border-radius: var(--browse-gap); background: var(--raised);
+  color: var(--ink-2); font: inherit; font-size: var(--progress-size); cursor: pointer;
+}
+.browse-bar > button.file-name.md-link:hover { color: var(--accent); }
+.web-surface { flex: 1; min-height: 0; background: var(--panel); }
+/* view/browser.ts */
+.web-choose { width: min(90vw, var(--drawer-width)); border: 1px solid var(--line); color: var(--ink); background: var(--panel); border-radius: calc(var(--browse-gap) * 2); padding: calc(var(--browse-gap) * 3); }
+.web-choose::backdrop { background: color-mix(in srgb, var(--bg) 70%, transparent); }
+.web-choose button { display: block; margin-top: var(--browse-gap); width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.web-options { display: flex; flex-direction: column; gap: var(--browse-gap); }
+.web-options .browse-bar { flex-wrap: wrap; }
+.web-address { text-align: center; }
+.web-address:focus { text-align: start; }
+.drawer-body:has(.web-surface) { padding: var(--browse-gap); gap: var(--browse-gap); }
+.drawer-body:has(.web-surface) .browse-bar { gap: calc(var(--browse-gap) / 2); }
+.drawer .icon-btn {
+  width: var(--reader-button); height: var(--reader-button); border: none; color: var(--ink-2);
+  background: transparent; border-radius: var(--browse-gap); padding: 0;
+}
+.drawer .icon-btn:is(:hover, [aria-pressed=true]) { color: var(--accent); background: var(--raised); }
+.drawer .browse-bar > .file-name { font-weight: 500; }
+.drawer .browse-bar .browse-search { font-size: var(--reader-text); }
+.drawer .web-options small { font-size: var(--reader-label); color: var(--ink-3); }
+.browse-bar { display: flex; gap: var(--browse-gap); align-items: center; min-width: 0; }
+.browse-bar:empty { display: none; }
+.drawer-body:has(> .file-preview[data-path]) {
+  position: relative; padding: 0; gap: 0; background: var(--panel);
+}
+.drawer-body > .browse-bar[data-file-nav] {
+  flex: none; min-height: var(--file-nav-height); padding-inline: var(--titlebar-gutter);
+  gap: var(--titlebar-compact-gap); border-bottom: 1px solid var(--line); background: var(--drawer-bg);
+}
+.drawer-body > .file-preview[data-path] { padding: var(--reader-button); }
+/* view/browse.ts — document navigation, native chapter picker and on-demand find. */
+.file-outline {
+  position: relative; display: flex; align-items: center; gap: var(--file-menu-gap);
+  color: var(--ink-2); min-width: 0; border-radius: var(--browse-gap); padding-inline: var(--browse-gap);
+}
+.file-outline svg { flex: none; pointer-events: none; }
+.file-outline:hover, .file-outline:focus-within { color: var(--accent); background: var(--raised); }
+.browse-outline {
+  appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer;
+  background: transparent; color: transparent; border: 0; border-radius: inherit; font: inherit;
+}
+.browse-outline option { color: var(--ink); background: var(--panel); }
+.file-outline, .file-find .browse-search { height: var(--reader-button); }
+.browse-outline:focus-visible, .file-find .browse-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.drawer [data-file-nav] .icon-btn:has(span) {
+  display: flex; width: auto; gap: var(--titlebar-compact-gap); padding-inline: var(--file-menu-gap);
+  font: inherit; font-size: var(--reader-label);
+}
+.drawer [data-file-nav] .icon-btn:disabled { color: var(--ink-3); opacity: .48; cursor: default; background: transparent; }
+.drawer [data-quote-selection] { color: var(--accent); background: var(--raised); }
+.file-find {
+  flex: none; padding: var(--file-menu-gap) var(--titlebar-gutter); border-bottom: 1px solid var(--line);
+  background: var(--drawer-bg); color: var(--ink-2);
+}
+.file-find [role=status] { font-size: var(--reader-label); }
+.file-find [role=status]:empty { display: none; }
+.drawer-body > .file-tools {
+  position: absolute; top: var(--file-nav-height); right: var(--titlebar-gutter); z-index: 1;
+  width: min(var(--file-menu-width), 90%); max-height: calc(100% - var(--file-nav-height) - var(--browse-gap)); overflow: auto;
+  padding: var(--file-menu-gap); border-radius: var(--titlebar-gutter); background: var(--panel);
+  border: 1px solid var(--line); box-shadow: var(--shadow-toast);
+}
+.file-info {
+  display: grid; gap: var(--titlebar-compact-gap); padding: var(--browse-gap);
+  border-bottom: 1px solid var(--line); margin-bottom: var(--titlebar-compact-gap);
+}
+.file-info strong { font-weight: 500; }
+.file-tools .file-views { display: flex; margin: var(--browse-gap); }
+.file-tools .file-view-btn { flex: 1; }
+.file-tools .open-item[aria-pressed=true] { color: var(--accent); background: var(--raised); }
+.file-tools .open-item[aria-pressed=true] svg { stroke-width: 2.5; }
+@container (max-width: 410px) {
+  .drawer-body > .browse-bar[data-file-nav] { gap: 0; padding-inline: var(--browse-gap); }
+  .file-outline span, [data-file-nav] .icon-btn span:first-of-type:not(:last-child) { display: none; }
+  .file-outline { gap: 0; }
+}
+.drawer .icon-btn[aria-expanded=true] { color: var(--accent); background: var(--raised); }
+.browse-search { flex: 1; min-width: 0; padding: var(--browse-gap); border-radius: var(--browse-gap); border: 1px solid var(--line); color: var(--ink); background: var(--panel); font: inherit; }
+.browse-ref { display: inline; text-align: inherit; cursor: pointer; border: 0; white-space: normal; overflow-wrap: anywhere; }
+.browse-selection { position: fixed; bottom: var(--browse-gap); right: var(--browse-gap); z-index: 34; background: var(--panel); }
+.browse-ref:hover { text-decoration: underline; }
+.file-preview > * { flex-shrink: 0; }
+.file-preview > button { overflow-wrap: anywhere; white-space: normal; }
+/* view/new-tab.ts */
+.reader-start {
+  overflow: auto; padding: clamp(var(--browse-gap), 20vh - var(--split-radius), var(--reader-start-gap)) var(--browse-gap) var(--browse-gap);
+}
+.reader-split > .drawer-body:has(.reader-start) { padding-inline: calc(var(--reader-button) - var(--browse-gap)); }
+.drawer[data-enlarged=true] .reader-start { width: min(100%, var(--browse-main)); align-self: center; }
+.start-query, .start-row, .start-actions, .start-actions button, .start-results { display: flex; gap: var(--browse-gap); align-items: center; }
+.start-query { height: var(--reader-query); padding-inline: calc(var(--browse-gap) * 2); font-size: var(--reader-text); box-shadow: var(--reader-query-shadow); border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius-tile); color: var(--ink-2); }
+.start-query:focus-within { border-color: var(--accent); }
+.start-query input { min-width: 0; flex: 1; background: transparent; border: 0; outline: none; font: inherit; color: var(--ink); }
+.start-actions { margin-top: calc(var(--browse-gap) * 2.5); gap: calc(var(--browse-gap) * 1.25); }
+.start-actions button, .start-row { border: 0; background: transparent; color: var(--ink); font: inherit; border-radius: var(--browse-gap); padding: var(--browse-gap); }
+.start-actions button {
+  background: color-mix(in srgb, var(--raised) 70%, var(--drawer-bg)); flex-direction: column;
+  flex: 1; font-weight: 500; min-height: var(--reader-shortcut); border-radius: var(--titlebar-gutter);
+}
+.start-actions button:is(:hover,[aria-pressed=true]), .start-row:hover { background: var(--raised); color: var(--accent); }
+.start-results { flex-direction: column; align-items: stretch; gap: 0; }
+.start-results small { font-size: var(--reader-label); color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.start-results > small { margin: calc(var(--browse-gap) * 3) var(--browse-gap) var(--browse-gap); }
+.start-row { text-align: left; min-height: var(--split-gutter); }
+.start-row small { max-width: 45%; }
+
+/* view/drawer.ts — tab strip and optional file tree. */
+.reader-tabs { display: flex; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: var(--titlebar-compact-gap); }
+.drawer-head > [data-enlarged] { margin-left: auto; }
+.reader-tabs .reader-tab .icon-btn { width: var(--reader-close); height: var(--reader-close); margin-right: var(--titlebar-compact-gap); }
+@media (hover: hover) {
+  .reader-tab:not(:hover, :focus-within) .icon-btn { opacity: 0; }
+}
+.reader-tab { display: flex; align-items: center; flex: 0 1 auto; width: var(--reader-tab-width); min-width: calc(var(--reader-tab-width) * .6); border-radius: var(--browse-gap); }
+.reader-tab:has([aria-selected=true]), .drawer-head [aria-pressed=true] { background: var(--raised); color: var(--accent); }
+.reader-tab[data-blank=true] { width: calc(var(--reader-tab-width) * .75); flex-shrink: 0; }
+.reader-tab .tab { height: var(--titlebar-compact-button); font-size: var(--reader-control); font-weight: 400; display: flex; align-items: center; gap: var(--browse-gap); padding-left: var(--browse-gap); min-width: 0; }
+.reader-tab .tab[aria-selected=true] { font-weight: 500; background: transparent; color: var(--ink); }
+.reader-tab svg { flex: none; }
+.reader-tab span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reader-split { position: relative; display: flex; flex: 1; min-height: 0; container-type: inline-size; }
+.reader-split > .drawer-body { min-width: 0; }
+.reader-tree { width: var(--tree-width); display: flex; flex-direction: column; gap: var(--browse-gap); background: var(--drawer-bg); padding: var(--browse-gap); border-left: 1px solid var(--line); }
+.reader-tree > .browse-bar { flex: none; }
+@container (max-width: 635px) {
+  .reader-tree { position: absolute; inset: 0 0 0 auto; box-shadow: var(--shadow-drawer); z-index: 1; }
+}
 .files { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-.file-tree { flex: 0 1 auto; max-height: 42%; min-height: 80px; overflow-y: auto; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.file-tree { flex: 1; min-height: 80px; overflow-y: auto; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .file-row {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 4px 8px 4px calc(8px + var(--depth, 0) * 16px);
   border: none; border-radius: 8px; background: none; color: var(--ink-2); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
@@ -767,9 +974,15 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .file-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .file-title-name { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
-.file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .file-text { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
-.file-doc { font-size: 14px; line-height: 1.75; }
+.file-doc, .file-doc > .msg-text { font-size: var(--reader-text); line-height: var(--file-line-height); }
+.file-doc .md-link.browse-ref { padding: 0; background: transparent; font: inherit; }
+.file-doc .markdown > .md-heading:first-child { margin-top: 0; }
+.file-doc .markdown .md-code { background: var(--drawer-bg); padding: var(--titlebar-gutter); }
+.file-doc .markdown .md-code code { font-size: var(--reader-control); line-height: var(--file-code-line-height); }
+.file-preview[data-wrap=true] .md-code code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-preview[data-wrap=false] .file-code { white-space: pre; overflow-x: auto; }
+.file-preview[data-path] { scroll-padding-block-start: var(--titlebar-gutter); }
 .file-image { max-width: 100%; border-radius: 12px; border: 1px solid var(--line); align-self: flex-start; }
 .file-doc-image { max-width: 100%; border-radius: 10px; }
 .file-more { align-self: center; }
@@ -781,22 +994,21 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .file-table td, .file-table th { padding: 6px 10px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); white-space: pre; text-align: left; vertical-align: top; }
 .file-row-number { position: sticky; left: 0; background: var(--panel-2); color: var(--ink-3); font-weight: 400; }
 
-/* 打开 ▾: the default app, then every app that can open the file, then 显示文件位置. */
-.open-split { position: relative; display: inline-flex; }
-.open-main { display: inline-flex; align-items: center; gap: 6px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.open-more { width: 34px; padding: 0; display: grid; place-items: center; border-left: none; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+/* view/files-panel.ts — file actions and the inline app list. */
 .app-icon { width: 16px; height: 16px; flex: none; }
-.open-menu {
-  position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; min-width: 220px; max-height: 320px; overflow-y: auto;
-  display: flex; flex-direction: column; padding: 6px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-2); box-shadow: var(--shadow-toast);
+.open-item {
+  display: flex; align-items: center; gap: var(--browse-gap); width: 100%; min-height: var(--titlebar-compact-button);
+  padding: 0 var(--browse-gap); border: none; border-radius: var(--file-menu-gap); background: none;
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
 }
-.open-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border: none; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .open-item:hover, .open-item:focus-visible { background: var(--raised); }
+.open-more svg:last-child { margin-left: auto; }
+details[open] > .open-more svg:last-child { transform: rotate(180deg); }
+.file-actions details > button { padding-left: var(--reader-button); }
 .open-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .open-default { font-size: 11px; color: var(--ink-3); }
 .open-pending { color: var(--ink-3); cursor: default; }
 .open-pending:hover { background: none; }
-.open-reveal { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; padding-top: 4px; }
 
 /* Code highlighting (highlight.js classes), in the app's palette. */
 .file-code code { font-family: var(--font-mono); }
@@ -1083,6 +1295,12 @@ body:has(.workdir-menu, .model-menu, .perm-menu, .ctx-menu) .toast-root { visibi
 .hub-foot { margin: auto 0 0; font-size: 12px; line-height: 1.7; color: var(--ink-3); }
 .hub-main { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
 .hub-page { width: min(760px, 100%); margin: 0 auto; padding: 28px 32px 48px; }
+/* view/execution.ts — keep the two Review modes in the same hub page. */
+.hub-search > .tabs { flex: none; position: sticky; top: 0; z-index: 1; }
+.hub-search .tab[aria-pressed=true] { background: var(--raised); color: var(--accent); }
+.hub-search:has(#execution:not([hidden])) { height: 100%; }
+#execution { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#execution .drawer-body { padding-inline: var(--browse-gap); }
 .hub-search { display: flex; flex-direction: column; gap: 18px; }
 @media (max-width: 960px) {
   .hub-side { width: 180px; }
@@ -1187,7 +1405,7 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
 .fu-head .tp-status { white-space: normal; }
 .fu-head .tp-status-text { white-space: normal; overflow-wrap: anywhere; }
 .tp-acts { flex: 0 1 auto; max-width: 100%; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.tp-act { flex: none; height: 34px; padding: 0 14px; font-size: 13px; }
+.tp-act, .tp-files { flex: none; height: 34px; padding: 0 14px; font-size: 13px; }
 .tp-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 44px 20px 28px; display: flex; flex-direction: column; gap: 16px; }
 .tp-scroll .tp-thread { width: 100%; max-width: none; }
 .tp-steps { padding: 12px 16px; border: 1px dashed var(--line-2); border-radius: 12px; }
@@ -1374,7 +1592,8 @@ body:not(:has(.overlay)) .app:has(.hub[data-open="true"][data-page="profile"]) >
 .trace-note { border: 1px dashed var(--line-2); border-radius: 12px; padding: 12px 14px; font-size: 12px; line-height: 1.7; color: var(--ink-2); }
 
 /* Narrow windows: the open drawer floats over the conversation instead of squeezing it. */
-@media (max-width: 1100px) {
+@media (max-width: 1132px) {
+  .drawer-resize { display: none; }
   .drawer[data-open="true"] {
     position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--drawer-width), 100vw) !important;
     box-shadow: var(--shadow-drawer);

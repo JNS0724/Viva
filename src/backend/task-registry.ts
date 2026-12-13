@@ -448,9 +448,9 @@ export function createTaskRegistry({ now = Date.now, changed = (_snapshot: TaskS
     return task ? snapshot(task) : null
   }
   /** Advance the window revision without changing task lifecycle or queueing a report. */
-  const progressSnapshot = (id: string, runId: string): TaskSnapshot | null => {
+  const progressSnapshot = (id: string, runId: string, includeWaiting = false): TaskSnapshot | null => {
     const task = tasks.get(id)
-    if (!task || task.runId !== runId || task.status !== 'running') return null
+    if (!task || task.runId !== runId || (task.status !== 'running' && !(includeWaiting && task.status === 'waiting'))) return null
     task.revision++
     return snapshot(task)
   }

@@ -54,7 +54,7 @@ function withMaid(className: string, label: string, mood: MaidMood, task: string
 /** A restored message links to the trace only once it has been read back from dsh's logs. */
 function receiptButton(message: ThreadMessage & { receipt: Receipt }, handlers: Handlers, traceReady: boolean) {
   if (message.restored && !traceReady) return h('span', { class: 'receipt receipt-static', text: receiptLine(message.receipt) })
-  return h('button', { class: 'receipt', type: 'button', onClick: () => handlers.openDrawer('trace') }, ...receiptParts(message.receipt))
+  return h('button', { class: 'receipt', type: 'button', onClick: () => handlers.openExecution(message.traceTurn) }, ...receiptParts(message.receipt))
 }
 
 function quoteButton(message: ThreadMessage, handlers: Handlers) {
@@ -72,7 +72,9 @@ function assistantFooter(message: ThreadMessage, handlers: Handlers, traceReady:
   const quote = canQuote && message.text.trim() ? quoteButton(message, handlers) : null
   if (!receipt && !quote) return null
   if (!canQuote) return receipt
-  return h('div', { class: 'msg-actions' }, receipt, quote)
+  const links = /https?:\/\//i.test(message.text) ? h('button', { class: 'msg-quote-btn browse-links', type: 'button', text: t('browse.links'),
+    onClick: (event: MouseEvent) => handlers.showSources((event.currentTarget as HTMLElement).closest('.msg-agent')) }) : null
+  return h('div', { class: 'msg-actions' }, receipt, quote, links)
 }
 
 /** What the turn took, then 查看过程: two parts with a gap between them, not one line joined by a dot. */
@@ -433,7 +435,7 @@ function cachedView(cache: Map<string, CachedView>, key: string, inputs: readonl
 function messageInputs(message: ThreadMessage, traceReady: boolean) {
   return [message.role, message.text, message.shown, message.open, message.receipt, message.images,
     message.asked, message.steered, message.via, message.failed, message.delivery, message.restored,
-    message.role !== 'user' && message.restored && hasReceipt(message) ? traceReady : null, message.quote]
+    message.role !== 'user' && message.restored && hasReceipt(message) ? traceReady : null, message.quote, message.traceTurn]
 }
 
 function messageView(message: ThreadMessage, handlers: Handlers, traceReady: boolean, look: Look): View {
@@ -458,7 +460,9 @@ function localizeAssistant(view: View, message: ThreadMessage): boolean {
     if (receipt.tagName === 'BUTTON') receipt.replaceChildren(...receiptParts(message.receipt))
     else receipt.textContent = receiptLine(message.receipt)
   }
-  const quoteBtn = root.querySelector<HTMLElement>('.msg-quote-btn')
+  const links = root.querySelector<HTMLElement>('.browse-links')
+  if (links) links.textContent = t('browse.links')
+  const quoteBtn = root.querySelector<HTMLElement>('.msg-quote-btn:not(.browse-links)')
   if (quoteBtn) {
     quoteBtn.textContent = t('thread.quote.reply')
     quoteBtn.setAttribute('aria-label', t('thread.quote.reply.aria'))

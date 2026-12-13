@@ -1,5 +1,5 @@
 import { objectOf } from '../shared/unknown-value.ts'
-import type { MessageQuote } from '../shared/message-quote.ts'
+import type { ConversationQuote } from '../shared/file-quote.ts'
 import { turnProblem } from '../shared/turn-outcome.ts'
 import { calendarDays, formatDate } from '../shared/i18n/format.ts'
 import { onLocaleChange, localeRevision, getLocale } from '../shared/i18n/locale.ts'
@@ -121,7 +121,7 @@ function timelineDay(ts: number, now: number) {
 export type EarlierRow = { segment: string | null } & (
   | { kind: 'day', label: string }
   | { kind: 'workdir', cwd: string, continues: boolean }
-  | { kind: 'message', id: string, role: string, text: string, receipt: Receipt | null, images?: Array<{ id: string }>, quote?: MessageQuote, delivery?: 'pending' | 'not-sent' }
+  | { kind: 'message', id: string, role: string, text: string, receipt: Receipt | null, images?: Array<{ id: string }>, quote?: ConversationQuote, delivery?: 'pending' | 'not-sent' }
   | { kind: 'record', id: string, record: ReportRecord }
 )
 
@@ -420,11 +420,10 @@ const toolsInOrder = (state: State) =>
 
 /** Unique file paths the agent touched, last action wins. */
 export function fileItems(state: State) {
-  const byPath: Record<string, { path: string, kind: string, tone: string }> = toolsInOrder(state)
+  const byPath = Object.fromEntries(toolsInOrder(state)
     .flatMap((tool) => (tool.locations ?? []).map((loc): [string, { path: string, kind: string, tone: string }] => [
       loc.path, { path: loc.path, kind: tool.kind ?? '', tone: TOOL_TONE[tool.status ?? ''] ?? 'pending' },
-    ]))
-    .reduce((acc, [path, item]) => ({ ...acc, [path]: item }), {})
+    ])))
   return Object.values(byPath).map((item) => ({ ...item, name: workspaceName(item.path) }))
 }
 

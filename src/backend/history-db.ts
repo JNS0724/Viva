@@ -1,3 +1,4 @@
+import { checkConversationQuote, isResourceQuote, type ConversationQuote } from '../shared/file-quote.ts'
 import { t } from '../shared/i18n/translate.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -194,7 +195,7 @@ const toRecord = (row: Row): ReportRecord => ({ reportId: row.report_id, at: Num
 const toMessage = (row: Row): StoredMessage => ({
   role: row.role, text: row.text, receipt: row.receipt ? JSON.parse(row.receipt) : null,
   ...(row.images ? { images: JSON.parse(row.images) } : {}),
-  ...(row.quote ? { quote: JSON.parse(row.quote) } : {}),
+  ...(row.quote ? { quote: checkConversationQuote(JSON.parse(row.quote)) ?? undefined } : {}),
   ...(typeof row.source_id === 'string' ? { sourceId: row.source_id } : {}),
   ...(row.delivery === 'pending' ? { delivery: 'pending' as const } : row.delivery === 'not-sent' ? { delivery: 'not-sent' as const } : {}),
   ...(typeof row.source_key === 'string' ? { key: row.source_key } : {}),
@@ -312,7 +313,7 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     promptPendingOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state IN ('queued','pending')"),
     promptNotSentOne: db.prepare("SELECT 1 FROM prompt_deliveries WHERE source=? AND state='not-sent'"),
     promptState: db.prepare('SELECT state FROM prompt_deliveries WHERE source=?'),
-    promptText: db.prepare("SELECT text FROM messages WHERE source_id=? AND role='user' LIMIT 1"),
+    promptText: db.prepare("SELECT text, quote FROM messages WHERE source_id=? AND role='user' LIMIT 1"),
     shiftMessagesUp: db.prepare('UPDATE messages SET seq = -seq WHERE conversation_id = ? AND seq < 0'),
     shiftMessagesDown: db.prepare('UPDATE messages SET seq = -seq - 2 WHERE conversation_id = ? AND seq < 0'),
     shiftRecordsUp: db.prepare('UPDATE report_records SET after_seq = after_seq + 1 WHERE conversation_id = ? AND after_seq > ?'),
@@ -964,9 +965,15 @@ export function openHistoryDb({ file, db: given, now = Date.now, newId = randomU
     const state = (sql.promptState.get(source) as { state: 'queued' | 'pending' | 'not-sent' | 'sent' } | undefined)?.state
     return state === 'queued' ? 'pending' : state
   }
-  function matchesPromptText(sources: readonly string[], text: string) {
+  function matchesPromptText(sources: readonly string[], text: string, quote?: ConversationQuote) {
     if (!sources.length || new Set(sources).size !== sources.length) return false
-    const originals = sources.map(source => sql.promptText.get(source)?.text)
+    const rows = sources.map(source => sql.promptText.get(source))
+    for (const row of rows) {
+      const original = row?.quote ? checkConversationQuote(JSON.parse(String(row.quote))) : undefined
+      if (original === null) return false
+      if ((isResourceQuote(original) || isResourceQuote(quote)) && (sources.length !== 1 || JSON.stringify(original) !== JSON.stringify(checkConversationQuote(quote)))) return false
+    }
+    const originals = rows.map(row => row?.text)
     return originals.every(original => typeof original === 'string') && originals.join('\n\n') === text
   }
 

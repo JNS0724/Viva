@@ -60,6 +60,8 @@ const savedView = (messages: ReadonlyArray<SavedMessage>, at: number | null = nu
 
 /** A task as `task:finished` gives it back: at rest, or (a reloaded window) at work with what it waits on. */
 type RestoredTask = {
+  artifactCount?: number
+  artifactVersion?: number
   progress?: string
   task: import('../shared/ipc-results.ts').TaskSummary, status: string, endedAt: number | null, startedAt?: number | null, messages: readonly SavedMessage[],
   waits?: { permissions: readonly unknown[], questions: readonly unknown[] } | null,
@@ -304,6 +306,7 @@ export function taskActions() {
       ...task,
       ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
       runId: snapshot.runId,
+      artifactCount: snapshot.artifactCount, artifactVersion: snapshot.artifactVersion,
       progress: snapshot.progress,
       seq: snapshot.taskSeq ?? 0,
       revision: snapshot.revision,
@@ -352,6 +355,7 @@ export function taskActions() {
       return withTasks(begun, { list: begun.tasks.list.map((entry) => entry.id !== task.id ? entry : settled({
         ...entry,
         ...(typeof snapshot.model === 'string' && snapshot.model ? { model: snapshot.model } : {}),
+        artifactCount: snapshot.artifactCount, artifactVersion: snapshot.artifactVersion,
         progress: snapshot.status === 'running' ? snapshot.progress : undefined,
         status: snapshot.status,
         updatedAt: snapshot.updatedAt,
@@ -382,7 +386,7 @@ export function taskActions() {
     tasks_restored: (state, { list }) => {
       // One still at work (a reloaded window) goes on from what it said so far, with what it waits on the user for;
       // the others are at rest.
-      const restored = list.map(({ task, status, progress, endedAt, startedAt = null, messages, waits = null, tools = null, mark, goal, lastTouchAt, explicitStage, stageAt, hasFileWrites, worktrees }: RestoredTask) => {
+      const restored = list.map(({ task, status, progress, artifactCount, artifactVersion, endedAt, startedAt = null, messages, waits = null, tools = null, mark, goal, lastTouchAt, explicitStage, stageAt, hasFileWrites, worktrees }: RestoredTask) => {
         const lifecycle = {
           ...(goal ? { goal } : {}),
           ...(typeof lastTouchAt === 'number' ? { lastTouchAt } : {}),
@@ -392,12 +396,12 @@ export function taskActions() {
           ...(worktrees?.length ? { worktrees } : {}),
         }
         // How it stands is what the backend says (its snapshot): at rest, or at work with what it waits on.
-        if (!LIVE.has(status)) return settled({ ...task, ...markOf(mark), ...lifecycle, startedAt: endedAt ?? undefined, endedAt, status, view: savedView(messages) })
+        if (!LIVE.has(status)) return settled({ ...task, ...markOf(mark), ...(artifactCount ? { artifactCount, artifactVersion } : {}), ...lifecycle, startedAt: endedAt ?? undefined, endedAt, status, view: savedView(messages) })
         const at = startedAt ?? 0
         const requests = decodeWaits(waits ?? {}) ?? { permissions: [], questions: [], secrets: [] }
         const asked = requests.permissions.reduce<ConversationView>((view, wait) => reduceConversation(view, { ...wait, type: 'permission_request', at: wait.requestedAt ?? at }), withTools(savedView(messages, at), tools ?? [], at))
         const view = requests.questions.reduce<ConversationView>((current, wait) => reduceConversation(current, { ...wait, type: 'question_request', at: wait.requestedAt ?? at }), asked)
-        return settled({ ...task, ...markOf(mark), ...lifecycle, startedAt: at, endedAt: null, status, ...(status === 'running' && progress ? { progress } : {}), now: null, view })
+        return settled({ ...task, ...markOf(mark), ...(artifactCount ? { artifactCount, artifactVersion } : {}), ...lifecycle, startedAt: at, endedAt: null, status, ...(status === 'running' && progress ? { progress } : {}), now: null, view })
       })
       // The read is the baseline of each task it is given (task-actions.ts loadKept gives those the window cannot go on
       // from itself). What the live channel said of any task while it was read waited, and follows over it, each piece

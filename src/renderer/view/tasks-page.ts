@@ -9,7 +9,7 @@ import { displayModelName, sessionModelBadge, sessionModelTag } from './session-
 import { detailStanding, standing, statusMark } from './task-card.ts'
 import { renderThread, type ThreadView } from './thread.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
-import { traceNode } from './drawer.ts'
+import { traceNode } from './execution.ts'
 import { releaseTraceDetail, retainTraceDetail, type TraceItem, type DetailHandlers } from './trace-detail.ts'
 
 /**
@@ -172,7 +172,7 @@ export function threadState(state: State, task: BackgroundTask): ThreadView {
 /** Its question is answered from here for the task, not for the conversation on screen. */
 const scopedHandlers = (handlers: Handlers, task: BackgroundTask): Handlers => ({
   ...handlers,
-  openDrawer: () => handlers.openTaskSteps(),
+  openExecution: () => handlers.openTaskSteps(),
   openTraceDetail: (item: TraceItem) => handlers.openTraceDetail(item, task.segmentId ?? task.id),
   closeDrawer: () => { handlers.closeTraceDetail(); handlers.closeHub() },
 })
@@ -243,17 +243,20 @@ function stepsView(state: State, task: BackgroundTask, handlers: Handlers) {
 }
 
 function headerActions(task: BackgroundTask, handlers: Handlers): HTMLElement[] {
+  const files = h('button', { type: 'button', class: 'btn btn-secondary tp-files', text: t('browse.artifacts'),
+    onClick: () => handlers.openTaskFiles(task) })
   if (LIVE.has(task.status)) {
-    return [h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("island-tasks.stop"), onClick: () => handlers.stopTask(task.id) })]
+    return [files, h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("island-tasks.stop"), onClick: () => handlers.stopTask(task.id) })]
   }
   if (task.status === 'interrupted') {
-    return [
+    return [files,
       h('button', { class: 'btn btn-primary tp-act', type: 'button', text: t("tasks-page.resume"), onClick: () => handlers.resumeTask(task.id) }),
       h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("tasks-page.close.this.task"), onClick: () => handlers.closeTask(task.id) }),
     ]
   }
-  return [h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("tasks-page.close.this.task"), onClick: () => handlers.closeTask(task.id) })]
+  return [files, h('button', { class: 'btn btn-secondary tp-act', type: 'button', text: t("tasks-page.close.this.task"), onClick: () => handlers.closeTask(task.id) })]
 }
+
 
 function selectedTaskDetail(state: State, task: BackgroundTask | null | undefined): StepItem | null {
   if (!task || !state.traceDetail) return null
@@ -413,7 +416,7 @@ export function renderTasksPage(container: HTMLElement, shown: State, handlers: 
     if (localeChanged || previousTask.status !== task.status || detailStanding(previousTask, prior.now) !== detailStanding(task, now)) {
       main.querySelector('.tp-status')?.replaceChildren(statusMark(task.status), h('span', { class: 'tp-status-text', text: detailStanding(task, now) }))
     }
-    if (localeChanged || LIVE.has(previousTask.status) !== LIVE.has(task.status)
+    if (localeChanged || previousTask.runId !== task.runId || LIVE.has(previousTask.status) !== LIVE.has(task.status)
       || (previousTask.status === 'interrupted') !== (task.status === 'interrupted')) {
       main.querySelector('.tp-acts')?.replaceChildren(...headerActions(task, handlers))
     }

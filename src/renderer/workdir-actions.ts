@@ -1,3 +1,4 @@
+import { hasLiveWeb } from './tabs-state.ts'
 import { onLocaleChange } from '../shared/i18n/locale.ts'
 import { t } from '../shared/i18n/translate.ts'
 let BUSY = t("workdir-actions.wait.for.this.turn.to.finish.before")
@@ -19,6 +20,9 @@ export function createWorkDirActions({ api, getState, dispatch, errorMessage, sh
 
   /** confirmed: the user said 在这里工作 */
   async function switchTo(dir: string, { confirmed = false } = {}) {
+    const state = getState()
+    if (!confirmed && dir !== (state.workDir.current || state.info.cwd) && hasLiveWeb(state))
+      return dispatch({ type: 'workdir_confirm', dir })
     dispatch({ type: 'workdir_switching' })
     try {
       const result = await api.switchWorkDir(dir, { confirmed })

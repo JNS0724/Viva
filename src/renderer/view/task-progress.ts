@@ -26,7 +26,7 @@ function createPanel(area: HTMLElement) {
   const events = new AbortController()
 
   function sync() {
-    const open = manual ?? room
+    const open = !blocked && (manual ?? room)
     if (!open && panel.contains(page.activeElement)) trigger.focus({ preventScroll: true })
     panel.hidden = !open
     trigger.setAttribute('aria-expanded', String(open))
@@ -61,7 +61,7 @@ function createPanel(area: HTMLElement) {
         else panel.style.removeProperty('--progress-available')
         if (room !== wide) {
           room = wide
-          if (manual === true) manual = undefined
+          if (!blocked && manual === true) manual = undefined
         }
         sync()
       }
@@ -73,7 +73,7 @@ function createPanel(area: HTMLElement) {
   measure()
   return {
     render(tasks: BackgroundTask[], handlers: Handlers, now: number, drawer: boolean) {
-      if (blocked !== drawer) { blocked = drawer; measure() }
+      if (blocked !== drawer) { blocked = drawer; sync(); measure() }
       const waits = tasks.filter(task => task.status === 'waiting').length
       const totals = { waiting: waits, running: tasks.length - waits }
       const label = t('task.progress.title')
@@ -84,7 +84,7 @@ function createPanel(area: HTMLElement) {
       trigger.title = label
       trigger.setAttribute('aria-label', label + ' · ' + summary.textContent)
       panel.setAttribute('aria-label', label)
-      const previous = new Map(Array.from(list.querySelectorAll('button'), row => [row.dataset.taskId, row]))
+      const previous = new Map(Array.from(list.querySelectorAll<HTMLButtonElement>('[data-task-id]'), row => [row.dataset.taskId, row]))
       const focus = list.contains(page.activeElement) ? page.activeElement as HTMLElement : null
       const status = taskStatusNames()
       const rows = tasks.map(task => {
@@ -93,19 +93,35 @@ function createPanel(area: HTMLElement) {
         const detail = task.status === 'waiting' ? waitingLine(task) || status.waiting : task.progress || task.now || status.running
         const updated = formatListTime(task.updatedAt ?? task.startedAt ?? now, now)
         const description = [task.title, status[task.status], detail !== status[task.status] ? detail : null, updated].filter(Boolean).join(' · ')
-        if (current?.title === description && current.dataset.status === task.status) return current
+        const count = task.artifactCount ?? 0
+        if (current?.title === description && current.dataset.status === task.status &&
+          current.dataset.files === String(count) && current.dataset.run === task.runId) return current.parentElement!
         const row = current ?? h('button', { type: 'button', 'data-task-id': id, onClick: () => {
           if (!room) dismiss()
           handlers.openTasks(id)
         } })
+        const group = current?.parentElement ?? h('div', { class: 'progress-entry' }, row)
+        row.dataset.files = String(count)
+        row.dataset.run = task.runId
+        let files = group.querySelector<HTMLButtonElement>('.progress-files')
+        if (!count) files?.remove()
+        else {
+          if (!files) {
+            files = h('button', { type: 'button', class: 'progress-files' })
+            group.append(files)
+          }
+          files.onclick = () => handlers.openTaskFiles(task, true)
+          files.textContent = t('browse.artifacts') + ' ' + count
+          files.setAttribute('aria-label', task.title + ' · ' + files.textContent)
+        }
         row.title = description
         row.setAttribute('aria-label', description)
         row.dataset.status = task.status
         row.replaceChildren(statusMark(task.status), h('strong', { text: task.title }), h('time', { text: updated }), h('span', { text: detail }))
-        return row
+        return group
       })
       reconcileChildren(list, rows)
-      if (focus && page.activeElement !== focus) (list.contains(focus) ? focus : rows[0] ?? trigger).focus({ preventScroll: true })
+      if (focus && page.activeElement !== focus) (list.contains(focus) ? focus : rows[0]?.querySelector('button') ?? trigger).focus({ preventScroll: true })
     },
     destroy() {
       events.abort()
@@ -127,7 +143,7 @@ export function renderTaskProgress(area: HTMLElement, state: State, handlers: Ha
     panels.delete(area)
     return
   }
-  area.hidden = covered
+  area.hidden = covered || Boolean(state.drawer)
   if (!panel) {
     panel = createPanel(area)
     panels.set(area, panel)

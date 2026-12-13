@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { t } from '../shared/i18n/translate.ts'
 import { getLocale } from '../shared/i18n/locale.ts'
 import fs from 'node:fs'
@@ -13,6 +14,7 @@ import hljs from 'highlight.js/lib/common'
 export const PREVIEW_LIMIT = 200 * 1024
 const IMAGE_LIMIT = 5 * 1024 * 1024
 const MAX_ENTRIES = 500
+const MAX_PATH_CHARS = 1000
 /** Shown, but not opened by themselves: they hold thousands of files nobody reads. */
 const HEAVY = new Set(['node_modules', '.git', 'dist', 'build', '.venv', '__pycache__'])
 const MARKDOWN = new Set(['.md', '.markdown'])
@@ -31,22 +33,10 @@ const IMAGES: Readonly<Record<string, string>> = { '.png': 'image/png', '.jpg': 
 const PROGRAMS = new Set(['.exe', '.bat', '.cmd', '.com', '.ps1', '.sh', '.command', '.app', '.js', '.vbs', '.wsf', '.lnk', '.msi', '.jar', '.scr', '.pkg', '.dmg'])
 const BINARY_SAMPLE = 8000
 
-export interface FolderEntry { name: string, path: string, kind: 'folder' | 'file', size: number, heavy: boolean }
+export type { FilePreview, FolderEntry } from '../shared/file-preview.ts'
+import type { FilePreview, FolderEntry } from '../shared/file-preview.ts'
 
-/** A file as the preview shows it; `offset` and `nextOffset` page through text. */
-export interface FilePreview {
-  path: string
-  name: string
-  size: number
-  kind: 'markdown' | 'code' | 'csv' | 'text' | 'image' | 'binary'
-  text?: string
-  html?: string
-  language?: string
-  dataUrl?: string
-  offset?: number
-  nextOffset?: number | null
-  openable: boolean
-}
+export const fileScope = (value: string) => createHash('sha256').update(value).digest('hex')
 
 const outside = () => new Error(t("main.workspace-files.this.location.is.outside.the.workspace"))
 
@@ -57,6 +47,8 @@ const outside = () => new Error(t("main.workspace-files.this.location.is.outside
  */
 export function resolveInside(root: string, rel: unknown): string {
   if (typeof rel !== 'string' || path.isAbsolute(rel)) throw outside()
+  if (path.normalize(rel).split(path.sep)[0] === '..' || rel.includes(':') ||
+      (process.platform === 'win32' && rel.split(/[\\/]/).some(part => /^(?:con|nul|aux|prn|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)))) throw outside()
   const base = fs.realpathSync(root)
   const target = path.resolve(base, rel)
   const real = fs.existsSync(target) ? fs.realpathSync(target) : target
@@ -67,6 +59,24 @@ export function resolveInside(root: string, rel: unknown): string {
 
 const toRel = (root: string, abs: string) => path.relative(fs.realpathSync(root), abs).split(path.sep).join('/')
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, getLocale(), { sensitivity: 'base', numeric: true })
+
+export function checkPath(value: unknown) {
+  if (typeof value !== 'string' || value.length > MAX_PATH_CHARS) throw new Error('invalid path')
+  return value
+}
+
+export function resolveWorkspaceFile(current: string, value: string) {
+  const input = checkPath(value)
+  // Reject foreign volumes, UNC, device paths and lexical escapes before any file access.
+  if (!input || /[\x00-\x1f]/.test(input) || /^[\\/]{2}/.test(input)
+    || (path.win32.isAbsolute(input) && !path.isAbsolute(input))
+    || (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^[a-z]:[\\/]/i.test(input))) throw outside()
+  const rel = path.relative(current, path.resolve(current, input))
+  if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || rel.includes(':')) throw outside()
+  const real = resolveInside(current, rel)
+  if (!fs.statSync(real).isFile()) throw new Error(t('main.workspace-files.this.is.not.a.file'))
+  return toRel(current, real)
+}
 
 export function listFolder(root: string, rel: string): { path: string, entries: FolderEntry[], truncated: boolean } {
   const dir = resolveInside(root, rel)
@@ -128,7 +138,7 @@ export function previewFile(root: string, rel: string, { offset = 0 }: { offset?
   if (!Number.isInteger(offset) || offset < 0 || offset > stat.size) throw new Error(t("main.workspace-files.invalid.read.position"))
   const name = path.basename(file)
   const ext = path.extname(name).toLowerCase()
-  const base = { path: toRel(root, file), name, size: stat.size, openable: canOpen(name) }
+  const base = { path: toRel(root, file), name, version: fileScope([stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size].join('|')), size: stat.size, openable: canOpen(name) }
   if (IMAGES[ext]) {
     if (stat.size > IMAGE_LIMIT) return { ...base, kind: 'binary' }
     return { ...base, kind: 'image', dataUrl: `data:${IMAGES[ext]};base64,${fs.readFileSync(file).toString('base64')}` }
@@ -137,9 +147,13 @@ export function previewFile(root: string, rel: string, { offset = 0 }: { offset?
   if (offset === 0 && looksBinary(buffer)) return { ...base, kind: 'binary' }
   const text = buffer.toString('utf8')
   const page = { offset, nextOffset }
-  if (MARKDOWN.has(ext)) return { ...base, kind: 'markdown', text, ...page }
+  if (MARKDOWN.has(ext) && !offset && nextOffset === null) return { ...base, kind: 'markdown', text, ...page }
   if (TABLES.has(ext)) return { ...base, kind: 'csv', text, ...page }
   const language = LANGUAGES[ext] ?? (name.toLowerCase() === 'dockerfile' ? 'dockerfile' : null)
-  if (language && hljs.getLanguage(language)) return { ...base, kind: 'code', language, text, html: highlighted(text, language), ...page }
+  if (buffer.length <= 64 * 1024 && language && hljs.getLanguage(language)) {
+    const html = highlighted(text, language)
+    if (html.length <= 2 * 1024 * 1024 && html.split('<span', 4501).length <= 4500)
+      return { ...base, kind: 'code', language, text, html, ...page }
+  }
   return { ...base, kind: 'text', text, ...page }
 }
