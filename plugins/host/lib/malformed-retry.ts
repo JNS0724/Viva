@@ -1,6 +1,8 @@
 import type { Context, Events } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-config-editor'
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { objectOf } from '../../../src/shared/unknown-value.ts'
 
 const MALFORMED_RESPONSE_CODE = 'MALFORMED_RESPONSE'
 export const DEFAULT_MAX_MALFORMED_RETRIES = 2
@@ -28,6 +30,25 @@ export function isPolicyHandlingMalformedResponse(policy: ResolvedRetryPolicy | 
   if (policy === undefined) return false
   if (policy.mode === 'always') return true
   return policy.maxRetries === 0 || policy.retryableCodes.includes(MALFORMED_RESPONSE_CODE)
+}
+
+// Only shorten the native default for known adapters. Preserve policies from any
+// composed profile layer, including expressions and pi-ai provider-specific rows.
+function usesImplicitRetryPolicy(ctx: Context, provider: string): boolean {
+  const route = ctx.get('llm')?.listConfigurableProviders().find(row => row.provider === provider)
+  if (!route) return false
+  const entry = ctx.get('configEditor')?.entries().find(row => row.options.id === route.settingsNs)
+  if (!entry || ![
+    '@deepseek-ai/dsh-llm-deepseek-api-key',
+    '@deepseek-ai/dsh-llm-deepseek-account',
+    '@deepseek-ai/dsh-llm-pi-ai',
+  ].includes(entry.options.name ?? '')) return false
+  let config = objectOf(entry.options.config ?? {})
+  for (const key of route.settingsPath) {
+    if (!config || '__jsExpr' in config) return false
+    config = objectOf(config[key])
+  }
+  return config !== null && !('__jsExpr' in config) && !('retryPolicy' in config)
 }
 
 function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<boolean> {
@@ -91,6 +112,20 @@ export function installMalformedResponseFallbackRetry(
 
   const disposeListener = ctx.on('agent/request-error', (payload, next) => {
     if (lifetime.signal.aborted) return Promise.resolve<RequestErrorAction>(undefined)
+    const policy = payload.retryPolicy
+    if (payload.failure.code === 'INVALID_TOOL_ARGUMENTS' && policy?.mode === 'normal'
+      && policy.maxRetries > 0 && policy.retryableCodes.includes('INVALID_TOOL_ARGUMENTS')
+      && usesImplicitRetryPolicy(ctx, payload.provider)) {
+      // Scope the budget to this error. DSH records, waits and cancels the retry.
+      payload.retryPolicy = {
+        ...policy,
+        maxRetries: Math.min(policy.maxRetries, maxRetries),
+        initialDelayMs: Math.min(policy.initialDelayMs, initialDelayMs),
+        maxDelayMs: Math.min(policy.maxDelayMs, maxDelayMs),
+        jitterRatio: 0,
+      }
+      return next().finally(() => { payload.retryPolicy = policy })
+    }
     if (
       payload.failure.code !== MALFORMED_RESPONSE_CODE
       || isPolicyHandlingMalformedResponse(payload.retryPolicy)
@@ -98,7 +133,7 @@ export function installMalformedResponseFallbackRetry(
       return next()
     }
     return track(recover(payload, next))
-  })
+  }, { prepend: true })
 
   ctx.effect(() => async () => {
     disposeListener()
