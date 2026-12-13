@@ -10,6 +10,8 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
   let lists = 0
   let generation = 0
   let workspace = 0
+  let watching = false
+  let loadingApps = false
   let images = new Map<string, Promise<string>>()
   let pixels = 0
   let encoded = 0
@@ -27,7 +29,11 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
     images = new Map()
     pixels = 0
     encoded = 0
-    void api.watchFile(null).catch(() => {})
+    loadingApps = false
+    if (watching) {
+      watching = false
+      void api.watchFile(null).catch(() => {})
+    }
   }
   async function list(path: string) {
     const root = cwd(), id = workspace
@@ -115,13 +121,11 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
       const saved = travel === undefined ? null : f.history[travel]
       if (travel !== undefined && saved?.path !== path) throw new Error(t('browse.invalid'))
       dispatch({ type: 'files_selected', path, anchor, travel, bookmark, source })
+      watching = true
       void api.watchFile(path, root).catch(() => {
         if (valid(id, root)) dispatch({ type: 'files_updated' })
       })
       await preview(path, saved?.offsets[0], false, saved?.offsets.slice(1))
-      if (!valid(id, root) || !getState().files.preview?.openable) return
-      const apps = await api.fileApps(path, root)
-      if (valid(id, root)) dispatch({ type: 'files_apps', path, apps })
     } catch (err) {
       if (valid(id, root)) fail(new Error(t('browse.invalid')))
     }
@@ -258,7 +262,18 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
       const id = generation
       void api.openFile(path, app, cwd()).catch(err => { if (id === generation) fail(err) })
     },
-    toggleOpenMenu: () => dispatch({ type: 'files_menu', open: !getState().files.menu }),
+    async toggleOpenMenu() {
+      const { menu, preview, apps } = getState().files
+      dispatch({ type: 'files_menu', open: !menu })
+      if (menu || !preview?.openable || loadingApps || Object.hasOwn(apps, preview.path)) return
+      // Only the active preview owns this request. Reopening its menu shares the same lookup.
+      const id = generation, root = cwd(), path = preview.path
+      loadingApps = true
+      const choices = await api.fileApps(path, root).catch(() => [])
+      if (!valid(id, root)) return
+      loadingApps = false
+      dispatch({ type: 'files_apps', path, apps: choices })
+    },
     setTableView: (mode: string) => dispatch({ type: 'files_view', mode }),
     filesAfterTurn() {
       dispatch({ type: 'files_stale' })

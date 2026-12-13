@@ -73,6 +73,7 @@ export type KeptTask = ({
 export interface TaskOpening { words: string, images?: readonly ImageRef[], task?: TaskSummary, hostSession?: string | null }
 
 export interface IpcResults {
+  'files:apps': readonly import('./file-preview.ts').FileApp[]
   'files:resolve': string
   'files:preview': import('./file-preview.ts').FilePreview
   'files:list': { path: string, entries: import('./file-preview.ts').FolderEntry[], truncated: boolean }

@@ -1,6 +1,6 @@
 import { webReference, type TaskFileKey, type TaskFileList } from '../shared/file-preview.ts'
 import { writtenPath } from './task-session-state.ts'
-import { resolveWorkspaceFile } from './files-ipc.ts'
+import { resolveWorkspaceFile } from './workspace-files.ts'
 import { t } from '../shared/i18n/translate.ts'
 
 type Owner = TaskFileKey & { cwd: string, title: string }

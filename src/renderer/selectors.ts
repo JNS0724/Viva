@@ -420,11 +420,10 @@ const toolsInOrder = (state: State) =>
 
 /** Unique file paths the agent touched, last action wins. */
 export function fileItems(state: State) {
-  const byPath: Record<string, { path: string, kind: string, tone: string }> = toolsInOrder(state)
+  const byPath = Object.fromEntries(toolsInOrder(state)
     .flatMap((tool) => (tool.locations ?? []).map((loc): [string, { path: string, kind: string, tone: string }] => [
       loc.path, { path: loc.path, kind: tool.kind ?? '', tone: TOOL_TONE[tool.status ?? ''] ?? 'pending' },
-    ]))
-    .reduce((acc, [path, item]) => ({ ...acc, [path]: item }), {})
+    ])))
   return Object.values(byPath).map((item) => ({ ...item, name: workspaceName(item.path) }))
 }
 

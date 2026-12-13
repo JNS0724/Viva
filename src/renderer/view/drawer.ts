@@ -1,7 +1,7 @@
 import { browseView } from './browse.ts'
 import { blank, tabReaders } from '../tabs-state.ts'
 import { t } from '../../shared/i18n/translate.ts'
-import { filesView } from './files-panel.ts'
+import { createFileTree } from './files-panel.ts'
 import { h } from './dom.ts'
 import { icon } from './icons.ts'
 import { queueLayout, reconcileChildren } from './reconcile.ts'
@@ -50,7 +50,7 @@ type DrawerView = {
   body: HTMLElement, tabs: HTMLElement, expand: HTMLButtonElement, add: HTMLButtonElement, active: number, close: HTMLButtonElement,
   request: HTMLElement, requestLabel: HTMLElement, requestButton: HTMLButtonElement,
   handlers: Handlers,
-  folder: HTMLElement, treeHeader: HTMLElement, filter: HTMLInputElement, closeTree: HTMLButtonElement, treeTop: number,
+  files?: ReturnType<typeof createFileTree>, folder: HTMLElement, treeHeader: HTMLElement, filter: HTMLInputElement, closeTree: HTMLButtonElement, treeTop: number,
 }
 const drawers = new WeakMap<HTMLElement, DrawerView>()
 
@@ -134,22 +134,34 @@ export function renderDrawer(container: HTMLElement, state: State, handlers: Han
   reconcileChildren(view.body, browseView(view.body, state, handlers))
   container.dataset.tab = 'browse'
   const open = state.tabs.tree && !state.files.browser
-  const prior = view.folder.querySelector<HTMLElement>('.file-tree')
-  if (prior) view.treeTop = prior.scrollTop
   view.folder.hidden = !open
-  if (!open) { view.folder.replaceChildren(); return }
+  if (!open) {
+    if (view.files) {
+      view.files = undefined
+      view.folder.replaceChildren()
+    }
+    return
+  }
   const focused = document.activeElement
   const title = focused instanceof HTMLButtonElement && view.folder.contains(focused) ? focused.title : ''
   view.filter.placeholder = t('tabs.filter')
   view.filter.setAttribute('aria-label', t('tabs.filter'))
   view.closeTree.setAttribute('aria-label', t('tabs.closeTree'))
-  reconcileChildren(view.folder, [view.treeHeader, ...filesView(state, handlers)])
-  filterRows(view)
-  const tree = view.folder.querySelector<HTMLElement>('.file-tree')!
-  queueLayout(view.folder, () => () => {
-    if (!tree.isConnected) return
-    tree.scrollTop = view.treeTop
-    if (title) (tree.querySelector<HTMLElement>('[title="' + CSS.escape(title) + '"]') ?? view.filter).focus({ preventScroll: true })
+  if (!view.files) {
+    const files = view.files = createFileTree(handlers)
+    files.tree.onscroll = () => {
+      if (files.tree.isConnected) view.treeTop = files.tree.scrollTop
+    }
+    reconcileChildren(view.folder, [view.treeHeader, files.element])
+    queueLayout(files.tree, () => () => {
+      if (files.tree.isConnected) files.tree.scrollTop = view.treeTop
+    })
+  }
+  const { tree } = view.files
+  view.files.render(state, view.filter.value.trim().toLowerCase())
+  if (title && !focused?.isConnected) queueLayout(view.folder, () => () => {
+    if (tree.isConnected && document.activeElement === document.body)
+      (tree.querySelector<HTMLElement>('[title="' + CSS.escape(title) + '"]') ?? view.filter).focus({ preventScroll: true })
   })
 }
 

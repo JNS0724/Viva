@@ -3,6 +3,7 @@ import { createTabsActions } from '../src/renderer/tabs-actions.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { initialState, reduce } from '../src/renderer/state.ts'
+import { shouldRefreshTaskFiles } from '../src/renderer/files-state.ts'
 import { createFilesActions } from '../src/renderer/files-actions.ts'
 import { imagePixels } from '../src/renderer/image-budget.ts'
 import { parseTable } from '../src/renderer/csv.ts'
@@ -394,7 +395,7 @@ test('closing a task during resolution or preview cancels its pending file and w
     assert.equal(getState().files.preview, null)
     assert.equal(getState().files.recent.length, 0)
     assert.equal(watched.includes('report.md'), duringRead)
-    assert.equal(watched.at(-1), null)
+    assert.deepEqual(watched, duringRead ? ['report.md', null] : [])
   }
 })
 
@@ -438,4 +439,73 @@ test('web excerpts can only attach to their original draft and the latest reques
   }
   await Promise.all([cite(), cite()])
   assert.deepEqual(applied, ['5'])
+})
+
+test('switching files keeps one watch and only looks up applications when opening the menu', async () => {
+  const { actions, api, tabs, watched, getState } = fixture()
+  api.previewFile = async path => ({ ...page(path), openable: true })
+  let calls = 0
+  Object.assign(api, { fileApps: async () => { calls++; return [] } })
+  await actions.selectFile('a.md')
+  await actions.selectFile('b.md')
+  for (let i = 0; i < 30; i++) await tabs.selectTab(1 + i % 2)
+  assert.equal(calls, 0)
+  assert.equal(watched.filter(path => path === null).length, 31)
+  assert.equal(watched.filter(Boolean).length, 32)
+  assert.ok(watched.every((path, i) => i % 2 === 0 ? path !== null : path === null))
+  await actions.toggleOpenMenu()
+  await actions.toggleOpenMenu()
+  await actions.toggleOpenMenu()
+  assert.equal(calls, 1)
+  await actions.refreshPreview()
+  assert.equal(calls, 1)
+  await actions.toggleOpenMenu()
+  assert.equal(calls, 2)
+  assert.equal(getState().files.menu, true)
+  api.previewFile = async path => page(path)
+  await actions.selectFile('run.sh')
+  await actions.toggleOpenMenu()
+  assert.equal(calls, 2)
+})
+
+test('in-flight application requests are shared per preview and cannot update a later preview', async () => {
+  const { actions, api, getState } = fixture()
+  api.previewFile = async path => ({ ...page(path), openable: true })
+  const pending: ((apps: string[]) => void)[] = []
+  Object.assign(api, { fileApps: () => new Promise<string[]>(resolve => pending.push(resolve)) })
+  await actions.selectFile('report.md')
+  const old = actions.toggleOpenMenu()
+  await actions.toggleOpenMenu()
+  await actions.toggleOpenMenu()
+  assert.equal(pending.length, 1)
+  await actions.refreshPreview()
+  const current = actions.toggleOpenMenu()
+  assert.equal(pending.length, 2)
+  pending[0](['old'])
+  await old
+  assert.deepEqual(getState().files.apps, {})
+  pending[1](['current'])
+  await current
+  assert.deepEqual(getState().files.apps['report.md'], ['current'])
+})
+
+test('a task-specific file list ignores other tasks, while the combined list follows all tasks', async () => {
+  const { actions, api, dispatch, getState } = fixture()
+  runningTask(dispatch)
+  Object.assign(api, { taskFiles: async () => ({ epoch: 1, rows: [] }) })
+  await actions.openTaskFiles(getState().tasks.list[0])
+  const specific = getState()
+  const combined = reduce(specific, { type: 'files_task_pending', key: null })
+  const update = (taskId: string, artifactVersion?: number): Action => ({
+    type: 'task_snapshot', snapshot: { taskId, artifactVersion, runId: 'r', revision: 2, title: 'T', status: 'running',
+      currentAction: null, startedAt: 1, updatedAt: 2, waitingFor: null, endedAt: null, taskSeq: 0, resultPreview: '' },
+  })
+  for (const change of [update('other', 4), { type: 'task_closed', taskId: 'other' } as const]) {
+    assert.equal(shouldRefreshTaskFiles(specific, specific, change), false)
+    assert.equal(shouldRefreshTaskFiles(combined, combined, change), true)
+  }
+  assert.equal(shouldRefreshTaskFiles(specific, specific, update('t')), false)
+  assert.equal(shouldRefreshTaskFiles(specific, specific, update('t', 2)), true)
+  assert.equal(shouldRefreshTaskFiles(specific, specific, { type: 'task_closed', taskId: 't' }), true)
+  assert.equal(shouldRefreshTaskFiles(specific, reduce(specific, { type: 'close_drawer' }), update('t', 3)), false)
 })

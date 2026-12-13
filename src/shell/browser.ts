@@ -33,6 +33,7 @@ export function registerBrowser(ipcMain: IpcRegistry, main: () => BrowserWindow 
     const page = view.webContents
     const history = page.navigationHistory
     let attached = false
+    let titleChanged = false
     let activation = 0
     let error: BrowserPage['error']
     let href = initial
@@ -62,6 +63,7 @@ export function registerBrowser(ipcMain: IpcRegistry, main: () => BrowserWindow 
         win.contentView.addChildView(view)
         attached = true
         activation++
+        if (titleChanged) publish()
       }
       view.setBounds(bounds)
       view.setVisible(true)
@@ -69,6 +71,7 @@ export function registerBrowser(ipcMain: IpcRegistry, main: () => BrowserWindow 
     }
     function publish() {
       if (closed || page.isDestroyed()) return
+      titleChanged = false
       send({ id, href, failedTarget: error ? requested : undefined, proposed, title: error ? '' : page.getTitle().slice(0, 256), error, loading: !error && page.isLoadingMainFrame(),
         back: history.canGoBack(), forward: history.canGoForward(), zoom: Math.round(page.getZoomFactor() * 100) })
     }
@@ -155,7 +158,11 @@ export function registerBrowser(ipcMain: IpcRegistry, main: () => BrowserWindow 
       if (!error && !browserAddress(page.getURL())) return fail('failed')
       publish()
     })
-    page.on('page-title-updated', publish)
+    // Hidden pages can change their titles on a timer. Navigation and errors still publish immediately.
+    page.on('page-title-updated', () => {
+      if (attached) publish()
+      else titleChanged = true
+    })
     page.on('render-process-gone', () => fail('crash'))
     page.on('before-input-event', (event, input) => {
       if (!attached) { event.preventDefault(); return }

@@ -86,7 +86,19 @@ function updatePage(state: State, page: BrowserPage): State {
   return withFiles(state, { browser: page, recent })
 }
 
-export const FILES_ACTIONS= {
+export function shouldRefreshTaskFiles(before: State, next: State, action: Action): boolean {
+  const { files, drawer } = next
+  if (drawer !== 'browse' || (!files.taskList && files.loading !== 'task-files')) return false
+  if (action.type === 'tasks_restored') return true
+  const owner = files.taskKey?.taskId
+  if (action.type === 'task_closed') return !owner || owner === action.taskId
+  if (action.type !== 'task_snapshot') return false
+  const { taskId, opening, artifactVersion, endedAt } = action.snapshot
+  if (owner && owner !== taskId) return false
+  return !!opening || endedAt != null || artifactVersion !== before.tasks.list.find(task => task.id === taskId)?.artifactVersion
+}
+
+export const FILES_ACTIONS = {
   browser_open: (state, { page }) => withFiles(state, { browser: page, taskList: null, loading: null, error: null, menu: false }),
   browser_update: (state, { page }) => updatePage(state, page),
   browser_forget: state => withFiles(state, { recent: state.files.recent.filter(item => 'path' in item) }),

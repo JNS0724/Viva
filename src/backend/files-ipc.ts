@@ -2,24 +2,16 @@ import { t } from '../shared/i18n/translate.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { nativeFileApplications, openNativeFileApplication } from '@deepseek-ai/dsh-native-command'
+import type { FileApp } from '../shared/file-preview.ts'
 import type { Shell } from 'electron'
 import type { IpcRegistry } from '../shared/ipc-contract.ts'
-import { fileScope, canOpen, listFolder, previewFile, resolveInside } from './workspace-files.ts'
+import { fileScope, canOpen, checkPath, listFolder, previewFile, resolveInside, resolveWorkspaceFile } from './workspace-files.ts'
 
-/** An app that opens a file, as dsh's native associations list it. */
-type FileApp = { readonly id: string, readonly name: string, readonly default: boolean, readonly icon: string | null }
-
-const MAX_PATH_CHARS = 1000
 const MAX_APP_ID_CHARS = 1000
 const APPS_TIMEOUT_MS = 5_000
 const OPEN_TIMEOUT_MS = 15_000
 /** Editors save in bursts; one announcement per burst. */
 const CHANGE_SETTLE_MS = 300
-
-function checkPath(value: unknown) {
-  if (typeof value !== 'string' || value.length > MAX_PATH_CHARS) throw new Error('invalid path')
-  return value
-}
 
 /** dsh's own cross-platform file associations (LaunchServices, Shell handlers, GIO). */
 const DSH_NATIVE = {
@@ -115,18 +107,4 @@ export function registerFilesIpc(ipcMain: Pick<IpcRegistry, 'handle'>, { root, s
       settle = setTimeout(() => generation === watchGeneration && (!cwd || root() === cwd) && notify({ type: 'files_changed', path }), CHANGE_SETTLE_MS)
     })
   })
-}
-
-export function resolveWorkspaceFile(current: string, value: string) {
-  const input = checkPath(value)
-  const outside = () => new Error(t('main.workspace-files.this.location.is.outside.the.workspace'))
-  // Reject foreign volumes, UNC, device paths and lexical escapes before any file access.
-  if (!input || /[\x00-\x1f]/.test(input) || /^[\\/]{2}/.test(input)
-    || (path.win32.isAbsolute(input) && !path.isAbsolute(input))
-    || (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^[a-z]:[\\/]/i.test(input))) throw outside()
-  const rel = path.relative(current, path.resolve(current, input))
-  if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || rel.includes(':')) throw outside()
-  const real = resolveInside(current, rel)
-  if (!fs.statSync(real).isFile()) throw new Error(t('main.workspace-files.this.is.not.a.file'))
-  return path.relative(fs.realpathSync(current), real).split(path.sep).join('/')
 }

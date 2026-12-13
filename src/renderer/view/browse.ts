@@ -186,9 +186,10 @@ function reader(root: HTMLElement, files: State['files'], handlers: Handlers, to
     options.setAttribute('aria-expanded', String(f.menu))
     if (f.menu) {
       wrap.setAttribute('aria-pressed', pane.dataset.wrap!)
-      if (!actions || apps !== f.apps[f.preview.path]) {
-        apps = f.apps[f.preview.path]
-        const next = openControl(f.preview, f, handlers)
+      const choices = Object.hasOwn(f.apps, f.preview.path) ? f.apps[f.preview.path] : undefined
+      if (!actions || apps !== choices) {
+        apps = choices
+        const next = openControl(f.preview, choices, handlers)
         if (actions) {
           const focused = actions.contains(document.activeElement)
           actions.replaceWith(next)

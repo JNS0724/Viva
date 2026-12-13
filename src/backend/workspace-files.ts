@@ -14,6 +14,7 @@ import hljs from 'highlight.js/lib/common'
 export const PREVIEW_LIMIT = 200 * 1024
 const IMAGE_LIMIT = 5 * 1024 * 1024
 const MAX_ENTRIES = 500
+const MAX_PATH_CHARS = 1000
 /** Shown, but not opened by themselves: they hold thousands of files nobody reads. */
 const HEAVY = new Set(['node_modules', '.git', 'dist', 'build', '.venv', '__pycache__'])
 const MARKDOWN = new Set(['.md', '.markdown'])
@@ -58,6 +59,24 @@ export function resolveInside(root: string, rel: unknown): string {
 
 const toRel = (root: string, abs: string) => path.relative(fs.realpathSync(root), abs).split(path.sep).join('/')
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, getLocale(), { sensitivity: 'base', numeric: true })
+
+export function checkPath(value: unknown) {
+  if (typeof value !== 'string' || value.length > MAX_PATH_CHARS) throw new Error('invalid path')
+  return value
+}
+
+export function resolveWorkspaceFile(current: string, value: string) {
+  const input = checkPath(value)
+  // Reject foreign volumes, UNC, device paths and lexical escapes before any file access.
+  if (!input || /[\x00-\x1f]/.test(input) || /^[\\/]{2}/.test(input)
+    || (path.win32.isAbsolute(input) && !path.isAbsolute(input))
+    || (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^[a-z]:[\\/]/i.test(input))) throw outside()
+  const rel = path.relative(current, path.resolve(current, input))
+  if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || rel.includes(':')) throw outside()
+  const real = resolveInside(current, rel)
+  if (!fs.statSync(real).isFile()) throw new Error(t('main.workspace-files.this.is.not.a.file'))
+  return toRel(current, real)
+}
 
 export function listFolder(root: string, rel: string): { path: string, entries: FolderEntry[], truncated: boolean } {
   const dir = resolveInside(root, rel)

@@ -27,6 +27,7 @@ import { createExtensionActions } from './extension-actions.ts'
 import { createProposalActions } from './proposal-actions.ts'
 import { createDoneNotice } from './done-notice-actions.ts'
 import { createTabsActions } from './tabs-actions.ts'
+import { shouldRefreshTaskFiles } from './files-state.ts'
 import { createFilesActions } from './files-actions.ts'
 import { createHistoryActions } from './history-actions.ts'
 import { mountHistorySearchFrame } from './history-search-frame.ts'
@@ -187,9 +188,7 @@ function dispatch(action: Action) {
     queueMicrotask(() => { if (!state.drawer && document.activeElement === document.body) (origin?.isConnected ? origin : dom.toggleDrawer).focus({ preventScroll: true }) })
   }
   if (next.tasks.seen !== state.tasks.seen) storeSeen(next.tasks.seen)
-  const refreshList = next.drawer === 'browse' && (next.files.taskList || next.files.loading === 'task-files') &&
-    (action.type === 'task_closed' || action.type === 'tasks_restored' ||
-      (action.type === 'task_snapshot' && (action.snapshot.opening || action.snapshot.artifactVersion !== state.tasks.list.find(task => task.id === action.snapshot.taskId)?.artifactVersion || action.snapshot.endedAt != null)))
+  const refreshList = shouldRefreshTaskFiles(state, next, action)
   const oldBrowser = state.files.browser
   if (oldBrowser || state.tabs !== next.tabs || next.files.browser) browser.sync(state, next)
   state = next
