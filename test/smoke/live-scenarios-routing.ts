@@ -242,16 +242,19 @@ async function historyAttempt(ctx: LiveContext) {
   await ask(win, '我们定一下以后做工作简报的规矩：按负责人分组，用中文写。')
   await ask(win, `更正一下：简报改成按截止时间从近到远排，开头单独写一行识别码 ${code}。以后我说「按老规矩」，就是指这一版。`)
   await fresh(win)
-  const since = Date.now(), before = await cardCount(ctx)
+  const since = Date.now()
   const name = `brief-${tag}.md`
-  await ask(win, `按老规矩，把 ${dirOf(ctx)} 里的纪要整理成今天的简报，写到 ${dirOf(ctx)}/${name}。`, { permission: 'allow' })
-  await newCard(ctx, before, 10_000)
+  const out = await ask(win, `按老规矩，把 ${dirOf(ctx)} 里的纪要整理成今天的简报，写到 ${dirOf(ctx)}/${name}。`, { permission: 'allow' })
   const numbers = summary(ctx, since)
-  const briefs = actionsOf(numbers.routed).map((a) => String(a.brief ?? '')).join('\n')
-  expect(briefs.includes(code), 'the brief handed over should carry the corrected rule', { brief: clip(briefs, 400), ...brief(numbers) })
-  const file = await fileFromTask(ctx, `${dirOf(ctx)}/${name}`, (text) => text.includes(code))
-  expect(Boolean(file?.includes(code)), 'the written brief should follow the corrected rule', clip(file ?? `(no ${name})`, 300))
   keep(ctx, 'numbers', { recoveredWith: numbers.tools.filter((t) => t === 'search_conversations' || t === 'read_conversation' || t === 'memory_recall'), ...brief(numbers) })
+  const starts = actionsOf(numbers.routed).filter(a => a.kind === 'start' && a.status === 'done' && a.taskId)
+  expect(starts.length > 0, 'the report should be delegated using the recovered rule', { answer: clip(out.answer), ...brief(numbers) })
+  if (starts.length) {
+    const briefs = starts.map(a => String(a.brief ?? '')).join('\n')
+    expect(briefs.includes(code), 'the brief handed over should carry the corrected rule', { brief: clip(briefs, 400), ...brief(numbers) })
+    const file = await fileFromTask(ctx, `${dirOf(ctx)}/${name}`, (text) => text.includes(code))
+    expect(Boolean(file?.includes(code)), 'the written brief should follow the corrected rule', clip(file ?? `(no ${name})`, 300))
+  }
   await ctx.shot('route-history')
 }
 
