@@ -62,8 +62,8 @@ test('real DSH: the main agent routes work to a task, and the app is the one tha
   assert.equal(events.filter(event => event.type === 'turn_end').length, 1)
 })
 
-test('real DSH: the model proposes a schedule with flat time arguments, and the app gets dsh-schedule\'s rule', { timeout: 60_000 }, async t => {
-  const weekly = { title: '周报', prompt: '按上周的模板起草周报', kind: 'weekly', time: '16:00:00', time_zone: 'Asia/Shanghai', weekdays: [5] }
+for (const zone of [undefined, 'Europe/Paris']) test(`real DSH: weekly proposal uses ${zone ?? 'the local time zone'}`, { timeout: 60_000 }, async t => {
+  const weekly = { title: '周报', prompt: '按上周的模板起草周报', kind: 'weekly', time: '16:00:00', ...(zone ? { time_zone: zone } : {}), weekdays: [5] }
   // The fake model routes 「…到时候帮我…」 as an app operation (fake-llm.ts); its tool is called with these arguments.
   const h = await startHarness(t, { decideFirst: (raw: object) => {
     const request = raw as { messages?: unknown[] }
@@ -81,7 +81,7 @@ test('real DSH: the model proposes a schedule with flat time arguments, and the 
   })
   await bridge.start()
   await bridge.prompt('定时任务测试：到时候帮我起草周报')
-  assert.deepEqual(acted, [{ op: 'schedule_create', title: '周报', prompt: '按上周的模板起草周报', rule: { kind: 'weekly', weekly: { time: '16:00:00', time_zone: 'Asia/Shanghai', weekdays: [5] } } }])
+  assert.deepEqual(acted, [{ op: 'schedule_create', title: '周报', prompt: '按上周的模板起草周报', rule: { kind: 'weekly', weekly: { time: '16:00:00', time_zone: zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, weekdays: [5] } } }])
   const tools = (llm.requests.at(0) as { tools?: { name: string }[] }).tools?.map(tool => tool.name) ?? []
   for (const name of ['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete']) assert.ok(tools.includes(name), `${name} offered`)
   assert.ok(!tools.includes('viva_followup_propose'), 'the old proposal tool is gone')
