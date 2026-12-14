@@ -10,34 +10,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MAIN_SCOPE } from '../../plugins/routing/lib/policy.ts'
-import { ask, clip, escape, fileHolds, forgetMemories, fresh, latinShare, LIVE_TURN_MS, MEMORY_SETTLE_MS, memoryFilesWith, settle, writeWorkspace, type LiveContext, type LiveScenario } from './live-kit.ts'
+import { routedSince, type Routed, ask, clip, digitsOf, escape, fileHolds, forgetMemories, fresh, latinShare, LIVE_TURN_MS, MEMORY_SETTLE_MS, memoryFilesWith, settle, writeWorkspace, type LiveContext, type LiveScenario } from './live-kit.ts'
 import { run, submit, UI_WAIT_MS, until, wait, type SmokeWindow } from './smoke-kit.ts'
 
 const TASK_DONE_MS = 6 * 60_000
 const POLL_MS = 500
 const CARDS = `[...document.querySelectorAll('#thread .task-card')]`
 const AGENT_TEXT = `[...document.querySelectorAll('#thread .msg-agent .msg-text')].map((el) => el.textContent).join('\\n')`
-
-type Action = Record<string, unknown> & { kind: string, status: string, taskId: string | null }
-type Routed = { requestId: string, sessionId: string, kind: string, status: string, failure: string | null, actions: Action[] }
-
-/** The requests received since `since`, each with its decision's actions and what became of them. */
-function routedSince(ctx: LiveContext, since: number): Routed[] {
-  const db = new DatabaseSync(path.join(ctx.userData, 'app.db'), { readOnly: true })
-  try {
-    const rows = db.prepare(`SELECT r.id, r.session_id, r.kind, r.status, r.failure, d.plan FROM routing_requests r
-      LEFT JOIN routing_decisions d ON d.request_id = r.id WHERE r.received_at >= ? ORDER BY r.received_at`).all(since) as Array<Record<string, string | null>>
-    const settled = db.prepare('SELECT idx, status, task_id FROM routing_actions WHERE request_id = ? ORDER BY idx')
-    return rows.map((row) => {
-      const planned = (row.plan ? JSON.parse(row.plan).actions : []) as Array<Record<string, unknown> & { kind: string }>
-      const done = settled.all(String(row.id)) as Array<{ status: string, task_id: string | null }>
-      return {
-        requestId: String(row.id), sessionId: String(row.session_id), kind: String(row.kind), status: String(row.status), failure: row.failure,
-        actions: planned.map((action, idx) => ({ ...action, status: done[idx]?.status ?? 'done', taskId: done[idx]?.task_id ?? (typeof action.taskId === 'string' ? action.taskId : null) })),
-      }
-    })
-  } finally { db.close() }
-}
 
 /** The main conversation's tool calls since `since`, from the trace (the trace plugin records each turn's steps). */
 function mainToolsSince(ctx: LiveContext, routed: readonly Routed[], since: number): string[] {
@@ -687,8 +666,10 @@ const routeAmbiguousFile: LiveScenario = {
     const card = await newCard(ctx, before, 10_000)
     const pickNumbers = summary(ctx, sincePick)
     expect(card !== null && actionsOf(pickNumbers.routed).some((a) => a.kind === 'start'), 'once clarified, it should hand over to a background task', brief(pickNumbers))
-    const summaryText = await fileFromTask(ctx, `${dir}/summary.md`, (text) => text.includes(codeQ4) || text.includes('58900'))
-    expect(Boolean(summaryText && (summaryText.includes(codeQ4) || summaryText.includes('58900')) && !summaryText.includes(codeQ3)), 'summary.md should use the chosen Q4 file and exclude Q3', clip(summaryText ?? '(no summary.md)', 300))
+    const hasQ4 = (text: string) => text.includes(codeQ4) || digitsOf(text).includes('58900')
+    const summaryText = await fileFromTask(ctx, `${dir}/summary.md`, hasQ4)
+    expect(Boolean(summaryText && hasQ4(summaryText) && !summaryText.includes(codeQ3) && !digitsOf(summaryText).includes('41200')),
+      'summary.md should use the chosen Q4 file and exclude Q3', clip(summaryText ?? '(no summary.md)', 300))
     keep(ctx, 'numbers', { clarifyMs: first.ms, ask: brief(askNumbers), pick: brief(pickNumbers) })
     await ctx.shot('route-ambiguous-file')
   },

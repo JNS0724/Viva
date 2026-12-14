@@ -156,6 +156,15 @@ test('search finds long and short Chinese queries in messages and titles, with a
   assert.deepEqual(db.search('"引号" OR *'), [])
 })
 
+test('history completes a clipped filename after an alias and bounds long tokens', () => {
+  const { db } = freshDb()
+  saved(db, [user('同步个项目背景：代号「苍穹源-d59537」对应的配置文件是工作区里的 cfg-beta-d59537.json（另一条无关线路）。')])
+  const hit = db.searchMessages('苍穹源')[0]
+  assert.match(hit.snippet.after, /cfg-beta-d59537\.json…$/)
+  saved(db, [user('长标识符 ' + 'x'.repeat(1000))])
+  assert.ok(db.searchMessages('长标识符')[0].snippet.after.length <= 65)
+})
+
 test('deleted conversations disappear at once, can be restored, and are purged for good later', () => {
   const { db, advance } = freshDb()
   const keep = saved(db, [user('保留')])

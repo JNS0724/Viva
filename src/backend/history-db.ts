@@ -22,6 +22,7 @@ const MAX_QUERY_TERMS = 5
 const TRIGRAM_MIN_CHARS = 3
 const SNIPPET_BEFORE = 20
 const SNIPPET_AFTER = 40
+const SNIPPET_TOKEN_EXTENSION = 24
 /** How much of the message before and after a search hit is shown with it. */
 const CONTEXT_CHARS = 60
 /** Why a segment hangs off another instead of being in the timeline: a turn moved to the background, or a task started on its own (start_background_task); none, a path left behind by going back. */
@@ -212,7 +213,13 @@ function snippetOf(text: string, query: string) {
   if (index < 0) return { before: '', hit: '', after: text.slice(0, SNIPPET_AFTER) }
   const end = index + query.length
   const from = Math.max(0, index - SNIPPET_BEFORE)
-  const to = Math.min(text.length, end + SNIPPET_AFTER)
+  let to = Math.min(text.length, end + SNIPPET_AFTER)
+  // Avoid presenting a clipped path as a different extension, e.g. ".js…" for ".json".
+  const token = /[a-zA-Z0-9_./-]/
+  if (to < text.length && token.test(text[to - 1])) {
+    const limit = Math.min(text.length, to + SNIPPET_TOKEN_EXTENSION)
+    while (to < limit && token.test(text[to])) to++
+  }
   return {
     before: `${from > 0 ? '…' : ''}${text.slice(from, index)}`,
     hit: text.slice(index, end),

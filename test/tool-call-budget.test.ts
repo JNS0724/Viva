@@ -131,6 +131,8 @@ test('an unanswered remember RPC returns unknown, keeps native slots occupied, a
 
 test('execution preflight of an ordinary main tool expires before the body can start', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
   const agent = { session: { id: 'main' } } as Agent
   const phases: Array<number | null> = []
   enableMainToolBudgets(agent, notice => phases.push(notice.remainingMs))
@@ -142,9 +144,11 @@ test('execution preflight of an ordinary main tool expires before the body can s
     await syncing
     signal.throwIfAborted()
   }).then(() => { started = true })
+  const expired = assert.rejects(dispatch, RequestTimeout)
   await flush()
-  t.mock.timers.tick(11)
-  await assert.rejects(dispatch, RequestTimeout)
+  now = 11
+  t.mock.timers.tick(now)
+  await expired
   finish()
   await flush()
   assert.equal(started, false)

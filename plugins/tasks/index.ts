@@ -85,7 +85,7 @@ export function apply(ctx: Context, _config: object, port?: HostPluginPort | Nod
   } as const
   ctx.tools.register(defineTool({
     name: 'schedule_create', timeoutMs: LONG_TOOL_TIMEOUT_MS,
-    description: '提出定时任务提议（卡片出现后经用户同意才保存）：到点时 prompt 会在无人值守会话按当前权限档位运行（需弹窗确认的操作自动拒绝），结果发回主对话。prompt 须自成一体（运行时看不到主对话），纯提醒写「用一句话提醒用户……」。',
+    description: '用户要求未来执行且给出时间或期限时，用可编辑卡片提议合理的执行时间，经用户同意才保存。到点时 prompt 会在无人值守会话按当前权限档位运行（需弹窗确认的操作自动拒绝），结果发回主对话。prompt 须自成一体（运行时看不到主对话），纯提醒写「用一句话提醒用户……」。',
     parameters: { title: { type: 'string', required: true, description: '简短标题，120 字以内' }, prompt: { type: 'string', required: true, description: '到点时运行的完整提示词' }, ...timeParameters },
     output,
     execute: async (args, exec) => ({ text: await act({ op: 'schedule_create', title: args.title, prompt: args.prompt, rule: ruleOf(args) }, exec) }),

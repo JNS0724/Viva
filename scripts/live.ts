@@ -117,7 +117,10 @@ for (const scenario of scenarios) {
     }
   }
 }
-const { markdown, json } = summarize([...reports.values()], baseline)
+// A restart scenario can finish before later single-launch scenarios.
+const phases = [...reports.values()]
+if (phases.length) phases[phases.length - 1].endedAt = new Date().toISOString()
+const { markdown, json } = summarize(phases, baseline)
 const text = [markdown, ...(problems.length ? ['## 未通过的检查', '', ...problems.map(problem => '- ' + problem), ''] : []), `总用时 ${Math.round((Date.now() - started) / 60_000)} 分钟。`, ''].join('\n')
 fs.writeFileSync(path.join(liveDir, 'report.md'), text)
 fs.writeFileSync(path.join(liveDir, 'report.json'), JSON.stringify(json, null, 2))

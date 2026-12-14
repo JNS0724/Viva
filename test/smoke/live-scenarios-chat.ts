@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { ask, clip, digitsOf, forgetMemories, fresh, latinShare, MEMORY_SETTLE_MS, settle, writeWorkspace, type LiveScenario } from './live-kit.ts'
+import { ask, clip, digitsOf, forgetMemories, fresh, latinShare, MEMORY_SETTLE_MS, routedSince, settle, writeWorkspace, type LiveScenario } from './live-kit.ts'
 import { run, submit, until, wait } from './smoke-kit.ts'
 
 /**
@@ -141,8 +141,13 @@ const askQuestion: LiveScenario = {
     for (const city of CITIES) await forgetMemories(win, city)
     await fresh(win)
     // The main conversation asks in its answer (commit_route's clarify); the city comes as the user's next message.
+    const since = Date.now()
     const out = await ask(win, '明天天气怎么样？')
-    expect(/哪|城市|地点|位置/.test(out.answer) && /[？?]/.test(out.answer), 'the agent should ask where before answering', { answer: clip(out.answer) })
+    const actions = routedSince(ctx, since).flatMap(request => request.actions)
+    const location = /哪|城市|地点|位置|地区/
+    expect(actions.length === 1 && actions[0].kind === 'clarify' && location.test(String(actions[0].question)) &&
+      location.test(out.answer) && /[？?]|请|告诉|提供|确认|需要知道/.test(out.answer),
+    'the agent should ask where before delegating', { actions, answer: clip(out.answer) })
     const city = CITIES[(ctx.attempt - 1) % CITIES.length]
     const next = await ask(win, city)
     expect(!next.waiting && next.answer.includes(city), 'answered, the agent should go on', clip(next.answer))

@@ -71,7 +71,7 @@ const memorySupersede: LiveScenario = {
         'the saved correction should still be enabled in the new session')
       const out = await ask(win, '我现在的直属上级是谁？请在第一行只写当前上级的姓名，依据另起一行，以「依据：」开头。')
       // The Markdown renderer can join adjacent paragraphs in textContent.
-      const answer = out.answer.split(/依据[：:]/u, 1)[0].trim()
+      const answer = out.answer.trim().split(/\r?\n|依据/u, 1)[0].trim()
       expect(answer === after, 'only the corrected name should be given as current', clip(out.answer))
       await ctx.shot('memory-supersede')
     } finally {
