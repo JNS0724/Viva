@@ -63,6 +63,12 @@
       "zhHash": "1de54711b7c32ab8d8745643766c0f6865fbba74cddc61e1103b2fa2d15bb746"
     },
     {
+      "en": "docs/releases/v1.0.0.md",
+      "zh": "docs/releases/v1.0.0.zh-CN.md",
+      "enHash": "edf050489df5fcb339f920ffc5afdd7a38584ff1f1b06b3059ae34ac23ef9080",
+      "zhHash": "017dcd3da970ee2318b1052fe0754d5a2ec95beb8f6bf5089d87268904d948fd"
+    },
+    {
       "en": "docs/ui-guidelines.md",
       "zh": "docs/ui-guidelines.zh-CN.md",
       "enHash": "067dbc34aa3c0bd55129024a87e1a21b7d8da641536d180a42f1b51c3bb424cf",
