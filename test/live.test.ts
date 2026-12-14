@@ -198,3 +198,20 @@ test('the real-model report collects authorized file bodies and source reference
   assert.ok(files[0]!.markdown.includes('An authorized report sample.'))
   assert.equal(files[0]!.sources.length, 1)
 })
+
+test('balance exhaustion interrupts active waits and survives a caught timeout without matching ordinary text', async () => {
+  const { runInNewContext } = await import('node:vm')
+  const { guardLiveBalance, BALANCE_STOP } = await import('./smoke/live-balance.ts')
+  const { until } = await import('./smoke/smoke-kit.ts')
+  const events = [{ type: 'error', message: 'turn failed: timeout' }, { type: 'turn_end', message: 'Insufficient Balance' }]
+  const win = memoryWindow({})
+  win.webContents.executeJavaScript = async code => runInNewContext(code, { window: { vivaSmokeEvents: events } }) as unknown
+  const live = guardLiveBalance(win)
+  assert.equal(await live.win.webContents.executeJavaScript('"Insufficient Balance"'), 'Insufficient Balance')
+  assert.equal(live.stopped(), false)
+  events.push({ type: 'error', message: 'turn failed: Insufficient Balance (request_id: example)' })
+  await assert.rejects(until(live.win, 'false', 'task card', 1000), new RegExp(BALANCE_STOP))
+  events.length = 0
+  assert.equal(live.stopped(), true)
+  await assert.rejects(live.win.webContents.executeJavaScript('true'), new RegExp(BALANCE_STOP))
+})

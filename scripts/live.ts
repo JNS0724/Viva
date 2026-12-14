@@ -15,6 +15,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import { BALANCE_STOP } from '../test/smoke/live-balance.ts'
 import { summarize } from './live-report.mjs'
 import { runExternalScenario } from '../test/smoke/run-external.ts'
 import type { PhaseReport } from '../test/smoke/live.ts'
@@ -82,7 +83,8 @@ for (const name of ['SMOKE_PHASE', 'SMOKE_TEST_ROOT', 'SMOKE_FIXTURES']) delete 
 const reports = new Map<SmokePhase, PhaseReport>()
 const problems: string[] = []
 const set = only ? 'only ' + only.join(', ') : args.set
-for (const scenario of scenarios) {
+let stoppedAt: string | undefined
+run: for (const scenario of scenarios) {
   const phases: SmokePhase[] = scenario.prepare ? ['live', 'live-resume'] : ['live']
   process.env.LIVE_ONLY = scenario.id
   for (let n = 1; n <= repeat; n++) {
@@ -99,6 +101,10 @@ for (const scenario of scenarios) {
     }
     for (const phase of phases) {
       const report = readJson<PhaseReport>(reportFile(phase))
+      if (!report && problems.includes(BALANCE_STOP)) {
+        stoppedAt = `${scenario.id} #${n}`
+        break run
+      }
       const endedAt = new Date().toISOString()
       const group: PhaseReport = reports.get(phase) ?? { phase, set, repeat, startedAt, endedAt, scenarios: [] }
       const step = scenario.prepare && phase === 'live' ? 'prepare' : 'run'
@@ -114,6 +120,11 @@ for (const scenario of scenarios) {
       group.endedAt = endedAt
       reports.set(phase, group)
       fs.writeFileSync(path.join(liveDir, `report-${phase}.json`), JSON.stringify(group, null, 2))
+      if (row?.attempts[0]?.failures.includes(BALANCE_STOP)) {
+        stoppedAt = `${scenario.id} #${n}`
+        if (!problems.includes(BALANCE_STOP)) problems.push(BALANCE_STOP)
+        break run
+      }
     }
   }
 }
@@ -121,8 +132,14 @@ for (const scenario of scenarios) {
 const phases = [...reports.values()]
 if (phases.length) phases[phases.length - 1].endedAt = new Date().toISOString()
 const { markdown, json } = summarize(phases, baseline)
-const text = [markdown, ...(problems.length ? ['## 未通过的检查', '', ...problems.map(problem => '- ' + problem), ''] : []), `总用时 ${Math.round((Date.now() - started) / 60_000)} 分钟。`, ''].join('\n')
+const interrupted = stoppedAt ? { reason: BALANCE_STOP, stoppedAt, planned: scenarios.length } : undefined
+const text = [
+  ...(interrupted ? [`> **未完成** ${BALANCE_STOP}（${stoppedAt}）。计划 ${scenarios.length} 项，以下只统计已启动的场景。`, ''] : []),
+  markdown,
+  ...(problems.length ? ['## 未通过的检查', '', ...problems.map(problem => '- ' + problem), ''] : []),
+  `总用时 ${Math.round((Date.now() - started) / 60_000)} 分钟。`, '',
+].join('\n')
 fs.writeFileSync(path.join(liveDir, 'report.md'), text)
-fs.writeFileSync(path.join(liveDir, 'report.json'), JSON.stringify(json, null, 2))
-console.log(`[live] 通过 ${json.totals.passed} / ${json.totals.scenarios}；报告：${path.join(liveDir, 'report.md')}`)
+fs.writeFileSync(path.join(liveDir, 'report.json'), JSON.stringify({ ...json, interrupted }, null, 2))
+console.log(`[live] ${interrupted ? BALANCE_STOP + '；' : ''}通过 ${json.totals.passed} / ${json.totals.scenarios}；报告：${path.join(liveDir, 'report.md')}`)
 process.exit(json.totals.failed === 0 && problems.length === 0 ? 0 : 1)

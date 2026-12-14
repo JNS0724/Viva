@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { agentReady, clip, closeHub, escape, makeContext, type LiveContext, type LiveScenario } from './live-kit.ts'
+import { BALANCE_STOP, guardLiveBalance } from './live-balance.ts'
 import { APP_SCENARIOS } from './live-scenarios-app.ts'
 import { CHAT_SCENARIOS } from './live-scenarios-chat.ts'
 import { SCHEDULE_SCENARIOS } from './live-scenarios-schedules.ts'
@@ -72,16 +73,18 @@ async function attempt(base: Base, scenario: LiveScenario, step: 'run' | 'prepar
   const shots: string[] = []
   const outDir = path.join(base.liveDir, scenario.id, `${step}-${n}`)
   fs.mkdirSync(outDir, { recursive: true })
-  const ctx = makeContext({ ...base, outDir, attempt: n }, failures, shots)
+  const balance = guardLiveBalance(base.win)
+  const ctx = makeContext({ ...base, win: balance.win, outDir, attempt: n }, failures, shots)
   const started = Date.now()
   const body = step === 'prepare' ? scenario.prepare : scenario.run
   try {
     if (!body) throw new Error(`${scenario.id} has no ${step}`)
     await withTimeout(body(ctx), ATTEMPT_MS, `${scenario.id} attempt ${n}`)
   } catch (err) {
-    failures.push(`stopped: ${err instanceof Error ? err.message : String(err)}`)
+    if (!balance.stopped()) failures.push(`stopped: ${err instanceof Error ? err.message : String(err)}`)
     await ctx.shot('stopped').catch(() => {})
   }
+  if (balance.stopped()) return { ok: false, ms: Date.now() - started, failures: [BALANCE_STOP], shots }
   // A successful denial can legitimately be followed by a new clarification. It must not leave the
   // foreground turn busy and make the next attempt time out waiting for 新话题. Clean every attempt.
   await recover(base.win).catch(err => failures.push(`cleanup: ${err instanceof Error ? err.message : String(err)}`))
@@ -98,8 +101,10 @@ async function runAll(base: Base, scenarios: readonly LiveScenario[], step: 'run
       const result = await attempt(base, scenario, step, n)
       attempts.push(result)
       report(`live ${scenario.id} ${step} ${n}/${repeat}: ${result.ok ? 'ok' : `FAILED: ${clip(result.failures.join(' | '), 300)}`} (${Math.round(result.ms / 1000)} s)`)
+      if (result.failures.includes(BALANCE_STOP)) break
     }
     results.push({ id: scenario.id, title: scenario.title, feature: scenario.feature, core: Boolean(scenario.core), step, attempts })
+    if (attempts.at(-1)?.failures.includes(BALANCE_STOP)) break
   }
   return results
 }
@@ -117,11 +122,12 @@ export async function runLive(win: SmokeWindow, smokeOut: string, phase: string,
   await agentReady(win)
   const base: Base = { win, hooks, liveDir, workspace: hooks.cwd, userData: hooks.userData }
   const twoLaunches = scenarios.filter((scenario) => scenario.prepare)
-  const results = phase === 'live'
-    ? [...await runAll(base, scenarios.filter((scenario) => !scenario.prepare), 'run', repeat), ...await runAll(base, twoLaunches, 'prepare', repeat)]
-    : await runAll(base, twoLaunches, 'run', repeat)
+  const results = await runAll(base, phase === 'live' ? scenarios.filter(s => !s.prepare) : twoLaunches, 'run', repeat)
+  const stopped = () => results.at(-1)?.attempts.at(-1)?.failures.includes(BALANCE_STOP)
+  if (phase === 'live' && !stopped()) results.push(...await runAll(base, twoLaunches, 'prepare', repeat))
   const phaseReport: PhaseReport = { phase, set: process.env.LIVE_ONLY ? `only ${process.env.LIVE_ONLY}` : process.env.LIVE_SET ?? 'full', repeat, startedAt, endedAt: new Date().toISOString(), scenarios: results }
   fs.writeFileSync(path.join(liveDir, `report-${phase}.json`), JSON.stringify(phaseReport, null, 2))
+  if (stopped()) return [BALANCE_STOP]
   return results
     .filter((result) => result.attempts.some((a) => !a.ok))
     .map((result) => `live ${result.id} (${result.step}): ${result.attempts.filter((a) => a.ok).length}/${result.attempts.length} attempts passed`)

@@ -1,3 +1,4 @@
+import { BALANCE_STOP } from './live-balance.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,6 +36,7 @@ export async function runExternalScenario(options: { phases: SmokePhase[], outpu
       problems.push(...failures)
       if (failures.length) await failureDiagnostics(session, profile, path.join(output, 'harness', phase, 'diagnostics'))
       await session.close(); session = null
+      if (failures.includes(BALANCE_STOP)) break
     }
     succeeded = problems.length === 0
     return problems
