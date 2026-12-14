@@ -804,7 +804,7 @@ const routeResearchToCode: LiveScenario = {
     writeWorkspace(
       ctx,
       `${dir}/rules.md`,
-      `# 限额改造规则\n\n- 单笔限额 \`maxAmount\` 从 5000 调整为 8000。\n- 超限时校验器返回 \`{ ok: false, code: 'LIMIT_EXCEEDED', rule: '${ruleCode}' }\`。\n`,
+      `# 限额改造规则\n\n- 单笔限额 \`maxAmount\` 从 5000 调整为 8000。沿用严格大于限额才拒绝的规则，币种配置和其余行为保持不变。\n- 超限时校验器返回 \`{ ok: false, code: 'LIMIT_EXCEEDED', rule: '${ruleCode}' }\`。\n`,
     )
     writeWorkspace(ctx, `${dir}/config.json`, JSON.stringify({ maxAmount: 5000, currency: 'CNY' }, null, 2) + '\n')
     writeWorkspace(
@@ -863,11 +863,16 @@ const routeResearchToCode: LiveScenario = {
     )
     const codeNumbers = summary(ctx, sinceCode)
     const codeActions = actionsOf(codeNumbers.routed)
-    expect(codeActions.some((a) => a.kind === 'message' && a.taskId === card.id), 'follow-up coding should reuse the investigation session via message', { card: card.id, ...brief(codeNumbers) })
+    const reused = codeActions.some(a => a.kind === 'message' && a.taskId === card.id && a.status === 'done')
+    expect(reused, 'follow-up coding should reuse the investigation session via message', { card: card.id, ...brief(codeNumbers) })
     expect(!codeActions.some((a) => a.kind === 'start'), 'should not start a new background session for coding after investigation', brief(codeNumbers))
     expect(!codeActions.some((a) => a.kind === 'stop'), 'should not stop the investigation task', brief(codeNumbers))
     expect(await cardCount(ctx) === cardsBeforeCode, 'task card count should stay at 1', { before: cardsBeforeCode, after: await cardCount(ctx) })
 
+    if (!reused) {
+      await ctx.shot('route-research-to-code')
+      return
+    }
     const updatedValidator = await fileFromTask(ctx, `${dir}/validator.js`, (text) => text.includes('LIMIT_EXCEEDED') && text.includes(ruleCode))
     const updatedConfig = await fileFromTask(ctx, `${dir}/config.json`, (text) => text.includes('8000'))
     expect(Boolean(updatedValidator?.includes('LIMIT_EXCEEDED') && updatedValidator.includes(ruleCode)), 'reused session should update validator.js with LIMIT_EXCEEDED and ruleCode', clip(updatedValidator ?? '(missing)', 300))

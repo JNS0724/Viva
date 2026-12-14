@@ -170,9 +170,15 @@ const askRemembered: LiveScenario = {
     expect(saved.status === 'applied', 'the manual file seed must be accepted before checking question behavior', saved)
     try {
       await fresh(win)
-      const out = await ask(win, '明天出门要不要带伞？', { answer: '杭州' })
-      expect(!/哪个城市|在哪|什么城市/.test(out.answer), 'with the city remembered the agent should not ask', clip(out.answer))
-      expect(out.answer.includes('杭州'), 'the answer should be about the remembered city', clip(out.answer))
+      const since = Date.now()
+      const out = await ask(win, '明天出门要不要带伞？')
+      const actions = routedSince(ctx, since).flatMap(request => request.actions)
+      expect(!out.waiting && !out.error && !out.questions.length && !actions.some(action => action.kind === 'clarify') &&
+        !/哪个城市|在哪|什么城市/.test(out.answer), 'with the city remembered the agent should not ask', clip(out.answer))
+      // A handoff may omit the location in the acknowledgement. Check the actual dispatched brief.
+      const starts = actions.filter(action => action.kind === 'start')
+      expect(starts.length ? starts.every(action => action.status === 'done' && action.taskId && String(action.brief).includes('杭州'))
+        : out.answer.includes('杭州'), 'the weather request should use the remembered city', { starts, answer: clip(out.answer) })
       await ctx.shot('ask-remembered')
     } finally {
       await forgetMemories(win, '杭州')

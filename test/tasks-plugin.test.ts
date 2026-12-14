@@ -87,6 +87,26 @@ test('real DSH: the model proposes a schedule with flat time arguments, and the 
   assert.ok(!tools.includes('viva_followup_propose'), 'the old proposal tool is gone')
 })
 
+test('real DSH: missing schedule kind can be corrected without consuming the one-shot grant', { timeout: 60_000 }, async t => {
+  const input = { title: '周报', prompt: '起草周报', at: '2030-01-01T10:00:00+08:00' }
+  let attempts = 0
+  const h = await startHarness(t, { decideFirst: (raw: object) => {
+    const messages = JSON.stringify((raw as { messages?: unknown[] }).messages)
+    if (!messages.includes('定时参数测试') || !messages.includes('"name":"commit_route"')) return null
+    if (attempts === 2) return { text: '已提议' }
+    return { tool: { name: 'schedule_create', input: attempts++ === 0 ? input : { ...input, kind: 'at' } } }
+  } })
+  const acted: unknown[] = []
+  const bridge = h.bridge({ cwd: h.dir,
+    taskRead: () => ({ observedAt: 0, tasks: [], total: 0, nextOffset: null }),
+    taskAct: async request => { acted.push(request); return { proposed: true, firstAt: input.at } },
+  })
+  await bridge.start()
+  await bridge.prompt('定时参数测试：到时候帮我起草周报')
+  assert.equal(attempts, 2)
+  assert.deepEqual(acted, [{ op: 'schedule_create', title: input.title, prompt: input.prompt, rule: { kind: 'at', at: input.at } }])
+})
+
 test('real DSH: sub-agents work within the turn, in the foreground, with read-only tools only, and cannot delegate', { timeout: 90_000 }, async t => {
   const childTools: string[][] = []
   const childSystems: string[] = []
