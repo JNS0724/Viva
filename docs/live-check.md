@@ -2,7 +2,7 @@
 
 English | [简体中文](live-check.zh-CN.md)
 
-Unit and smoke tests use fake models. They validate UI and control flow, but only actual-model checks can verify clarification, tool selection, reasoning, and resistance to injected instructions. This suite exercises 39 model-dependent scenarios from [Features](features.md). Run the core set for every beta; run all scenarios for stable releases or major changes. Assert outcomes, files, numbers, cards, and errors rather than exact wording. Each scenario defaults to three runs and must pass all three.
+Unit and smoke tests use fake models. They validate UI and control flow, but only actual-model checks can verify clarification, tool selection, reasoning, and resistance to injected instructions. This suite exercises 39 model-dependent scenarios from [Features](features.md). Run the core set for every beta; run all scenarios for stable releases or major changes. Assert outcomes, files, numbers, cards, and errors rather than exact wording. Each scenario defaults to three runs and must pass all three. Every attempt gets a fresh profile. Restart checks reuse the profile within that attempt.
 
 ## Preparation
 
@@ -31,7 +31,7 @@ Estimated time: 30–40 minutes for core ×3; 1.5–2 hours for all ×3. Record 
 
 ## Results
 
-`smoke/live/report.md` lists pass counts, average duration, comparison with the previous run, and failures first. Failure details contain reasons and screenshots under `smoke/live/<id>/`. JSON results are in `report.json`, with the previous run saved as `smoke/live-baseline.json`. Exit status is zero only if everything passes.
+`smoke/live/report.md` lists pass counts, average duration, comparison with the previous run, and failures first. Failure details contain reasons and screenshots under `smoke/attempts/<id>/<attempt>/live/`. JSON results are in `report.json`, with the previous run saved as `smoke/live-baseline.json`. Exit status is zero only if everything passes.
 
 For a model mistake, rerun `--only <id> --repeat 3`; intermittent recurrence suggests prompt/persona work. A “never happened” or “stopped” failure may indicate stale UI selectors or network failure: inspect screenshots/report before assigning a cause.
 

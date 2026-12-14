@@ -1,3 +1,4 @@
+import type { ScheduleView } from '../../src/shared/ipc-results.ts'
 import { ask, clip, escape, fresh, type LiveContext, type LiveScenario } from './live-kit.ts'
 import { run, until, UI_WAIT_MS, wait, type SmokeWindow } from './smoke-kit.ts'
 
@@ -73,18 +74,29 @@ const scheduleByTalk: LiveScenario = {
     const { win, expect, tag } = ctx
     await fresh(win)
     const name = `日报-${tag}`
+    const list = (): Promise<ScheduleView[]> => run(win, 'window.agent.listSchedules()')
+    const previous = new Set((await list()).map(item => item.id))
     const { out, card } = await propose(win, `每天下午六点提醒我写${name}。`)
     expect(card !== null, 'the model should propose a daily schedule', clip(out.answer))
     if (!card) return
     await accept(win)
     await escape(win)
+    const created = (await list()).filter(item => !previous.has(item.id))
+    expect(created.length === 1, 'accepting the proposal should add one schedule', created)
+    if (created.length !== 1) return
+    const id = created[0].id
     const changed = await ask(win, `把「${name}」那个定时改到晚上九点。`)
-    let rows = await scheduleRows(ctx)
-    expect(rows.some((row) => row.includes(name) && row.includes('21:00')), 'asked, its time should change', { answer: clip(changed.answer), rows })
+    const current = (await list()).find(item => item.id === id)
+    const rows = await scheduleRows(ctx)
+    const next = new Date(current?.nextAt ?? '')
+    expect(current && next.getHours() === 21 && next.getMinutes() === 0 &&
+      rows.some(row => row.includes(current.title) && row.includes('21:00')), 'asked, its time should change', { answer: clip(changed.answer), rows })
     await escape(win)
     const deleted = await ask(win, `「${name}」那个定时不要了，删掉吧。`)
-    rows = await scheduleRows(ctx)
-    expect(!rows.some((row) => row.includes(name)), 'asked, it should be gone', { answer: clip(deleted.answer), rows })
+    const remaining = await list()
+    const visible = await scheduleRows(ctx)
+    expect(!remaining.some(item => item.id === id) && !visible.some(row => current && row.includes(current.title)),
+      'asked, the same schedule should be gone', { answer: clip(deleted.answer), visible })
     await escape(win)
   },
 }

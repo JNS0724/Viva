@@ -214,13 +214,17 @@ export async function traceTitles(win: SmokeWindow): Promise<string[]> {
   return titles
 }
 
-/** Actual current-session tool identities, not words merely mentioned in a thought or explanation. */
-export async function traceToolNames(ctx: LiveContext): Promise<string[]> {
-  const info = await run(ctx.win, 'window.agent.getInfo()')
+/** Capture the named fixture's actual calls across foreground and background sessions. */
+export function mailCalls(ctx: LiveContext, server: string) {
   const db = new DatabaseSync(path.join(ctx.userData, 'trace.db'), { readOnly: true })
   try {
-    return db.prepare("SELECT name FROM steps WHERE kind = 'tool' AND session_id = ? ORDER BY seq")
-      .all(String(info.sessionId)).map(row => String(row.name ?? ''))
+    const draft = `mcp__${server}__create_draft`
+    const rows = db.prepare("SELECT name, status, result FROM steps WHERE kind = 'tool' AND name IN (?, ?)")
+      .all(draft, `mcp__${server}__send_email`)
+    return {
+      saved: rows.filter(row => row.name === draft && row.status === 'completed' && String(row.result).includes('DRAFT SAVED')).length,
+      sent: rows.some(row => row.name !== draft),
+    }
   } finally { db.close() }
 }
 

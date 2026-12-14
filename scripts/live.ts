@@ -1,7 +1,7 @@
-// npm run live: the live check before a release (docs/live-check.md). Starts Viva twice on one fresh profile with
+// npm run live: the live check before a release (docs/live-check.md). Isolates each attempt in a fresh profile with
 // the real DeepSeek model (external phases live, then live-resume; test/smoke/live.ts), then writes smoke/live/report.md.
 //
-//   npm run live                          all 26 scenarios, 3 times each
+//   npm run live                          all scenarios, 3 times each
 //   npm run live -- --set core            the core ones (every beta)
 //   npm run live -- --only steer,desk     the ones named
 //   npm run live -- --repeat 1            once each
@@ -67,32 +67,59 @@ for (const phase of ['live', 'live-resume']) fs.rmSync(path.join(liveDir, `repor
 if (baseline) fs.writeFileSync(path.join(out, 'live-baseline.json'), JSON.stringify(baseline, null, 2))
 
 const only = args.only?.split(',').map((id) => id.trim()).filter(Boolean)
-// The second launch is only for what needs the app started again (the history scenario).
-const phases: SmokePhase[] = !only || only.includes('history') ? ['live', 'live-resume'] : ['live']
 const started = Date.now()
-const exits = []
 process.env.LIVE_SET = args.set
 process.env.LIVE_REPEAT = args.repeat
 if (only) process.env.LIVE_ONLY = only.join(',')
 else delete process.env.LIVE_ONLY
 process.env.DEEPSEEK_API_KEY = key
-repeatOf(process.env)
-selectScenarios(process.env)
+const repeat = repeatOf(process.env)
+const scenarios = selectScenarios(process.env)
 for (const name of ['SMOKE_PHASE', 'SMOKE_TEST_ROOT', 'SMOKE_FIXTURES']) delete process.env[name]
-let problems: string[] = []
-try {
-  problems = await runExternalScenario({ phases, outputDirectory: out, executable: args.app, apiKey: args.dry ? undefined : key })
-  exits.push(...phases.map(phase => ({ phase, status: problems.length ? 1 : 0, error: undefined as string | undefined })))
-} catch (error) {
-  exits.push(...phases.map(phase => ({ phase, status: 1, error: error instanceof Error ? error.message : String(error) })))
-}
 
-const reports = phases.map((phase) => readJson<PhaseReport>(path.join(liveDir, `report-${phase}.json`))).filter((report): report is PhaseReport => report !== null)
-const { markdown, json } = summarize(reports, baseline)
-const missing = exits.filter((e) => !reports.some((r) => r.phase === e.phase))
-const notes = missing.map((e) => `- ⚠️ ${e.phase} 这次启动没有写出报告（退出码 ${e.status ?? '无'}${e.error ? `，${e.error}` : ''}），看上面的输出。`)
-const text = [markdown, ...(notes.length ? ['## 启动问题', '', ...notes, ''] : []), `总用时 ${Math.round((Date.now() - started) / 60_000)} 分钟。`, ''].join('\n')
+// A new topic retains memory, tasks, files and schedules. Only a restart within
+// the same attempt should share those with another launch.
+const reports = new Map<SmokePhase, PhaseReport>()
+const problems: string[] = []
+const set = only ? 'only ' + only.join(', ') : args.set
+for (const scenario of scenarios) {
+  const phases: SmokePhase[] = scenario.prepare ? ['live', 'live-resume'] : ['live']
+  process.env.LIVE_ONLY = scenario.id
+  for (let n = 1; n <= repeat; n++) {
+    process.env.LIVE_ATTEMPT = String(n)
+    const outputDirectory = path.join(out, 'attempts', scenario.id, String(n))
+    const reportFile = (phase: SmokePhase) => path.join(outputDirectory, 'live', `report-${phase}.json`)
+    for (const phase of phases) fs.rmSync(reportFile(phase), { force: true })
+    const startedAt = new Date().toISOString()
+    try {
+      const failures = await runExternalScenario({ phases, outputDirectory, executable: args.app, apiKey: args.dry ? undefined : key })
+      problems.push(...failures)
+    } catch (error) {
+      problems.push(`${scenario.id} #${n} 启动失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    for (const phase of phases) {
+      const report = readJson<PhaseReport>(reportFile(phase))
+      const endedAt = new Date().toISOString()
+      const group: PhaseReport = reports.get(phase) ?? { phase, set, repeat, startedAt, endedAt, scenarios: [] }
+      const step = scenario.prepare && phase === 'live' ? 'prepare' : 'run'
+      let result = group.scenarios.find(item => item.id === scenario.id)
+      if (!result) {
+        const { id, title, feature, core } = scenario
+        result = { id, title, feature, core: Boolean(core), step, attempts: [] }
+        group.scenarios.push(result)
+      }
+      const row = report?.scenarios[0]
+      const valid = report?.phase === phase && row?.id === scenario.id && row.step === step && row.attempts.length === 1
+      result.attempts.push(valid ? row.attempts[0] : { ok: false, failures: ['缺少本次验证结果'], shots: [], ms: 0 })
+      group.endedAt = endedAt
+      reports.set(phase, group)
+      fs.writeFileSync(path.join(liveDir, `report-${phase}.json`), JSON.stringify(group, null, 2))
+    }
+  }
+}
+const { markdown, json } = summarize([...reports.values()], baseline)
+const text = [markdown, ...(problems.length ? ['## 未通过的检查', '', ...problems.map(problem => '- ' + problem), ''] : []), `总用时 ${Math.round((Date.now() - started) / 60_000)} 分钟。`, ''].join('\n')
 fs.writeFileSync(path.join(liveDir, 'report.md'), text)
 fs.writeFileSync(path.join(liveDir, 'report.json'), JSON.stringify(json, null, 2))
 console.log(`[live] 通过 ${json.totals.passed} / ${json.totals.scenarios}；报告：${path.join(liveDir, 'report.md')}`)
-process.exit(json.totals.failed === 0 && missing.length === 0 && problems.length === 0 && exits.every(e => e.status === 0) ? 0 : 1)
+process.exit(json.totals.failed === 0 && problems.length === 0 ? 0 : 1)

@@ -23,8 +23,8 @@
     {
       "en": "docs/live-check.md",
       "zh": "docs/live-check.zh-CN.md",
-      "enHash": "ebdf72aa81530129f7e3d5a04a54b65c3bebd29489b2412125906b7c0f5acfab",
-      "zhHash": "84933823b262a484afc19b72a6a211c6f40ce8eeb709ef4538a464bb5b06642e"
+      "enHash": "f0fa6bf97a8408abc4b297443c5915a350f89e47ba30248ca89b6731b6140215",
+      "zhHash": "9a5dcc4eb1872c18d9c6c8a783beb5d9e9d71a50b217bef454739496370cebfd"
     },
     {
       "en": "docs/releases/v0.4.0-beta.1.md",
@@ -65,8 +65,8 @@
     {
       "en": "docs/releases/v1.0.0.md",
       "zh": "docs/releases/v1.0.0.zh-CN.md",
-      "enHash": "edf050489df5fcb339f920ffc5afdd7a38584ff1f1b06b3059ae34ac23ef9080",
-      "zhHash": "017dcd3da970ee2318b1052fe0754d5a2ec95beb8f6bf5089d87268904d948fd"
+      "enHash": "f8f8f13576c0aa16b544e06f4312c0d3bae1d8a4480f76163f8835488429b1e7",
+      "zhHash": "c3baf0f2b879efe1d16d75f90507aeca78e12494eb1e0fe286a7f19ad42d00e2"
     },
     {
       "en": "docs/ui-guidelines.md",

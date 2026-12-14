@@ -11,7 +11,7 @@ import { report, run, until, type SmokeHooks, type SmokeWindow } from './smoke-k
 
 /**
  * The live check (docs/live-check.md): the app as users get it, on the real model, through every feature in
- * docs/features.md that depends on what the model does. Run by scripts/live.ts as two launches on one profile:
+ * docs/features.md that depends on what the model does. Run by scripts/live.ts with one profile per attempt:
  * `live` runs the scenarios, `live-resume` what needs the app started again. Each scenario runs LIVE_REPEAT
  * times (3 by default) and passes only if every attempt does; LIVE_SET=core runs the ones marked core, LIVE_ONLY
  * the ids it lists. Each launch writes smoke/live/report-<phase>.json, which scripts/live.ts puts together.
@@ -90,9 +90,11 @@ async function attempt(base: Base, scenario: LiveScenario, step: 'run' | 'prepar
 
 async function runAll(base: Base, scenarios: readonly LiveScenario[], step: 'run' | 'prepare', repeat: number): Promise<ScenarioResult[]> {
   const results: ScenarioResult[] = []
+  const selected = process.env.LIVE_ATTEMPT ? Number(process.env.LIVE_ATTEMPT) : undefined
+  if (selected !== undefined && (!Number.isInteger(selected) || selected < 1 || selected > repeat)) throw new Error('Invalid LIVE_ATTEMPT')
   for (const scenario of scenarios) {
     const attempts: Attempt[] = []
-    for (let n = 1; n <= repeat; n += 1) {
+    for (let n = selected ?? 1; n <= (selected ?? repeat); n += 1) {
       const result = await attempt(base, scenario, step, n)
       attempts.push(result)
       report(`live ${scenario.id} ${step} ${n}/${repeat}: ${result.ok ? 'ok' : `FAILED: ${clip(result.failures.join(' | '), 300)}`} (${Math.round(result.ms / 1000)} s)`)
