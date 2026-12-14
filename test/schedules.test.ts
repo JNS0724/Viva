@@ -49,6 +49,20 @@ test('changed by asking: paused, resumed, moved, deleted; an unknown one is said
   assert.throws(() => schedules.act({ op: 'schedule_update', id, paused: true }, null, '/work'))
 })
 
+test('moving a daily reminder by conversation preserves its own zone unless explicitly changed', async () => {
+  const { schedules } = setup()
+  schedules.act({ op: 'schedule_create', title: '日报', prompt: '提醒写日报',
+    rule: { kind: 'daily', daily: { time: '18:00:00', time_zone: 'America/New_York' } } }, null, '/work')
+  const { id } = await schedules.accept('p1')
+  function move(daily: Record<string, string>) {
+    schedules.act({ op: 'schedule_update', id, rule: { kind: 'daily', daily } }, null, '/work')
+    return schedules.store.get(id)?.record.scheduledAt
+  }
+  assert.equal(move({ time: '21:00:00' }), '2026-11-07T02:00:00.000Z')
+  assert.throws(() => move({ time: '21:00:00', time_zone: 'Invalid/Zone' }))
+  assert.equal(move({ time: '21:00:00', time_zone: 'Asia/Shanghai' }), '2026-11-06T13:00:00.000Z')
+})
+
 test('what the model sends is checked before anything is done', async () => {
   assert.deepEqual(parseTaskAction({ op: 'schedule_list', extra: 1 }), { op: 'schedule_list' })
   assert.deepEqual(parseTaskAction({ op: 'schedule_create', title: ' 周报 ', prompt: '起草', rule: { ...weekly, junk: 1 } }),
@@ -96,4 +110,18 @@ test('changed on the card with its time untouched: the proposal\'s own rule is k
   schedules.act({ op: 'schedule_create', title: '提醒', prompt: '交报销单', rule: soon }, null, '/work')
   const kept = await schedules.accept('p1', { title: '报销', prompt: '交报销单' })
   assert.deepEqual([kept.title, kept.nextAt], ['报销', '2026-11-06T02:00:30.000Z'], 'due within the minute, not refused as past')
+})
+
+test('grant preflight validates conditional inputs without assuming the stored time zone', async () => {
+  const { scheduleViolation } = await import('../src/shared/node/schedule-rule.ts')
+  const check = (input: object) => scheduleViolation('schedule_update', { id: 's1', ...input })
+  assert.equal(check({ paused: false }), null)
+  assert.equal(check({ kind: 'daily', time: '21:00:00' }), null)
+  assert.equal(check({ kind: 'weekly', time: '21:00:00', weekdays: [5] }), null)
+  assert.equal(check({ kind: 'cron', expression: '0 21 * * *' }), null)
+  for (const input of [
+    { time: '21:00:00' }, { kind: 'weekly', time: '21:00:00' }, { kind: 'daily', time: '25:00:00' },
+    { kind: 'daily', time: '21:00:00', time_zone: 'Invalid/Zone' }, { kind: 'cron', expression: '61 * * * *' },
+    { title: ' ' }, { prompt: '' }, {},
+  ]) assert.ok(check(input), JSON.stringify(input))
 })

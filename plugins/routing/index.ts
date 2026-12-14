@@ -14,6 +14,7 @@ import { createUserMessage, type MessageSource, type UserMessage } from '@deepse
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { assertObjectJsonSchema, defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { scheduleViolation } from '../../src/shared/node/schedule-rule.ts'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
 import { normalizeCommitRouteArgs, parsePlan } from '../../src/shared/request-routing/protocol.ts'
@@ -454,6 +455,10 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
       const tool = exec.definition
       if (!tool) return next()
       const violations = preExecuteSchemaViolations(tool.parameters, exec.arguments)
+      if (!violations.length) {
+        const violation = scheduleViolation(exec.name, exec.arguments)
+        if (violation) violations.push(violation)
+      }
       if (violations.length > 0) {
         return {
           kind: 'deny',

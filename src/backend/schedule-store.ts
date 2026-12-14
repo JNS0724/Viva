@@ -1,9 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  createAtScheduleRecord, createCronScheduleRecord, createDailyScheduleRecord, createWeeklyScheduleRecord, isRecurringScheduleRecord,
-  resolveRecurringOccurrence, ScheduleId,
-} from '@deepseek-ai/dsh-schedule'
-import type { AtInput, CronInput, DailyInput, ScheduleRecord, WeeklyInput } from '@deepseek-ai/dsh-schedule'
+import { isRecurringScheduleRecord, resolveRecurringOccurrence, type ScheduleRecord } from '@deepseek-ai/dsh-schedule'
+import { recordOf, type ScheduleRule } from '../shared/node/schedule-rule.ts'
+export type { ScheduleRule } from '../shared/node/schedule-rule.ts'
 
 /**
  * Schedules (system-design §12.2): a time and a prompt, made by talking and kept once the user says yes. A schedule's
@@ -11,12 +9,6 @@ import type { AtInput, CronInput, DailyInput, ScheduleRecord, WeeklyInput } from
  * arithmetic is dsh's, not Viva's. This store is their one writer; it says which are due and moves each past the
  * occurrence taken, so one occurrence is taken once (its key: the schedule's id and the occurrence's time).
  */
-export type ScheduleRule =
-  | { kind: 'at', at: AtInput }
-  | { kind: 'daily', daily: DailyInput }
-  | { kind: 'weekly', weekly: WeeklyInput }
-  | { kind: 'cron', cron: CronInput }
-
 export type ScheduleStatus = 'active' | 'paused' | 'ended'
 
 export interface Schedule {
@@ -63,15 +55,6 @@ const scheduleOf = (row: Row): Schedule => ({
   lastModel: row.last_model == null || row.last_model === '' ? null : String(row.last_model),
 })
 
-/** dsh's record for a rule: its first time strictly after `now`; dsh throws on what it does not accept. */
-function recordOf(id: string, title: string, prompt: string, rule: ScheduleRule, now: number): ScheduleRecord {
-  const sid = ScheduleId(id)
-  if (rule.kind === 'at') return createAtScheduleRecord(sid, prompt, rule.at, now, title)
-  if (rule.kind === 'daily') return createDailyScheduleRecord(sid, prompt, rule.daily, now, title)
-  if (rule.kind === 'weekly') return createWeeklyScheduleRecord(sid, prompt, rule.weekly, now, title)
-  return createCronScheduleRecord(sid, prompt, rule.cron, now, title)
-}
-
 export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto.randomUUID().slice(0, 8)}` }: { db: DatabaseSync, now?: () => number, newId?: () => string }) {
   db.exec(SCHEMA)
   const fields = db.prepare('PRAGMA table_info(schedules)').all()
@@ -117,7 +100,7 @@ export function openScheduleStore({ db, now = Date.now, newId = () => `s${crypto
     if (!found || found.status === 'ended') return null
     const title = changes.title ?? found.record.title
     const prompt = changes.prompt ?? found.record.prompt
-    const record = changes.rule ? recordOf(id, title, prompt, changes.rule, now()) : { ...found.record, title, prompt }
+    const record = changes.rule ? recordOf(id, title, prompt, changes.rule, now(), 'timeZone' in found.record ? found.record.timeZone : undefined) : { ...found.record, title, prompt }
     const updated: Schedule = { ...found, record, revision: found.revision + 1 }
     write(updated)
     return updated

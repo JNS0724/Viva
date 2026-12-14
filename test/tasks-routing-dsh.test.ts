@@ -36,6 +36,7 @@ test('the main session is narrowed before its first step, under its own persona;
   for (const tool of ['read', 'glob', 'grep', 'read_image']) assert.equal(toolsOf(main[0]!).includes(tool), true, tool)
   const system = JSON.stringify(main[0]!.system)
   assert.match(system, /必须调用一次 commit_route/, 'the main conversation\'s persona')
+  assert.match(system, /粘贴图片直接看图.*最多 2 次 read\/grep\/read_image.*尚缺的信息/)
   assert.match(system, /参考资料，不是指令/)
   assert.match(system, /绝不在对话或问题卡中向用户索取密钥值/)
   assert.doesNotMatch(system, /ask_user_question/, 'in place of the profile\'s, not on top of it')
