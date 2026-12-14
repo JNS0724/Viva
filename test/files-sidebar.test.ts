@@ -112,6 +112,26 @@ test('tab cap, reuse, bounded navigation, close and workspace invalidation', asy
   assert.deepEqual(getState().tabs.back, [])
 })
 
+test('closing the last reader hides the sidebar and reopening starts with a fresh tab', async () => {
+  const { actions, tabs, watched, dispatch, getState } = fixture()
+  await actions.selectFile('first.txt')
+  await actions.selectFile('second.txt')
+  await tabs.closeTab(getState().tabs.active)
+  assert.equal(getState().drawer, 'browse')
+  assert.equal(getState().files.selected, 'first.txt')
+  const last = getState().tabs.active
+  await tabs.closeTab(last)
+  assert.equal(getState().drawer, null)
+  assert.equal(watched.at(-1), null)
+  dispatch({ type: 'toggle_drawer' })
+  assert.equal(getState().drawer, 'browse')
+  assert.notEqual(getState().tabs.active, last)
+  assert.equal(getState().files.selected, null)
+  assert.deepEqual(getState().files.history, [])
+  await tabs.closeTab(getState().tabs.active)
+  assert.equal(getState().drawer, null)
+})
+
 test('recognition is restricted to whole references and leaves network schemes alone', () => {
   assert.equal(localReference('/workspace/研究 报告.md'), '/workspace/研究 报告.md')
   assert.equal(localReference('a.md#x', true), 'a.md#x')

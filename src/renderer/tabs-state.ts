@@ -58,7 +58,12 @@ export const TAB_ACTIONS = {
     const { tabs } = state
     const index = tabs.items.findIndex(tab => tab.id === id)
     if (index < 0) return state
-    if (id === tabs.active) return activate(state, tabs.items[index+1]?.id ?? tabs.items[index-1]?.id ?? tabs.serial+1, true)
+    if (id === tabs.active) {
+      const neighbor = tabs.items[index + 1] ?? tabs.items[index - 1]
+      if (neighbor) return activate(state, neighbor.id, true)
+      const empty = activate(state, tabs.serial + 1, true)
+      return state.drawer === 'browse' ? { ...empty, drawer: null } : empty
+    }
     return { ...state, tabs: { ...tabs, items: tabs.items.filter(tab => tab.id !== id),
       back: tabs.back.filter(n => n !== id), forward: tabs.forward.filter(n => n !== id) } }
   },
