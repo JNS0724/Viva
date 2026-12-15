@@ -368,7 +368,8 @@ async function checkFiles(win: SmokeWindow, outDir: string, cwd: string) {
   await run(win, `document.querySelector('[data-file-tools]').click()`)
   await until(win, `Boolean(document.querySelector('.file-actions .open-reveal'))`, 'the open menu')
   // The system lists the apps that open the file; the first time it reads their icons too. A machine with none still shows the menu.
-  await until(win, `!document.querySelector('.file-actions .open-pending')`, 'the apps for the file', 5_000)
+  // Give the backend's 5 s native lookup timeout room to reach the renderer and clear the pending item.
+  await until(win, `!document.querySelector('.file-actions .open-pending')`, 'the apps for the file', 7_500)
   await run(win, `document.querySelector('.file-actions .open-more')?.click()`)
   await capture(win, outDir, 'files-open-menu')
   await run(win, `document.body.click()`)
