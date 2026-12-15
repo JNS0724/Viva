@@ -672,7 +672,6 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
   const { page } = session
   const mainWindow = await session.application.browserWindow(page)
   await mainWindow.evaluate(win => win.setSize(1470, 923))
-  await page.evaluate(() => window.agent.setTheme('light'))
   const drawer = page.locator('#drawer')
   const toggle = page.locator('#toggle-drawer')
   await toggle.press('Enter')
@@ -686,6 +685,14 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
   await expect(drawer.getByRole('tab')).toHaveCSS('font-size', '13px')
   await expect(drawer.locator('.start-query input')).toHaveCSS('font-size', '14px')
   await expect(drawer.locator('.start-actions button').first()).toHaveCSS('font-size', '13px')
+  for (const theme of ['dark', 'light'] as const) {
+    await page.evaluate(theme => window.agent.setTheme(theme), theme)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    const windowColor = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    await expect(drawer.locator('.drawer-head')).toHaveCSS('background-color', windowColor)
+    const clip = await page.locator('.titlebar').evaluate(el => ({ x: 0, y: 0, width: innerWidth, height: el.clientHeight }))
+    await page.screenshot({ path: info.outputPath('titlebar-' + theme + '.png'), clip })
+  }
   await expect.poll(() => page.evaluate(() => {
     const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
     const chat = rect('#main')
@@ -726,6 +733,8 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
   const section = path.join(cwd, 'sections')
   fs.mkdirSync(section, { recursive: true })
   fs.writeFileSync(path.join(section, 'chapter.md'), '# Chapter')
+  const chapter = 'sections/章节 一.md'
+  fs.writeFileSync(path.join(cwd, chapter), '# 第一章')
   fs.writeFileSync(report, [
     '# 研究报告', '## 1. 知识库的目录结构',
     '团队共用知识库时，建议把原始材料和整理后的文档分开保存。这样可以从结论追溯到原始来源，也方便复查每次更新。',
@@ -735,10 +744,22 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
   ].join('\n\n') +
     '\n\n## 第三章\n\n' + Array.from({ length: 19 }, (_, i) => '[参考' + i + '](https://example.org/' + i + ')').join('\n\n'))
   fs.writeFileSync(path.join(cwd, 'appendix.md'), '# 附录\n\n## 来源')
-  await page.locator('#composer-input').fill('请查看 `' + report + '`')
+  // The fixture echoes the prompt as Markdown in the assistant's reply.
+  await page.locator('#composer-input').fill([
+    '请查看 `research.md` `research.md`', '`' + chapter + '`', '[章节](sections/章节%20一.md)',
+    '`missing.md` `../research.md`', '`' + report + '`',
+  ].join(' '))
   await page.locator('#send-btn').click()
-  await page.locator('.msg-agent .browse-ref').last().click({ timeout: 12000 })
+  const reply = page.locator('#thread .msg-agent .msg-text').last()
+  const refs = reply.locator('button.browse-ref')
+  await expect(refs).toHaveText(['research.md', 'research.md', chapter, '章节', report])
+  await expect(reply).toContainText('missing.md ../research.md')
   const pane = page.locator('.file-preview[data-path="research.md"]')
+  await refs.last().click()
+  await expect(pane).toBeVisible()
+  await reply.getByRole('button', { name: '章节', exact: true }).click()
+  await expect(drawer.locator('.file-preview .md-h1')).toHaveText('第一章')
+  await refs.first().click()
   await expect(pane.locator('.md-h1')).toHaveText('研究报告')
   await expect(pane.locator('.file-doc p').first()).toHaveCSS('font-size', '14px')
   await expect(pane.locator('.file-doc li').first()).toHaveCSS('font-size', '14px')
@@ -897,6 +918,9 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
   const restored = await run.start('restored-quote')
   await expect(restored.page.locator('.msg-user .msg-quote').last()).toContainText('第三章')
   await expect(restored.page.locator('.msg-user .msg-quote').last()).toContainText('research.md')
+  const original = restored.page.locator('#thread .msg-agent .msg-text').first()
+  await original.scrollIntoViewIfNeeded()
+  await expect(original.locator('.browse-ref')).toHaveText(['research.md', 'research.md', chapter, '章节', report])
 })
 
 test('isolated web reader respects navigation, permissions and lifecycle', async ({ scenario }, info) => {

@@ -61,7 +61,7 @@ export const initialState = Object.freeze({
   /** Quoted main-conversation reply staged in the composer for the next prompt or steer. */
   quote: null as import('../shared/file-quote.ts').ConversationQuote | null,
   /** Set when the thread opened with saved messages: how many there are and when they were saved. */
-  restored: null as Untyped,
+  restored: null as { count: number, savedAt?: number, cwd?: string | null } | null,
   /** Id of the conversation on screen once it is in the history (null for a new, unsaved one). */
   conversationId: null as string | null,
   /** Trace of the restored messages, read back from dsh's logs: null | 'loading' | 'loaded' | 'unavailable'. */
@@ -234,7 +234,7 @@ const ACTION_HANDLERS: ActionHandlers = {
       restored: null, restoredTrace: null, restoredTraceData: null, records: [], folds: [], topic: initialTopic, quote: null,
       compacting: false, switching: false, stopUnconfirmed: snapshot.stopUnconfirmed === true, stoppedReplayLost: snapshot.stoppedReplayLost === true }
     const saved = snapshot.history
-    return saved ? ACTION_HANDLERS.history_loaded!(clean, { conversationId: saved.id, messages: saved.messages, offset: saved.offset ?? 0,
+    return saved ? ACTION_HANDLERS.history_loaded!(clean, { conversationId: saved.id, cwd: saved.cwd, messages: saved.messages, offset: saved.offset ?? 0,
       records: saved.records, savedAt: saved.updatedAt, folds: [...saved.folds], parentId: saved.parentId, createdAt: saved.createdAt }) : clean
   },
   ready: (state, { info }) => readyStartsNewTopic(state, info) ? ACTION_HANDLERS.new_session!(state, { info }) : ({
@@ -272,7 +272,7 @@ const ACTION_HANDLERS: ActionHandlers = {
   error: (state, action) => ({ ...reduceConversation(state, { ...action, type: 'error' }), compacting: false, switching: false }),
 
   /** A saved conversation, shown fully typed out; ignored once a new conversation has started. */
-  history_loaded: (state, { conversationId = null, messages, offset = 0, records = [], savedAt, folds = [], parentId = null, createdAt = null }) => {
+  history_loaded: (state, { conversationId = null, cwd, messages, offset = 0, records = [], savedAt, folds = [], parentId = null, createdAt = null }) => {
     if (state.messages.length > 0 || !Array.isArray(messages) || (!messages.length && !offset && !conversationId)) return state
     const base = Math.max(0, Math.trunc(offset) || 0)
     const total = base + messages.length
@@ -289,7 +289,7 @@ const ACTION_HANDLERS: ActionHandlers = {
         ...(m.delivery ? { delivery: m.delivery, failed: m.delivery === 'not-sent' } : {}),
       })),
       records: recordsFrom(records),
-      restored: total ? { count: total, savedAt } : null,
+      restored: total ? { count: total, savedAt, ...(cwd && { cwd }) } : null,
     }
   },
 

@@ -1,7 +1,7 @@
 import { newTabView } from './new-tab.ts'
 import { webView } from './browser.ts'
 import { webReference } from '../../shared/file-preview.ts'
-import { safeHref } from './markdown.ts'
+import { referenceParts, safeHref } from './markdown.ts'
 import { quoteExcerptInfo } from '../../shared/message-quote.ts'
 import { localeRevision, onLocaleChange } from '../../shared/i18n/locale.ts'
 import { t } from '../../shared/i18n/translate.ts'
@@ -313,11 +313,11 @@ export function wireBrowse(handlers: Handlers) {
     const base = ref.closest<HTMLElement>('.file-preview')?.dataset.path
     const value = ref.dataset.browsePath ?? ''
     try {
-      const [raw, hash] = ref.dataset.href === 'true' ? value.split('#') : [value]
-      const file = ref.dataset.href === 'true' ? decodeURIComponent(raw.split('?')[0]) : raw
+      const { file, anchor } = referenceParts(value, ref.dataset.href === 'true')
+      if (ref.dataset.browseRoot) return handlers.openReplyFile(file, anchor, ref.dataset.browseRoot)
       const absolute = /^(?:\/|[a-z]:[\\/])/i.test(file)
       if (!absolute && !base) handlers.inputProblem(t('browse.relative'))
-      else handlers.selectFile(absolute ? file : file ? (base ?? '').replace(/[^/]+$/, '') + file : base!, decodeURIComponent(hash ?? ''))
+      else handlers.selectFile(absolute ? file : file ? (base ?? '').replace(/[^/]+$/, '') + file : base!, anchor)
     } catch { handlers.inputProblem(t('browse.invalid')) }
   })
 }

@@ -1,4 +1,4 @@
-import type { TaskFileKey, TaskFileRow, TaskFileSource } from '../shared/file-preview.ts'
+import { MAX_REPLY_FILE_CHECKS, type TaskFileKey, type TaskFileRow, type TaskFileSource } from '../shared/file-preview.ts'
 import { blank, fileTarget, MAX_TABS, saveReader } from './tabs-state.ts'
 import { imagePixels, MAX_IMAGE_PIXELS } from './image-budget.ts'
 import { t } from '../shared/i18n/translate.ts'
@@ -20,6 +20,32 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
   const cwd = () => getState().info.cwd
   const fail = (err: unknown) => dispatch({ type: 'files_failed', message: errorMessage(err) })
   const valid = (id: number, root: string) => generation === id && root === cwd()
+  // Visible reply references share in-flight checks only. Opening a file always resolves it again.
+  const checks = new Map<string, Array<(root: string | null) => void>>()
+  async function checkVisibleFiles(root: string, id: number) {
+    while (id === workspace && checks.size) {
+      const inputs = [...checks.keys()].slice(0, MAX_REPLY_FILE_CHECKS)
+      const results = await api.checkFiles(inputs, root).catch(() => [])
+      if (id !== workspace) return
+      inputs.forEach((input, i) => {
+        for (const resolve of checks.get(input)!) resolve(results[i] && root === cwd() ? root : null)
+        checks.delete(input)
+      })
+    }
+  }
+  function checkReplyFile(input: string, origin: string | null): Promise<string | null> {
+    const root = cwd(), id = workspace
+    if (!root) return Promise.resolve(null)
+    // On Windows a leading slash still depends on the workspace drive.
+    const absolute = root.startsWith('/') ? /^\/(?![\\/])/.test(input) : /^[a-z]:[\\/]/i.test(input)
+    if (origin !== root && !absolute) return Promise.resolve(null)
+    if (!checks.size) queueMicrotask(() => { void checkVisibleFiles(root, id) })
+    return new Promise(resolve => {
+      const pending = checks.get(input)
+      if (pending) pending.push(resolve)
+      else checks.set(input, [resolve])
+    })
+  }
   const live = (target: TaskFileKey) => getState().tasks.list.some(item => item.id === target.taskId &&
     item.runId === target.runId && item.segmentId === target.segmentId)
   function stop() {
@@ -193,7 +219,11 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
     return result
   }
   return {
-    loadFiles, selectFile, fileImage,
+    loadFiles, selectFile, fileImage, checkReplyFile,
+    openReplyFile(input: string, anchor: string, root: string) {
+      if (root !== cwd()) return warn?.(t('browse.rootChanged'))
+      return selectFile(input, anchor)
+    },
     cancelResolution() { resolving++ },
     openTaskFiles(task: BackgroundTask, direct = false) {
       dispatch({ type: 'open_drawer', tab: 'browse' })
@@ -213,7 +243,12 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
       if (drawer === 'browse' && !files.browser && !files.requested && !files.selected && (!files.loading || files.loading === 'task-files') && !files.links.length && !files.error) void listTaskFiles(files.taskKey)
     },
     leaveReader: stop,
-    resetWorkspace() { workspace++; stop() },
+    resetWorkspace() {
+      workspace++
+      for (const pending of checks.values()) for (const resolve of pending) resolve(null)
+      checks.clear()
+      stop()
+    },
     refreshPreview: reload,
     browseSources(links: State['files']['links']) {
       if (!target()) return

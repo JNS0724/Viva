@@ -915,7 +915,7 @@ export function createBackend({ host, ipc, dailyNotes = process.env.VIVA_DAILY_M
       const found = historyDb.getTail(selected.id, CONVERSATION_WINDOW_MESSAGES)
       const hiddenStreamKeys = found && found.offset > 0 ? historyDb.streamKeysBefore(selected.id, found.offset) : undefined
       // No await between the history read and publication cutoff: both share this boundary.
-      const history = found ? { id: found.conversation.id, updatedAt: found.conversation.updatedAt,
+      const history = found ? { id: found.conversation.id, cwd: found.conversation.cwd, updatedAt: found.conversation.updatedAt,
         createdAt: found.conversation.createdAt, parentId: found.conversation.parentId,
         messages: found.messages, offset: found.offset, total: found.total, records: found.records, folds: historyDb.foldsOf(selected.id) } : null
       const stopped = coordinator.stoppedContext()

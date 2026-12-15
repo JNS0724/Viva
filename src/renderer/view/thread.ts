@@ -36,7 +36,7 @@ const CARD_MAID_PX = 96
  * Whether a message is the answer of the turn in progress or just finished, and, in a view that redraws as an answer is
  * typed out, where each answer being typed was drawn last frame.
  */
-type Look = { latest: boolean, streams?: Map<string, MarkdownStream>, canQuote?: boolean }
+type Look = { latest: boolean, streams?: Map<string, MarkdownStream>, canQuote?: boolean, replyRoot?: string | null }
 /** Per view, the answers being typed out (markdown.ts streamMarkdown): each frame draws only what changed. */
 const containerStreams = new WeakMap<HTMLElement, Map<string, MarkdownStream>>()
 const streamCarets = new WeakMap<HTMLElement, HTMLElement>()
@@ -103,19 +103,23 @@ function visibleText(text: string, shown: number | undefined) {
 function answerText(message: ThreadMessage, handlers: Handlers, look: Look): HTMLElement {
   const text = visibleText(message.text, message.shown)
   const finished = !message.open && text.length === message.text.length
+  const { replyRoot } = look
+  const checkFile = replyRoot === undefined ? undefined : finished && handlers.checkReplyFile
+    ? (file: string) => handlers.checkReplyFile(file, replyRoot) : null
+  const context = { openLink: handlers.openLink, image: null, checkFile }
   if (!finished && look.streams) {
-    const drawn = streamMarkdown(look.streams.get(message.id) ?? null, text, { openLink: handlers.openLink, image: null })
+    const drawn = streamMarkdown(look.streams.get(message.id) ?? null, text, context)
     look.streams.set(message.id, drawn)
     return drawn.el
   }
   look.streams?.delete(message.id)
-  if (!finished || text.length <= LONG_ANSWER_CHARS) return renderMarkdown(text, { openLink: handlers.openLink })
+  if (!finished || text.length <= LONG_ANSWER_CHARS) return renderMarkdown(text, context)
   const start = answerStart(text)
   const remaining = Math.round((text.length - start.length) / 1000)
-  const el = renderMarkdown(start, { openLink: handlers.openLink })
+  const el = renderMarkdown(start, context)
   const button = h('button', {
     class: 'btn btn-outline btn-small answer-more', type: 'button',
-    onClick: () => { void revealMarkdown(el, button, text, handlers.openLink, remaining) },
+    onClick: () => { void revealMarkdown(el, button, text, handlers.openLink, remaining, checkFile) },
   })
   refreshExpansionLabel(button, remaining)
   el.append(button)
@@ -146,7 +150,7 @@ function typeOn(message: ThreadMessage, handlers: Handlers, look: Look, before: 
   const el = firstElement(view)?.querySelector<HTMLElement>('.msg-text.markdown')
   const stream = look.streams.get(message.id)
   if (!el || !stream || stream.el !== el) return false
-  const drawn = streamMarkdown(stream, visibleText(message.text, message.shown), { openLink: handlers.openLink, image: null })
+  const drawn = streamMarkdown(stream, visibleText(message.text, message.shown), { openLink: handlers.openLink, image: null, checkFile: look.replyRoot === undefined ? undefined : null })
   look.streams.set(message.id, drawn)
   if (drawn.el !== el) return false
   let caret = streamCarets.get(el)
@@ -227,12 +231,12 @@ export function markMessage<T extends View>(view: T, id: string): T {
  * A message from an earlier part of the timeline (view/earlier.js): as it was shown, fully typed out, its
  * receipt as plain text (its trace belongs to a session no longer on screen).
  */
-export function pastMessageView(message: ThreadMessage, handlers: Handlers): View {
+export function pastMessageView(message: ThreadMessage, handlers: Handlers, replyRoot: string | null = null): View {
   if (message.role === 'user') return userView(message, handlers, false, STILL)
   if (message.role === 'note') return h('div', { class: 'msg-note' }, h('span', { text: message.text }))
   return h('div', { class: 'msg-agent' },
     h('div', { class: 'msg-body' },
-      answerText(message, handlers, STILL),
+      answerText(message, handlers, { ...STILL, replyRoot }),
       message.receipt ? h('span', { class: 'receipt receipt-static', text: receiptLine(message.receipt) }) : null))
 }
 
@@ -522,9 +526,11 @@ export function renderThread(container: HTMLElement, state: ThreadView, handlers
   // Only what is drawn is built: the messages before `start` are neither drawn nor kept.
   const plain = state.messages.map((message, i) => {
     if (i < start) return null
-    const look = { latest: message.id === latestAnswer, streams, canQuote: !taskId }
+    // History can be drawn before the live workspace is known. Recheck when that directory arrives.
+    const replyRoot = taskId ? undefined : message.restored ? state.restored?.cwd ?? null : state.info.cwd
+    const look = { latest: message.id === latestAnswer, streams, canQuote: !taskId, replyRoot }
     // Whether it is the latest answer is an input: once it is not, it is built again, and folds if tall (message-fold.ts).
-    return part(`message:${message.id}`, [...messageInputs(message, traceReady), look.latest, look.canQuote], () => messageView(message, handlers, traceReady, look),
+    return part(`message:${message.id}`, [...messageInputs(message, traceReady), look.latest, look.canQuote, replyRoot, state.info.cwd], () => messageView(message, handlers, traceReady, look),
       view => localizeAssistant(view, message), (before, after, view) => typeOn(message, handlers, look, before, after, view))
   })
   // A background task's card goes under the words that started it, or under the message that was last when

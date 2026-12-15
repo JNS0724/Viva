@@ -779,6 +779,7 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
     .drawer { margin-top: calc(-1 * var(--titlebar-h)); }
     .drawer-head {
       -webkit-app-region: drag;
+      background: var(--bg);
       padding-right: calc(var(--reserve-right) + var(--titlebar-gutter));
     }
     .drawer-head :is(button, .reader-tabs) { -webkit-app-region: no-drag; }
@@ -915,6 +916,8 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .drawer .icon-btn[aria-expanded=true] { color: var(--accent); background: var(--raised); }
 .browse-search { flex: 1; min-width: 0; padding: var(--browse-gap); border-radius: var(--browse-gap); border: 1px solid var(--line); color: var(--ink); background: var(--panel); font: inherit; }
 .browse-ref { display: inline; text-align: inherit; cursor: pointer; border: 0; white-space: normal; overflow-wrap: anywhere; }
+.md-code-inline.browse-ref[data-browse-root] { color: var(--accent); }
+.md-link.browse-ref { padding: 0; background: transparent; font: inherit; }
 .browse-selection { position: fixed; bottom: var(--browse-gap); right: var(--browse-gap); z-index: 34; background: var(--panel); }
 .browse-ref:hover { text-decoration: underline; }
 .file-preview > * { flex-shrink: 0; }
@@ -984,7 +987,6 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .file-size { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
 .file-text { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .file-doc, .file-doc > .msg-text { font-size: var(--reader-text); line-height: var(--file-line-height); }
-.file-doc .md-link.browse-ref { padding: 0; background: transparent; font: inherit; }
 .file-doc .markdown > .md-heading:first-child { margin-top: 0; }
 .file-doc .markdown .md-code { background: var(--drawer-bg); padding: var(--titlebar-gutter); }
 .file-doc .markdown .md-code code { font-size: var(--reader-control); line-height: var(--file-code-line-height); }

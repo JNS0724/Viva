@@ -13,6 +13,8 @@ export const CONVERSATION_WINDOW_MESSAGES = 200
 export interface StreamMark { streamGeneration: string, eventCursor: number }
 export interface ConversationSnapshot {
   id: string, updatedAt: number, createdAt: number, parentId: string | null
+  /** The saved directory may differ from the live fallback directory after a restart. */
+  cwd?: string | null
   messages: readonly { role: string, text: string, receipt?: { ms: number, tools: number, thoughts: number, stopReason: string } | null,
     images?: readonly { id: string }[], quote?: ConversationQuote, key?: string, sourceId?: string, delivery?: 'pending' | 'not-sent' }[]
   /** Number of persisted messages in this segment before `messages[0]`. */

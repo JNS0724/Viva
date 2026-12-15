@@ -31,7 +31,7 @@ function workdirLine(row: RowOf<'workdir'>) {
 const ROW_VIEWS: { [K in EarlierRow['kind']]: (row: RowOf<K>, handlers: Handlers) => View } = {
   day: (row) => h('div', { class: 'timeline-day', role: 'separator', text: row.label }),
   workdir: (row) => workdirLine(row),
-  message: (row, handlers) => markMessage(pastMessageView(row, handlers), row.id),
+  message: (row, handlers) => markMessage(pastMessageView(row, handlers, row.cwd), row.id),
   record: (row, handlers) => reportRecord(row.record, handlers),
 }
 const rowView = (row: EarlierRow, handlers: Handlers) => (ROW_VIEWS[row.kind] as (row: EarlierRow, handlers: Handlers) => View)(row, handlers)
@@ -154,7 +154,7 @@ export function renderEarlier(container: HTMLElement, state: State, handlers: Ha
   const recentEnd = reachedRecentEnd(state.earlier, now)
   const inputs = [localeRevision(), state.earlier.segments, state.earlier.hasMore, recentEnd, state.info.cwd, state.topic.parentId]
   const previous = earlierViews.get(container)
-  const cached = previous?.inputs[0] === localeRevision() ? previous : undefined
+  const cached = previous?.inputs[0] === localeRevision() && previous.inputs[4] === state.info.cwd ? previous : undefined
   const opened = previous && !cached
     ? new Set([...container.querySelectorAll<HTMLDetailsElement>('details.topic-old[open]')].map(fold => fold.dataset.segments))
     : null

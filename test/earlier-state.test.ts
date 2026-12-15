@@ -28,6 +28,17 @@ test('archiving a windowed conversation preserves its absolute message seq offse
   assert.equal(paged.earlier.segments.length, 1, 'later history pages cannot duplicate the archived segment')
 })
 
+test('a saved relative path cannot acquire the fallback workspace when the topic is archived', () => {
+  const fallback = { ...initialState, info: { ...initialState.info, cwd: '/b' } }
+  for (const cwd of [null, '/a', '/b']) {
+    const restored = reduce(fallback, { type: 'history_loaded', cwd, conversationId: 'old',
+      messages: [{ role: 'assistant', text: 'report.md', receipt: null }] })
+    const next = reduce(restored, { type: 'new_session', at: NOW })
+    const message = earlierRows(next.earlier).find(row => row.kind === 'message')
+    assert.equal(message?.cwd, cwd === '/b' ? '/b' : null)
+  }
+})
+
 test('appending topics reuses old rows; prepending history and crossing midnight rebuild affected boundaries', () => {
   let reads = 0
   const a = segment('a', '/w', [{ ...msg(0, 'user', 'old', NOW), get text() { reads++; return 'old' } }])

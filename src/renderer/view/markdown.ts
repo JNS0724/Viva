@@ -6,24 +6,63 @@ import { h } from './dom.ts'
 import { takeReaderControl } from './scroll-follow.ts'
 
 /** Only recognize whole file references. Never probe the disk while tokenizing chat. */
-export function localReference(raw: string, href = false): string | null {
+export function localReference(raw: string, href = false, reply = true): string | null {
   if (!raw || raw.length > 1000 || /[\u0000-\u001f]/.test(raw) || /^[\\/]{2}/.test(raw)) return null
   if (href && raw.startsWith('#')) return raw
   const drive = /^[a-z]:[\\/]/i.test(raw)
   if (!drive && /^[a-z][\w+.-]*:/i.test(raw)) return null
   const value = href ? raw.split(/[?#]/)[0] : raw
-  if (!/\.[a-z\d]{1,12}$/i.test(value) || (!href && !drive && !/^(?:\/|\.\/|[\w.-]+\/)/.test(value))) return null
+  if (!/\.[a-z\d]{1,12}$/i.test(value)) return null
+  if (!reply && !href && !drive && !/^(?:\/|\.\/|[\w.-]+\/)/.test(value)) return null
   return raw
 }
 
-function fileReference(path: string, inline: boolean) {
-  return h('button', { type: 'button', class: inline ? 'md-code-inline browse-ref' : 'md-link browse-ref',
-    title: t('browse.path') + ' · ' + path, 'data-browse-path': path, 'data-href': String(!inline),
+/** Decode Markdown destinations once, leaving literal filenames in code spans untouched. */
+export function referenceParts(value: string, href: boolean) {
+  const [raw, hash] = href ? value.split('#') : [value]
+  return { file: href ? decodeURIComponent(raw.split('?')[0]) : raw, anchor: decodeURIComponent(hash ?? '') }
+}
+
+export type ReplyFileCheck = (input: string) => Promise<string | null>
+const candidates = new WeakMap<Element, () => void>()
+let visibleFiles: IntersectionObserver | undefined
+
+function fileReference(path: string, inline: boolean, check?: ReplyFileCheck | null) {
+  const button = (root?: string) => h('button', { type: 'button', class: inline ? 'md-code-inline browse-ref' : 'md-link browse-ref',
+    title: t('browse.path') + ' · ' + path, 'data-browse-path': path, 'data-href': String(!inline), 'data-browse-root': root,
     text: inline ? path : undefined })
+  if (check === undefined) return button()
+  const text = inline ? h('code', { class: 'md-code-inline', text: path }) : h('span')
+  if (!check) return text
+  // Only finished, visible replies may probe a file. Folded history and streaming tokens stay inert.
+  visibleFiles ??= new IntersectionObserver((entries, observer) => {
+    for (const { target, isIntersecting } of entries) if (isIntersecting) {
+      observer.unobserve(target)
+      candidates.get(target)?.()
+      candidates.delete(target)
+    }
+  })
+  candidates.set(text, async () => {
+    if (!text.isConnected) return
+    let file: string
+    try { file = referenceParts(path, !inline).file } catch { return }
+    if (!file) return
+    const root = await check(file)
+    if (!root || !text.isConnected) return
+    // A long answer may still be adding children to this label over multiple frames.
+    const expanding = text.closest('.markdown[aria-busy="true"]')
+    if (expanding) await new Promise<void>(resolve => expanding.addEventListener('markdown-revealed', () => resolve(), { once: true }))
+    if (!text.isConnected) return
+    const link = button(root)
+    text.replaceWith(link)
+    if (!inline) link.append(text)
+  })
+  visibleFiles.observe(text)
+  return text
 }
 
 /** Where a link goes, and how a host shows a picture (or null to leave it as a link). */
-type Context = { inLink?: boolean, openLink: (url: string, outside?: boolean) => void, image: ((src: string, alt: string) => HTMLElement | null) | null }
+type Context = { inLink?: boolean, openLink: (url: string, outside?: boolean) => void, image: ((src: string, alt: string) => HTMLElement | null) | null, checkFile?: ReplyFileCheck | null }
 
 /**
  * Markdown in the agent's answers. marked only parses (its lexer, GitHub flavour); every element is built
@@ -44,9 +83,9 @@ export function safeHref(href: unknown): string | null {
   }
 }
 
-function link(href: unknown, openLink: Context['openLink']) {
+function link(href: unknown, { openLink, checkFile }: Context) {
   const target = safeHref(href)
-  if (!target && typeof href === 'string' && localReference(href, true)) return fileReference(href, false)
+  if (!target && typeof href === 'string' && localReference(href, true)) return fileReference(href, false, checkFile)
   if (!target) return h('span', { class: 'md-link-off' })
   return h('a', {
     class: 'md-link', href: target, title: target,
@@ -68,9 +107,10 @@ function* inlineParts(tokens: readonly Token[] | undefined, ctx: Context): Itera
       case 'strong':
       case 'em':
       case 'del': yield { node: h(token.type), sourceLength, children: inlineParts(token.tokens, ctx) }; break
-      case 'codespan': yield { node: !ctx.inLink && localReference(token.text) ? fileReference(token.text, true) : h('code', { class: 'md-code-inline', text: token.text }), sourceLength }; break
+      case 'codespan': yield { node: !ctx.inLink && localReference(token.text, false, ctx.checkFile !== undefined)
+        ? fileReference(token.text, true, ctx.checkFile) : h('code', { class: 'md-code-inline', text: token.text }), sourceLength }; break
       case 'br': yield { node: h('br'), sourceLength }; break
-      case 'link': yield { node: link(token.href, ctx.openLink), sourceLength, children: inlineParts(token.tokens, { ...ctx, inLink: true }) }; break
+      case 'link': yield { node: link(token.href, ctx), sourceLength, children: inlineParts(token.tokens, { ...ctx, inLink: true }) }; break
       // In answers images are never loaded: the alt text, linked to where the image is. A host that may
       // show them (the 文件 preview, for pictures in the workspace) passes `image`.
       case 'image': {
@@ -78,7 +118,7 @@ function* inlineParts(tokens: readonly Token[] | undefined, ctx: Context): Itera
         if (shown) yield { node: shown, sourceLength }
         else {
           const label = token.text || token.href
-          const fallback = link(token.href, ctx.openLink)
+          const fallback = link(token.href, ctx)
           fallback.textContent = t('files-panel.image', { value1: label })
           fallback.dataset.mdImageLabel = label
           yield { node: fallback, sourceLength }
@@ -167,11 +207,11 @@ function buildPart(part: MarkdownPart, budget?: { left: number }): ChildNode {
  * @param handlers image: shows a picture, or returns null to leave it as a link
  * @returns a `.msg-text.markdown` element
  */
-export function renderMarkdown(text: string, { openLink, image = null }: { openLink: Context['openLink'], image?: Context['image'] }): HTMLElement {
+export function renderMarkdown(text: string, { openLink, image = null, checkFile }: { openLink: Context['openLink'], image?: Context['image'], checkFile?: ReplyFileCheck | null }): HTMLElement {
   if (image && !withinTableBudget(text)) return h('pre', { class: 'file-text', text })
   const budget = image ? { left: 14000 } : undefined
   try {
-    const children = Array.from(blocks(lexMarkdown(text), { openLink, image }), part => buildPart(part, budget))
+    const children = Array.from(blocks(lexMarkdown(text), { openLink, image, checkFile }), part => buildPart(part, budget))
     return h('div', { class: 'msg-text markdown' }, children)
   } catch (error) {
     if (!budget || !(error instanceof RangeError)) throw error
@@ -485,7 +525,7 @@ const REVEAL_TARGET_FRAME_MS = 28
 
 /** Parse the full source together so later reference definitions still affect the opening. */
 export async function revealMarkdown(target: HTMLElement, button: HTMLButtonElement, text: string,
-  openLink: Context['openLink'], remaining: number) {
+  openLink: Context['openLink'], remaining: number, checkFile?: ReplyFileCheck | null) {
   const active = () => target.isConnected && button.parentNode === target
   if (target.getAttribute('aria-busy') === 'true' || !active()) return
   takeReaderControl(target)
@@ -499,7 +539,7 @@ export async function revealMarkdown(target: HTMLElement, button: HTMLButtonElem
     const language = localeRevision()
     let firstAdded: HTMLElement | null = null
     const batch = createRevealBatch()
-    const draw = revealParts(target, blocks(tokens, { openLink, image: null }), button, node => { firstAdded ??= node }, batch)
+    const draw = revealParts(target, blocks(tokens, { openLink, image: null, checkFile }), button, node => { firstAdded ??= node }, batch)
     let lastFrame = performance.now()
     let maxSliceNodes = REVEAL_SLICE_NODES_MAX
     let sliceNodes = REVEAL_SLICE_NODES_INITIAL
@@ -539,6 +579,7 @@ export async function revealMarkdown(target: HTMLElement, button: HTMLButtonElem
     if (active()) button.dataset.expandFailed = 'true'
   } finally {
     target.removeAttribute('aria-busy')
+    target.dispatchEvent(new Event('markdown-revealed'))
     button.removeAttribute('aria-disabled')
     if (button.parentNode === target) refreshExpansionLabel(button, remaining)
   }

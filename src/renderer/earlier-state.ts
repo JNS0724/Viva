@@ -28,10 +28,12 @@ export function reachedRecentEnd(earlier: State['earlier'], now = Date.now()): b
 export function withCurrentKept(state: State, at = Date.now()): State['earlier'] {
   if (state.messages.length === 0) return state.earlier
   const offset = state.historyOffset ?? 0
+  // A fallback workspace at startup cannot supply the origin of previously saved replies.
+  const mixedRoots = state.restored?.cwd !== state.info.cwd && state.messages.some(message => message.restored)
   const kept: Segment = {
     id: state.conversationId ?? `unsaved-${at}`,
     sourceSessionId: state.info.sessionId ?? null,
-    cwd: state.info.cwd || null,
+    cwd: mixedRoots ? null : state.info.cwd || null,
     // What it went on from, so the topic it belongs to still reads as one (topics.js).
     parentId: state.topic?.parentId ?? null,
     createdAt: at,
