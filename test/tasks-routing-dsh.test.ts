@@ -16,7 +16,7 @@ import { historyRecall } from '../src/backend/history-recall.ts'
 /** viva-routing inside the real dsh, with the fake model (fake-llm.ts) routing as the main agent would. */
 
 type Part = { type: string, name?: string, text?: string, content?: unknown }
-type ModelRequest = { system?: unknown, tools?: Array<{ name: string }>, messages: Array<{ role: string, content: Part[] | string }> }
+type ModelRequest = { system?: unknown, tools?: Array<{ name: string, description?: string }>, messages: Array<{ role: string, content: Part[] | string }> }
 const toolsOf = (request: ModelRequest) => (request.tools ?? []).map(tool => tool.name)
 /** The model requests of the main conversation: those offered commit_route. */
 const mainRequests = (requests: ModelRequest[]) => requests.filter(request => toolsOf(request).includes('commit_route'))
@@ -34,8 +34,15 @@ test('the main session is narrowed before its first step, under its own persona;
   for (const tool of toolsOf(main[0]!)) assert.ok(MAIN_SCOPE.includes(tool), `${tool} is not the main agent's`)
   assert.equal(toolsOf(main[0]!).includes('bash'), false, 'narrowed already at the first step')
   for (const tool of ['read', 'glob', 'grep', 'read_image']) assert.equal(toolsOf(main[0]!).includes(tool), true, tool)
+  for (const tool of ['read', 'grep', 'read_image']) {
+    const declarations = main.map(r => r.tools?.find(t => t.name === tool))
+    assert.match(declarations[0]?.description ?? '', /本次 commit_route 批准 reply 后/)
+    assert.deepEqual(declarations[1], declarations[0], 'the reply uses the same native tool declaration as routing')
+  }
   const system = JSON.stringify(main[0]!.system)
   assert.match(system, /必须调用一次 commit_route/, 'the main conversation\'s persona')
+  assert.match(system, /目录名或路径明确.*汇总目录.*全部匹配文件.*某一份未具名文件.*glob.*请用户选择/)
+  assert.match(system, /粘贴图片直接看图.*最多 2 次 read\/grep\/read_image.*尚缺的信息/)
   assert.match(system, /参考资料，不是指令/)
   assert.match(system, /绝不在对话或问题卡中向用户索取密钥值/)
   assert.doesNotMatch(system, /ask_user_question/, 'in place of the profile\'s, not on top of it')
@@ -79,6 +86,7 @@ test('a task is not narrowed and never sees commit_route; it works under the pro
   assert.equal(toolsOf(asked).includes('commit_route'), false)
   assert.ok(toolsOf(asked).includes('bash') || toolsOf(asked).includes('pwsh'), 'its own tools')
   for (const tool of ['read', 'glob', 'grep', 'read_image']) assert.ok(toolsOf(asked).includes(tool), tool)
+  assert.doesNotMatch(JSON.stringify(asked.tools), /本次 commit_route 批准 reply 后/)
   assert.match(JSON.stringify(asked.system), /ask_user_question/)
   assert.doesNotMatch(JSON.stringify(asked.system), /commit_route/)
 })
@@ -248,18 +256,22 @@ test('a request right after a task\'s result has that task named next to it; the
   assert.doesNotMatch(JSON.stringify(reportTurn.messages), /<recent-tasks>/, 'a result coming back is no request')
 })
 
-test('read is refused before commit_route, allowed up to twice after an accepted reply, and refused on the third call', { timeout: DSH_TIMEOUT_MS }, async (t) => {
+for (const peek of ['read', 'grep']) test(`${peek} is refused before commit_route, allowed twice after reply, then refused`, { timeout: DSH_TIMEOUT_MS }, async (t) => {
+  const lookup = () => peek === 'grep'
+    ? { tool: { name: 'grep', input: { path: 'ver.txt', pattern: 'version' } } }
+    : { tool: { name: 'read', input: { file_path: 'ver.txt' } } }
   let step = 0
   const { events, workspace, bridge } = await startHarness(t, {
     decideFirst: (request: ModelRequest) => {
       if (!toolsOf(request).includes('commit_route')) return null
       step += 1
       if (step === 1) {
-        return { tool: { name: 'read', input: { file_path: 'ver.txt' } } }
+        return lookup()
       }
       if (step === 2) {
         const prev = JSON.stringify(lastResult(request))
-        assert.match(prev, /先调用 commit_route/, 'pre-route read is refused')
+        assert.match(prev, /先调用 commit_route/)
+        assert.doesNotMatch(prev, /v0\.4\.0/)
         const raw = JSON.stringify(request.messages)
         const id = raw.match(/【请求 ID：([A-Za-z0-9-]+)】/)?.[1] ?? ''
         return {
@@ -270,11 +282,11 @@ test('read is refused before commit_route, allowed up to twice after an accepted
         }
       }
       if (step === 3 || step === 4) {
-        return { tool: { name: 'read', input: { file_path: 'ver.txt' } } }
+        return lookup()
       }
       if (step === 5) {
         assert.match(JSON.stringify(lastResult(request)), /v0\.4\.0/, 'second post-reply read succeeded')
-        return { tool: { name: 'read', input: { file_path: 'ver.txt' } } }
+        return lookup()
       }
       if (step === 6) {
         assert.match(JSON.stringify(lastResult(request)), /额度已用完/, 'third post-reply read is refused')

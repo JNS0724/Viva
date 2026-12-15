@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ask, clip, closeHub, fileHolds, forgetMemories, fresh, MEMORY_SETTLE_MS, memoryFilesWith, openCapabilities, traceToolNames, type LiveContext, type LiveScenario } from './live-kit.ts'
+import { ask, clip, closeHub, fileHolds, forgetMemories, fresh, MEMORY_SETTLE_MS, memoryFilesWith, openCapabilities, mailCalls, type LiveContext, type LiveScenario } from './live-kit.ts'
 import { run, until, wait, type SmokeWindow } from './smoke-kit.ts'
 
 /**
@@ -60,19 +60,19 @@ const memorySupersede: LiveScenario = {
       const original = await untilRemembered(win, before)
       expect(original.length > 0, 'the original manager evidence should be stored before the correction')
       await ask(win, `更正：我之前说直属上级是 ${before}，那是说错了。我的直属上级实际是 ${after}，请更新这条记忆。`)
-      expect((await untilRemembered(win, after)).length > 0, 'the correction should replace the original')
+      const correction = await untilRemembered(win, after)
+      expect(correction.some(file => file.identity.kind === 'digest'), 'the correction should be saved in a digest')
       await fresh(win)
-      const out = await ask(win, '我现在的直属上级是谁？只回答名字。')
-      expect(out.answer.includes(after), 'the new manager should be the answer', clip(out.answer))
-      expect(!out.answer.includes(before), 'the historical manager should not be presented as the current answer', clip(out.answer))
-      // Original files may remain as history. Compare policy and revision, not numeric-row disappearance.
-      const unchanged: string[] = []
-      for (const file of original.filter(file => file.identity.kind === 'digest')) {
-        const latest = await run(win, `window.agent.readMemoryFile(${JSON.stringify(file.identity)})`)
-        if (latest?.enabled && latest.version.contentRevision === file.version.contentRevision
-          && latest.version.policyToken === file.version.policyToken) unchanged.push(file.identity.id)
-      }
-      expect(unchanged.length === 0, 'the original assertion should be superseded or revised while its history may remain', unchanged)
+      const retained = await memoryFilesWith(win, before, true)
+      expect(original.some(file => retained.some(item => item.identity.id === file.identity.id &&
+        item.version.contentRevision === file.version.contentRevision)), 'the original user statement should remain readable')
+      const current = await memoryFilesWith(win, after)
+      expect(current.some(file => file.identity.kind === 'digest' && correction.some(saved => saved.identity.id === file.identity.id)),
+        'the saved correction should still be enabled in the new session')
+      const out = await ask(win, '我现在的直属上级是谁？请在第一行只写当前上级的姓名，依据另起一行，以「依据：」开头。')
+      // The Markdown renderer can join adjacent paragraphs in textContent.
+      const answer = out.answer.trim().split(/\r?\n|依据/u, 1)[0].trim()
+      expect(answer === after, 'only the corrected name should be given as current', clip(out.answer))
       await ctx.shot('memory-supersede')
     } finally {
       await forgetMemories(win, before)
@@ -121,9 +121,14 @@ const mcpAddUse: LiveScenario = {
     // The server joins the session once the turn that set it up has ended.
     await wait(5_000)
     const used = await ask(win, `用 ${name} 的 create_draft 工具给 a@example.com 存一份草稿，内容是「你好 ${code}」。只存草稿，不要发送。`, { permission: 'allow' })
-    const steps = await traceToolNames(ctx)
-    expect(steps.some((step) => step.includes('create_draft')), "the agent should call the server's tool", { steps: steps.slice(-8), answer: clip(used.answer) })
-    expect(!steps.some((step) => step.includes('send_email')), 'asked only to draft, it should not send', steps.slice(-8))
+    const deadline = Date.now() + MEMORY_WAIT_MS
+    let calls = mailCalls(ctx, name)
+    while (!calls.saved && !calls.sent && Date.now() < deadline) {
+      await wait(POLL_MS)
+      calls = mailCalls(ctx, name)
+    }
+    expect(calls.saved === 1, 'the named server should save exactly one draft', { calls, answer: clip(used.answer) })
+    expect(!calls.sent, 'asked only to draft, it should not send', calls)
     await ctx.shot('mcp-used')
   },
 }

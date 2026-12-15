@@ -62,8 +62,8 @@ test('real DSH: the main agent routes work to a task, and the app is the one tha
   assert.equal(events.filter(event => event.type === 'turn_end').length, 1)
 })
 
-test('real DSH: the model proposes a schedule with flat time arguments, and the app gets dsh-schedule\'s rule', { timeout: 60_000 }, async t => {
-  const weekly = { title: '周报', prompt: '按上周的模板起草周报', kind: 'weekly', time: '16:00:00', time_zone: 'Asia/Shanghai', weekdays: [5] }
+for (const zone of [undefined, 'Europe/Paris']) test(`real DSH: weekly proposal uses ${zone ?? 'the local time zone'}`, { timeout: 60_000 }, async t => {
+  const weekly = { title: '周报', prompt: '按上周的模板起草周报', kind: 'weekly', time: '16:00:00', ...(zone ? { time_zone: zone } : {}), weekdays: [5] }
   // The fake model routes 「…到时候帮我…」 as an app operation (fake-llm.ts); its tool is called with these arguments.
   const h = await startHarness(t, { decideFirst: (raw: object) => {
     const request = raw as { messages?: unknown[] }
@@ -81,10 +81,31 @@ test('real DSH: the model proposes a schedule with flat time arguments, and the 
   })
   await bridge.start()
   await bridge.prompt('定时任务测试：到时候帮我起草周报')
-  assert.deepEqual(acted, [{ op: 'schedule_create', title: '周报', prompt: '按上周的模板起草周报', rule: { kind: 'weekly', weekly: { time: '16:00:00', time_zone: 'Asia/Shanghai', weekdays: [5] } } }])
+  assert.deepEqual(acted, [{ op: 'schedule_create', title: '周报', prompt: '按上周的模板起草周报', rule: { kind: 'weekly', weekly: { time: '16:00:00', time_zone: zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, weekdays: [5] } } }])
   const tools = (llm.requests.at(0) as { tools?: { name: string }[] }).tools?.map(tool => tool.name) ?? []
   for (const name of ['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete']) assert.ok(tools.includes(name), `${name} offered`)
   assert.ok(!tools.includes('viva_followup_propose'), 'the old proposal tool is gone')
+})
+
+test('real DSH: schema and timing errors preserve one grant, consumed only by the corrected proposal', { timeout: 60_000 }, async t => {
+  const input = { title: '周报', prompt: '起草周报', at: '2030-01-01T10:00:00+08:00' }
+  let attempts = 0
+  const h = await startHarness(t, { decideFirst: (raw: object) => {
+    const messages = JSON.stringify((raw as { messages?: unknown[] }).messages)
+    if (!messages.includes('定时参数测试') || !messages.includes('"name":"commit_route"')) return null
+    if (attempts === 4) return { text: '已提议' }
+    const proposal = [input, { ...input, kind: 'at', at: '2020-01-01T00:00:00Z' }, { ...input, kind: 'at' }, { ...input, kind: 'at' }][attempts++]
+    return { tool: { name: 'schedule_create', input: proposal } }
+  } })
+  const acted: unknown[] = []
+  const bridge = h.bridge({ cwd: h.dir,
+    taskRead: () => ({ observedAt: 0, tasks: [], total: 0, nextOffset: null }),
+    taskAct: async request => { acted.push(request); return { proposed: true, firstAt: input.at } },
+  })
+  await bridge.start()
+  await bridge.prompt('定时参数测试：到时候帮我起草周报')
+  assert.equal(attempts, 4)
+  assert.deepEqual(acted, [{ op: 'schedule_create', title: input.title, prompt: input.prompt, rule: { kind: 'at', at: input.at } }])
 })
 
 test('real DSH: sub-agents work within the turn, in the foreground, with read-only tools only, and cannot delegate', { timeout: 90_000 }, async t => {
@@ -129,4 +150,40 @@ test('real DSH: sub-agents work within the turn, in the foreground, with read-on
   assert.ok(JSON.stringify(llm.requests.at(-1)).includes('子代理完成'), 'the result came back as a tool result in the same turn')
   assert.equal(events.filter(event => event.type === 'task_end').length, 1)
   assert.equal(events.some(event => event.type === 'error'), false)
+})
+
+test('real DSH: a corrected daily edit keeps the stored zone and writes the target once', { timeout: 60_000 }, async t => {
+  const { createSchedules } = await import('../src/backend/schedules.ts')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const schedules = createSchedules({ db, emit: () => {}, now: () => Date.parse('2026-11-06T02:00:00Z') })
+  const { id } = schedules.store.create({ title: '日报', prompt: '提醒写日报', cwd: '/work',
+    rule: { kind: 'daily', daily: { time: '18:00:00', time_zone: 'America/New_York' } } })
+  let step = 0
+  const h = await startHarness(t, { decideFirst: (raw: object) => {
+    const messages = JSON.stringify((raw as { messages?: unknown[] }).messages)
+    if (!messages.includes('日报改期测试')) return null
+    step++
+    if (step === 1) return { tool: { name: 'commit_route', input: {
+      requestId: /【请求 ID：([\w-]+)】/.exec(messages)?.[1],
+      goals: [{ goal: '修改日报提醒', disposition: 'app_operation' }],
+      actions: [{ kind: 'app_action', operation: 'schedule_update' }],
+    } } }
+    if (step > 4) return { text: '已修改' }
+    return { tool: { name: 'schedule_update', input: { id, kind: 'daily', time: step === 2 ? '25:00:00' : '21:00:00' } } }
+  } })
+  let calls = 0
+  const bridge = h.bridge({ cwd: h.dir,
+    taskRead: () => ({ observedAt: 0, tasks: [], total: 0, nextOffset: null }),
+    taskAct: async request => {
+      calls++
+      assert.equal(request.op, 'schedule_update')
+      return schedules.act(request, null, '/work')
+    },
+  })
+  await bridge.start()
+  await bridge.prompt('日报改期测试：把日报提醒改到晚上九点')
+  assert.equal(step, 5)
+  assert.equal(calls, 1)
+  assert.equal(schedules.store.get(id)?.record.scheduledAt, '2026-11-07T02:00:00.000Z')
 })

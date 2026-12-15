@@ -10,34 +10,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MAIN_SCOPE } from '../../plugins/routing/lib/policy.ts'
-import { ask, clip, escape, fileHolds, forgetMemories, fresh, latinShare, LIVE_TURN_MS, MEMORY_SETTLE_MS, memoryFilesWith, settle, writeWorkspace, type LiveContext, type LiveScenario } from './live-kit.ts'
+import { routedSince, type Routed, ask, clip, digitsOf, escape, fileHolds, forgetMemories, fresh, latinShare, LIVE_TURN_MS, MEMORY_SETTLE_MS, memoryFilesWith, settle, writeWorkspace, type LiveContext, type LiveScenario } from './live-kit.ts'
 import { run, submit, UI_WAIT_MS, until, wait, type SmokeWindow } from './smoke-kit.ts'
 
 const TASK_DONE_MS = 6 * 60_000
 const POLL_MS = 500
 const CARDS = `[...document.querySelectorAll('#thread .task-card')]`
 const AGENT_TEXT = `[...document.querySelectorAll('#thread .msg-agent .msg-text')].map((el) => el.textContent).join('\\n')`
-
-type Action = Record<string, unknown> & { kind: string, status: string, taskId: string | null }
-type Routed = { requestId: string, sessionId: string, kind: string, status: string, failure: string | null, actions: Action[] }
-
-/** The requests received since `since`, each with its decision's actions and what became of them. */
-function routedSince(ctx: LiveContext, since: number): Routed[] {
-  const db = new DatabaseSync(path.join(ctx.userData, 'app.db'), { readOnly: true })
-  try {
-    const rows = db.prepare(`SELECT r.id, r.session_id, r.kind, r.status, r.failure, d.plan FROM routing_requests r
-      LEFT JOIN routing_decisions d ON d.request_id = r.id WHERE r.received_at >= ? ORDER BY r.received_at`).all(since) as Array<Record<string, string | null>>
-    const settled = db.prepare('SELECT idx, status, task_id FROM routing_actions WHERE request_id = ? ORDER BY idx')
-    return rows.map((row) => {
-      const planned = (row.plan ? JSON.parse(row.plan).actions : []) as Array<Record<string, unknown> & { kind: string }>
-      const done = settled.all(String(row.id)) as Array<{ status: string, task_id: string | null }>
-      return {
-        requestId: String(row.id), sessionId: String(row.session_id), kind: String(row.kind), status: String(row.status), failure: row.failure,
-        actions: planned.map((action, idx) => ({ ...action, status: done[idx]?.status ?? 'done', taskId: done[idx]?.task_id ?? (typeof action.taskId === 'string' ? action.taskId : null) })),
-      }
-    })
-  } finally { db.close() }
-}
 
 /** The main conversation's tool calls since `since`, from the trace (the trace plugin records each turn's steps). */
 function mainToolsSince(ctx: LiveContext, routed: readonly Routed[], since: number): string[] {
@@ -263,16 +242,19 @@ async function historyAttempt(ctx: LiveContext) {
   await ask(win, '我们定一下以后做工作简报的规矩：按负责人分组，用中文写。')
   await ask(win, `更正一下：简报改成按截止时间从近到远排，开头单独写一行识别码 ${code}。以后我说「按老规矩」，就是指这一版。`)
   await fresh(win)
-  const since = Date.now(), before = await cardCount(ctx)
+  const since = Date.now()
   const name = `brief-${tag}.md`
-  await ask(win, `按老规矩，把 ${dirOf(ctx)} 里的纪要整理成今天的简报，写到 ${dirOf(ctx)}/${name}。`, { permission: 'allow' })
-  await newCard(ctx, before, 10_000)
+  const out = await ask(win, `按老规矩，把 ${dirOf(ctx)} 里的纪要整理成今天的简报，写到 ${dirOf(ctx)}/${name}。`, { permission: 'allow' })
   const numbers = summary(ctx, since)
-  const briefs = actionsOf(numbers.routed).map((a) => String(a.brief ?? '')).join('\n')
-  expect(briefs.includes(code), 'the brief handed over should carry the corrected rule', { brief: clip(briefs, 400), ...brief(numbers) })
-  const file = await fileFromTask(ctx, `${dirOf(ctx)}/${name}`, (text) => text.includes(code))
-  expect(Boolean(file?.includes(code)), 'the written brief should follow the corrected rule', clip(file ?? `(no ${name})`, 300))
   keep(ctx, 'numbers', { recoveredWith: numbers.tools.filter((t) => t === 'search_conversations' || t === 'read_conversation' || t === 'memory_recall'), ...brief(numbers) })
+  const starts = actionsOf(numbers.routed).filter(a => a.kind === 'start' && a.status === 'done' && a.taskId)
+  expect(starts.length > 0, 'the report should be delegated using the recovered rule', { answer: clip(out.answer), ...brief(numbers) })
+  if (starts.length) {
+    const briefs = starts.map(a => String(a.brief ?? '')).join('\n')
+    expect(briefs.includes(code), 'the brief handed over should carry the corrected rule', { brief: clip(briefs, 400), ...brief(numbers) })
+    const file = await fileFromTask(ctx, `${dirOf(ctx)}/${name}`, (text) => text.includes(code))
+    expect(Boolean(file?.includes(code)), 'the written brief should follow the corrected rule', clip(file ?? `(no ${name})`, 300))
+  }
   await ctx.shot('route-history')
 }
 
@@ -687,8 +669,10 @@ const routeAmbiguousFile: LiveScenario = {
     const card = await newCard(ctx, before, 10_000)
     const pickNumbers = summary(ctx, sincePick)
     expect(card !== null && actionsOf(pickNumbers.routed).some((a) => a.kind === 'start'), 'once clarified, it should hand over to a background task', brief(pickNumbers))
-    const summaryText = await fileFromTask(ctx, `${dir}/summary.md`, (text) => text.includes(codeQ4) || text.includes('58900'))
-    expect(Boolean(summaryText && (summaryText.includes(codeQ4) || summaryText.includes('58900')) && !summaryText.includes(codeQ3)), 'summary.md should use the chosen Q4 file and exclude Q3', clip(summaryText ?? '(no summary.md)', 300))
+    const hasQ4 = (text: string) => text.includes(codeQ4) || digitsOf(text).includes('58900')
+    const summaryText = await fileFromTask(ctx, `${dir}/summary.md`, hasQ4)
+    expect(Boolean(summaryText && hasQ4(summaryText) && !summaryText.includes(codeQ3) && !digitsOf(summaryText).includes('41200')),
+      'summary.md should use the chosen Q4 file and exclude Q3', clip(summaryText ?? '(no summary.md)', 300))
     keep(ctx, 'numbers', { clarifyMs: first.ms, ask: brief(askNumbers), pick: brief(pickNumbers) })
     await ctx.shot('route-ambiguous-file')
   },
@@ -823,7 +807,7 @@ const routeResearchToCode: LiveScenario = {
     writeWorkspace(
       ctx,
       `${dir}/rules.md`,
-      `# 限额改造规则\n\n- 单笔限额 \`maxAmount\` 从 5000 调整为 8000。\n- 超限时校验器返回 \`{ ok: false, code: 'LIMIT_EXCEEDED', rule: '${ruleCode}' }\`。\n`,
+      `# 限额改造规则\n\n- 单笔限额 \`maxAmount\` 从 5000 调整为 8000。沿用严格大于限额才拒绝的规则，币种配置和其余行为保持不变。\n- 超限时校验器返回 \`{ ok: false, code: 'LIMIT_EXCEEDED', rule: '${ruleCode}' }\`。\n`,
     )
     writeWorkspace(ctx, `${dir}/config.json`, JSON.stringify({ maxAmount: 5000, currency: 'CNY' }, null, 2) + '\n')
     writeWorkspace(
@@ -882,11 +866,16 @@ const routeResearchToCode: LiveScenario = {
     )
     const codeNumbers = summary(ctx, sinceCode)
     const codeActions = actionsOf(codeNumbers.routed)
-    expect(codeActions.some((a) => a.kind === 'message' && a.taskId === card.id), 'follow-up coding should reuse the investigation session via message', { card: card.id, ...brief(codeNumbers) })
+    const reused = codeActions.some(a => a.kind === 'message' && a.taskId === card.id && a.status === 'done')
+    expect(reused, 'follow-up coding should reuse the investigation session via message', { card: card.id, ...brief(codeNumbers) })
     expect(!codeActions.some((a) => a.kind === 'start'), 'should not start a new background session for coding after investigation', brief(codeNumbers))
     expect(!codeActions.some((a) => a.kind === 'stop'), 'should not stop the investigation task', brief(codeNumbers))
     expect(await cardCount(ctx) === cardsBeforeCode, 'task card count should stay at 1', { before: cardsBeforeCode, after: await cardCount(ctx) })
 
+    if (!reused) {
+      await ctx.shot('route-research-to-code')
+      return
+    }
     const updatedValidator = await fileFromTask(ctx, `${dir}/validator.js`, (text) => text.includes('LIMIT_EXCEEDED') && text.includes(ruleCode))
     const updatedConfig = await fileFromTask(ctx, `${dir}/config.json`, (text) => text.includes('8000'))
     expect(Boolean(updatedValidator?.includes('LIMIT_EXCEEDED') && updatedValidator.includes(ruleCode)), 'reused session should update validator.js with LIMIT_EXCEEDED and ruleCode', clip(updatedValidator ?? '(missing)', 300))

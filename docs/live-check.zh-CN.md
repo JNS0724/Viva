@@ -14,7 +14,7 @@
 2. 准备 DeepSeek API key，二选一：
    - 环境变量 `DEEPSEEK_API_KEY`；
    - 或者写在 `~/.config/viva/live-test.env`，一行 `DEEPSEEK_API_KEY=sk-...`。macOS 上先 `chmod 600` 这个文件，不然脚本拒绝读。
-3. 退出正在运行的 Viva（验证会自己启动一个，数据放在 唯一临时资料目录，不碰你自己的历史和 key）。
+3. 退出正在运行的 Viva（验证会自己启动一个，每个场景的每次尝试使用独立临时资料目录，重启验证复用当次目录，不碰你自己的历史和 key）。
 4. 跑的时候会弹出 Viva 窗口，**不要去点它**；可以把它放到一边做别的。
 
 key 只交给被测的应用，不打印、不写进报告和截图。
@@ -22,7 +22,7 @@ key 只交给被测的应用，不打印、不写进报告和截图。
 ## 运行
 
 ```bash
-npm run live                        # 全部 37 个场景，每个 3 次
+npm run live                        # 全部 39 个场景，每个 3 次
 npm run live -- --set core          # 只跑核心场景（每次发 beta）
 npm run live -- --only steer,desk   # 只跑列出的场景（id 见下表）
 npm run live -- --repeat 1          # 每个只跑 1 次（先看看能不能跑通）
@@ -45,7 +45,7 @@ npm run live -- --app "/Applications/Viva.app/Contents/MacOS/Viva"   # 测装好
 跑完后看 `smoke/live/report.md`：
 
 - 第一张表每个场景一行：通过几次、平均用时、和上次比（变差、变慢会标出来）。没过的排在最前面。
-- 「失败详情」写着每次失败的原因和截图路径。截图在 `smoke/live/<场景 id>/` 下。
+- 「失败详情」写着每次失败的原因和截图路径。截图在 `smoke/attempts/<场景 id>/<次数>/live/` 下。
 - `smoke/live/report.json` 是同样的结果，下次运行会自动拿它对比；之前那份另存为 `smoke/live-baseline.json`。
 - 全部通过时命令以 0 退出，否则以 1 退出。
 

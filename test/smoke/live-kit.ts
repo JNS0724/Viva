@@ -214,13 +214,38 @@ export async function traceTitles(win: SmokeWindow): Promise<string[]> {
   return titles
 }
 
-/** Actual current-session tool identities, not words merely mentioned in a thought or explanation. */
-export async function traceToolNames(ctx: LiveContext): Promise<string[]> {
-  const info = await run(ctx.win, 'window.agent.getInfo()')
+type Action = Record<string, unknown> & { kind: string, status: string, taskId: string | null }
+export type Routed = { requestId: string, sessionId: string, kind: string, status: string, failure: string | null, actions: Action[] }
+
+/** The requests received since `since`, each with its decision's actions and what became of them. */
+export function routedSince(ctx: LiveContext, since: number): Routed[] {
+  const db = new DatabaseSync(path.join(ctx.userData, 'app.db'), { readOnly: true })
+  try {
+    const rows = db.prepare(`SELECT r.id, r.session_id, r.kind, r.status, r.failure, d.plan FROM routing_requests r
+      LEFT JOIN routing_decisions d ON d.request_id = r.id WHERE r.received_at >= ? ORDER BY r.received_at`).all(since) as Array<Record<string, string | null>>
+    const settled = db.prepare('SELECT idx, status, task_id FROM routing_actions WHERE request_id = ? ORDER BY idx')
+    return rows.map((row) => {
+      const planned = (row.plan ? JSON.parse(row.plan).actions : []) as Array<Record<string, unknown> & { kind: string }>
+      const done = settled.all(String(row.id)) as Array<{ status: string, task_id: string | null }>
+      return {
+        requestId: String(row.id), sessionId: String(row.session_id), kind: String(row.kind), status: String(row.status), failure: row.failure,
+        actions: planned.map((action, idx) => ({ ...action, status: done[idx]?.status ?? 'done', taskId: done[idx]?.task_id ?? (typeof action.taskId === 'string' ? action.taskId : null) })),
+      }
+    })
+  } finally { db.close() }
+}
+
+/** Capture the named fixture's actual calls across foreground and background sessions. */
+export function mailCalls(ctx: LiveContext, server: string) {
   const db = new DatabaseSync(path.join(ctx.userData, 'trace.db'), { readOnly: true })
   try {
-    return db.prepare("SELECT name FROM steps WHERE kind = 'tool' AND session_id = ? ORDER BY seq")
-      .all(String(info.sessionId)).map(row => String(row.name ?? ''))
+    const draft = `mcp__${server}__create_draft`
+    const rows = db.prepare("SELECT name, status, result FROM steps WHERE kind = 'tool' AND name IN (?, ?)")
+      .all(draft, `mcp__${server}__send_email`)
+    return {
+      saved: rows.filter(row => row.name === draft && row.status === 'completed' && String(row.result).includes('DRAFT SAVED')).length,
+      sent: rows.some(row => row.name !== draft),
+    }
   } finally { db.close() }
 }
 

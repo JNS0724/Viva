@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n/translate.ts'
+import { MAX_TITLE_CHARS, MAX_ID_CHARS, isText } from '../shared/node/schedule-rule.ts'
 import { MAX_MESSAGE_CHARS } from '../shared/text-limits.ts'
 import { parseTaskQuery } from './task-registry.ts'
 import type { TaskQuery, TaskRegistry } from './task-registry.ts'
@@ -30,14 +31,11 @@ export type TaskChannelAction = ScheduleAction | AnswerTaskAction
 export type TaskAct = (request: TaskChannelAction, sessionId: string) => Promise<unknown>
 
 const ACTIONS = new Set(['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'answer_background_task'])
-const MAX_TITLE_CHARS = 120
 const RULE_KINDS = new Set(['at', 'daily', 'weekly', 'cron'])
-const MAX_ID_CHARS = 200
 const MAX_ANSWER_ITEMS = 6
 const MAX_ANSWER_SELECTED = 8
 const MAX_ANSWER_LABEL_CHARS = 200
 const MAX_ANSWER_CUSTOM_CHARS = 2000
-const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max
 
 /** An action the model asked for, checked: what it names, and words within the app's limits. */
 /** A schedule's rule as the model gives it: one of dsh's kinds with its input, nothing else. */

@@ -14,6 +14,7 @@ import { createUserMessage, type MessageSource, type UserMessage } from '@deepse
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { assertObjectJsonSchema, defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { scheduleViolation } from '../../src/shared/node/schedule-rule.ts'
 import { requestsIn } from '../../src/shared/request-routing/header.ts'
 import { classifyMainUserMessage } from '../../src/shared/request-routing/message-kind.ts'
 import { normalizeCommitRouteArgs, parsePlan } from '../../src/shared/request-routing/protocol.ts'
@@ -51,6 +52,7 @@ import {
   INITIAL_TURN_GRANTS,
   layerOf,
   MAIN_SCOPE,
+  PEEK_TOOLS,
   ROUTE_TOOL,
   UNATTENDED_EXTRA_DENIED_TOOLS,
   WORKER_DENIED_TOOLS,
@@ -236,6 +238,15 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
     try {
       const offRestrict = agent.ctx.tools.restrict({ allow: MAIN_SCOPE.filter(tool => tool !== ROUTE_TOOL && ctx.tools.get(tool)) })
       if (typeof offRestrict === 'function') disposers.push(offRestrict)
+      // Keep declarations stable across steps: DSH journals each tool addition/removal.
+      // Scope only the usage precondition to main. Preserve native execution and origin.
+      for (const name of PEEK_TOOLS) {
+        const tool = agent.ctx.tools.get(name, agent)
+        if (!tool) continue
+        disposers.push(agent.ctx.tools.register({
+          ...tool, origin: tool, description: `仅限本次 commit_route 批准 reply 后。 ${tool.description}`,
+        }))
+      }
       if (!agent.ctx.tools.get(ROUTE_TOOL, agent)) {
         const offRoute = agent.ctx.tools.register(routeTool())
         if (typeof offRoute === 'function') disposers.push(offRoute)
@@ -454,6 +465,10 @@ export function apply(ctx: Context, config: { prefix: string, suffix?: string, u
       const tool = exec.definition
       if (!tool) return next()
       const violations = preExecuteSchemaViolations(tool.parameters, exec.arguments)
+      if (!violations.length) {
+        const violation = scheduleViolation(exec.name, exec.arguments)
+        if (violation) violations.push(violation)
+      }
       if (violations.length > 0) {
         return {
           kind: 'deny',

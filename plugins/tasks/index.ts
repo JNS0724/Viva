@@ -1,3 +1,4 @@
+import { scheduleRuleOf } from '../../src/shared/node/schedule-rule.ts'
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -67,28 +68,20 @@ export function apply(ctx: Context, _config: object, port?: HostPluginPort | Nod
     execute: async (args, exec) => ({ text: await act({ op: 'answer_background_task', taskId: args.taskId, questionId: args.questionId, answers: args.answers }, exec) }),
   }))
   // Schedules (system-design §12.2): a time and a prompt, run unattended at the user's permission level when due, its answer reported to the main conversation.
-  // A rule from flat arguments, as dsh-schedule takes it; the app checks it again (tasks-channel.ts).
-  const ruleOf = (args: Record<string, unknown>) => {
-    const kind = String(args.kind ?? '')
-    if (kind === 'at') return { kind, at: args.at }
-    if (kind === 'cron') return { kind, cron: { expression: args.expression, time_zone: args.time_zone } }
-    if (kind === 'weekly') return { kind, weekly: { time: args.time, time_zone: args.time_zone, weekdays: args.weekdays } }
-    return { kind, daily: { time: args.time, time_zone: args.time_zone } }
-  }
   const timeParameters = {
-    kind: { type: 'string', description: 'at（一次）、daily（每天）、weekly（每周）、cron' },
+    kind: { type: 'string', enum: ['at', 'daily', 'weekly', 'cron'], description: '触发方式' },
     at: { type: 'string', description: 'kind=at 时：带时区的绝对时间，如 2026-11-07T16:00:00+08:00，必须在未来' },
     time: { type: 'string', description: 'kind=daily/weekly 时：当地时间 HH:mm:ss' },
-    time_zone: { type: 'string', description: 'kind=daily/weekly/cron 时：IANA 时区，如 Asia/Shanghai' },
+    time_zone: { type: 'string', description: 'kind=daily/weekly/cron 时：IANA 时区，省略时新建用设备时区，修改沿用原周期任务的时区' },
     weekdays: { type: 'array', items: { type: 'number' }, description: 'kind=weekly 时：ISO 星期，周一 1 到周日 7' },
     expression: { type: 'string', description: 'kind=cron 时：五段 cron 表达式' },
   } as const
   ctx.tools.register(defineTool({
     name: 'schedule_create', timeoutMs: LONG_TOOL_TIMEOUT_MS,
-    description: '提出定时任务提议（卡片出现后经用户同意才保存）：到点时 prompt 会在无人值守会话按当前权限档位运行（需弹窗确认的操作自动拒绝），结果发回主对话。prompt 须自成一体（运行时看不到主对话），纯提醒写「用一句话提醒用户……」。',
-    parameters: { title: { type: 'string', required: true, description: '简短标题，120 字以内' }, prompt: { type: 'string', required: true, description: '到点时运行的完整提示词' }, ...timeParameters },
+    description: '用户要求未来执行且给出时间或期限时，用可编辑卡片提议合理的执行时间，未指定时区按设备本地时间提议，经用户同意才保存。到点时 prompt 会在无人值守会话按当前权限档位运行（需弹窗确认的操作自动拒绝），结果发回主对话。prompt 须自成一体（运行时看不到主对话），纯提醒写「用一句话提醒用户……」。',
+    parameters: { title: { type: 'string', required: true, description: '简短标题，120 字以内' }, prompt: { type: 'string', required: true, description: '到点时运行的完整提示词' }, ...timeParameters, kind: { ...timeParameters.kind, required: true } },
     output,
-    execute: async (args, exec) => ({ text: await act({ op: 'schedule_create', title: args.title, prompt: args.prompt, rule: ruleOf(args) }, exec) }),
+    execute: async (args, exec) => ({ text: await act({ op: 'schedule_create', title: args.title, prompt: args.prompt, rule: scheduleRuleOf(args, true) }, exec) }),
   }))
   ctx.tools.register(defineTool({
     name: 'schedule_list',
@@ -102,7 +95,7 @@ export function apply(ctx: Context, _config: object, port?: HostPluginPort | Nod
     description: '按用户的话修改一个定时任务：改标题、提示词或时间（时间参数同 schedule_create，给了 kind 才改时间），或 paused=true 暂停、false 恢复。先用 schedule_list 拿 id。',
     parameters: { id: { type: 'string', required: true, description: '定时任务 id' }, title: { type: 'string', description: '新标题' }, prompt: { type: 'string', description: '新提示词' }, paused: { type: 'boolean', description: 'true 暂停，false 恢复' }, ...timeParameters },
     output,
-    execute: async (args, exec) => ({ text: await act({ op: 'schedule_update', id: args.id, ...(args.title ? { title: args.title } : {}), ...(args.prompt ? { prompt: args.prompt } : {}), ...(typeof args.paused === 'boolean' ? { paused: args.paused } : {}), ...(args.kind ? { rule: ruleOf(args) } : {}) }, exec) }),
+    execute: async (args, exec) => ({ text: await act({ op: 'schedule_update', id: args.id, ...(args.title ? { title: args.title } : {}), ...(args.prompt ? { prompt: args.prompt } : {}), ...(typeof args.paused === 'boolean' ? { paused: args.paused } : {}), ...(args.kind ? { rule: scheduleRuleOf(args) } : {}) }, exec) }),
   }))
   ctx.tools.register(defineTool({
     name: 'schedule_delete', timeoutMs: LONG_TOOL_TIMEOUT_MS,
