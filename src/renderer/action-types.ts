@@ -44,7 +44,7 @@ export interface ActionPayloads extends ConversationPayloads {
   initialization_turn: { turn: import('../shared/renderer-sync.ts').ActiveTurnSnapshot }
   initialization_snapshot: { snapshot: import('../shared/renderer-sync.ts').RendererSnapshot }
   config_applied: { info: Partial<Info> }
-  history_loaded: { conversationId?: string | null, messages: readonly SavedMessage[], offset?: number, records?: readonly unknown[], savedAt?: number, folds?: State['folds'], parentId?: string | null, createdAt?: number | null }
+  history_loaded: { conversationId?: string | null, cwd?: string | null, messages: readonly SavedMessage[], offset?: number, records?: readonly unknown[], savedAt?: number, folds?: State['folds'], parentId?: string | null, createdAt?: number | null }
   context_settled: { compacted: boolean }
   session_switching: { compacting?: boolean }
   session_switch_failed: {}

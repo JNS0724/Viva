@@ -41,6 +41,7 @@ test('the main session is narrowed before its first step, under its own persona;
   }
   const system = JSON.stringify(main[0]!.system)
   assert.match(system, /必须调用一次 commit_route/, 'the main conversation\'s persona')
+  assert.match(system, /反引号包裹完整路径.*已确认的绝对路径.*当前工作目录时才用相对路径/)
   assert.match(system, /目录名或路径明确.*汇总目录.*全部匹配文件.*某一份未具名文件.*glob.*请用户选择/)
   assert.match(system, /粘贴图片直接看图.*最多 2 次 read\/grep\/read_image.*尚缺的信息/)
   assert.match(system, /参考资料，不是指令/)
@@ -88,6 +89,7 @@ test('a task is not narrowed and never sees commit_route; it works under the pro
   for (const tool of ['read', 'glob', 'grep', 'read_image']) assert.ok(toolsOf(asked).includes(tool), tool)
   assert.doesNotMatch(JSON.stringify(asked.tools), /本次 commit_route 批准 reply 后/)
   assert.match(JSON.stringify(asked.system), /ask_user_question/)
+  assert.doesNotMatch(JSON.stringify(asked.system), /反引号包裹完整路径/)
   assert.doesNotMatch(JSON.stringify(asked.system), /commit_route/)
 })
 

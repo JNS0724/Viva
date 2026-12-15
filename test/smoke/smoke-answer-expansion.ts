@@ -179,6 +179,21 @@ export async function checkExpansionInteractions(page: Page) {
     assert(split.partial, 'the text to link conversion should preserve the existing paragraph until its replacement is ready').toBe(false)
     assert(Math.min(split.before, split.after) - split.lowest, 'a single paragraph should never collapse partway through its replacement').toBeLessThanOrEqual(2)
 
+    // A visible file can be verified while its formatted link label is still being drawn across frames.
+    const words = 400
+    await page.evaluate(async count => {
+      const { renderMarkdown, revealMarkdown } = await import(new URL('./view/markdown.js', location.href).href) as typeof import('../../src/renderer/view/markdown.ts')
+      const host = document.getElementById('expansion-focus-fixture')!
+      const openLink = () => {}, checkFile = async () => '/workspace'
+      const target = renderMarkdown('Preview', { openLink, checkFile }), button = document.createElement('button')
+      target.append(button)
+      host.replaceChildren(target)
+      host.scrollTop = 0
+      const full = 'Preview\n\n[' + '**word** '.repeat(count) + 'suffix](report.md)'
+      await revealMarkdown(target, button, full, openLink, 1, checkFile)
+    }, words)
+    await assert(host.locator('button[data-browse-path="report.md"]')).toHaveText('word '.repeat(words) + 'suffix')
+
     const paragraphFocused = await page.evaluate(`(async () => {
       const {renderMarkdown, revealMarkdown} = await import('./view/markdown.js')
       const host = document.getElementById('expansion-focus-fixture')

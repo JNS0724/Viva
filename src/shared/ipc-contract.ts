@@ -1,4 +1,5 @@
 import { operationId } from '../memory/contracts/memory-contract.ts'
+import { MAX_REPLY_FILE_CHECKS } from './file-preview.ts'
 import { memoryFileIdentity, memoryFileListRequest, memoryFileSetEnabledRequest, memoryFileUndoRequest, memoryFileCreateRequest, memoryFileEditRequest, memoryFileForgetRequest } from '../memory/contracts/file-management.ts'
 import { MAX_QUOTE_ID_CHARS, MAX_QUOTE_TASK_TITLE_CHARS, MAX_QUOTE_TASKS, MAX_QUOTE_TEXT_CHARS, TIMELINE_LINK_RE } from './message-quote.ts'
 import { z } from 'zod'
@@ -162,6 +163,7 @@ export const IPC_ARGS = Object.freeze({
   'memory:add-docs': none,
 
   'files:resolve': read(z.tuple([path, path])),
+  'files:check': read(z.tuple([z.array(path).min(1).max(MAX_REPLY_FILE_CHECKS), path])),
   'files:list': read(z.tuple([path, path.optional()])),
   'files:preview': read(z.tuple([path, count.optional(), path.optional()])),
   'files:reveal': z.tuple([path, path.optional()]),

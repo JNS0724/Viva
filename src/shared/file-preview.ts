@@ -1,5 +1,6 @@
 export interface FileApp { readonly id: string, readonly name: string, readonly default: boolean, readonly icon: string | null }
 export interface FolderEntry { name: string, path: string, kind: 'folder' | 'file', size: number, heavy: boolean }
+export const MAX_REPLY_FILE_CHECKS = 12
 
 /** A file as the preview shows it; `offset` and `nextOffset` page through text. */
 export interface FilePreview {

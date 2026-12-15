@@ -52,6 +52,13 @@ export function registerFilesIpc(ipcMain: Pick<IpcRegistry, 'handle'>, { root, s
     const current = checkedRoot(cwd)
     return resolveWorkspaceFile(current, value)
   })
+  // Missing or inaccessible references in a reply are ordinary text, not IPC failures.
+  ipcMain.handle('files:check', (_event, values, cwd) => {
+    const current = checkedRoot(cwd)
+    return values.map(value => {
+      try { return Boolean(resolveWorkspaceFile(current, value)) } catch { return false }
+    })
+  })
   ipcMain.handle('files:list', (_event, rel, cwd) => listFolder(checkedRoot(cwd), checkPath(rel)))
   ipcMain.handle('files:preview', (_event, rel, offset = 0, cwd) => {
     const current = checkedRoot(cwd)

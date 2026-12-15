@@ -189,6 +189,7 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
   rebuildMemoryIndexes: () => ipcRenderer.invoke('memory:rebuild-indexes'),
   addDocs: () => ipcRenderer.invoke('memory:add-docs'),
   resolveFile: (value, cwd) => ipcRenderer.invoke('files:resolve', value, cwd),
+  checkFiles: (values, cwd) => ipcRenderer.invoke('files:check', values, cwd),
   listFiles: (rel, cwd) => ipcRenderer.invoke('files:list', rel, cwd),
   previewFile: (rel, offset = 0, cwd) => ipcRenderer.invoke('files:preview', rel, offset, cwd),
   revealFile: (rel, cwd) => ipcRenderer.invoke('files:reveal', rel, cwd),

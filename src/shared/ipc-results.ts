@@ -75,6 +75,7 @@ export interface TaskOpening { words: string, images?: readonly ImageRef[], task
 export interface IpcResults {
   'files:apps': readonly import('./file-preview.ts').FileApp[]
   'files:resolve': string
+  'files:check': boolean[]
   'files:preview': import('./file-preview.ts').FilePreview
   'files:list': { path: string, entries: import('./file-preview.ts').FolderEntry[], truncated: boolean }
   'files:image': string

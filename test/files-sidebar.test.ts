@@ -8,8 +8,8 @@ import { createFilesActions } from '../src/renderer/files-actions.ts'
 import { imagePixels } from '../src/renderer/image-budget.ts'
 import { parseTable } from '../src/renderer/csv.ts'
 import { withinTableBudget } from '../src/renderer/view/markdown-lexer.ts'
-import { localReference } from '../src/renderer/view/markdown.ts'
-import type { FilePreview } from '../src/shared/file-preview.ts'
+import { localReference, referenceParts } from '../src/renderer/view/markdown.ts'
+import { MAX_REPLY_FILE_CHECKS, type FilePreview } from '../src/shared/file-preview.ts'
 
 const page = (path: string, offset = 0, version = 'one'): FilePreview => ({
   path, name: path, offset, nextOffset: offset + 10, text: String(offset), kind: 'text', size: 100, version, openable: false,
@@ -134,9 +134,83 @@ test('closing the last reader hides the sidebar and reopening starts with a fres
 
 test('recognition is restricted to whole references and leaves network schemes alone', () => {
   assert.equal(localReference('/workspace/研究 报告.md'), '/workspace/研究 报告.md')
+  for (const path of ['报告.md', './README.md', '材料/项目 一.md', '.\\材料\\项目 一.md', 'D:\\报告.md'])
+    assert.equal(localReference(path), path)
+  assert.deepEqual(referenceParts('材料/项目%20一.md#%E8%8A%82', true), { file: '材料/项目 一.md', anchor: '节' })
+  assert.deepEqual(referenceParts('a#1%20.md', false), { file: 'a#1%20.md', anchor: '' })
   assert.equal(localReference('a.md#x', true), 'a.md#x')
   for (const path of ['file:///tmp/x.txt', 'https://site/a.md', 'javascript:open.js', '//host/path.md'])
     assert.equal(localReference(path, true), null)
+})
+
+test('reply checks batch visible paths, share duplicates and never open or watch a file', async () => {
+  const { actions, api, dispatch, getState, watched } = fixture()
+  dispatch({ type: 'workdir_switched', info: { ...getState().info, cwd: '/root' } })
+  const batches: string[][] = []
+  Object.assign(api, { checkFiles: async (inputs: string[], cwd: string) => {
+    assert.equal(cwd, '/root')
+    batches.push(inputs)
+    return inputs.map(path => path !== 'missing.md')
+  } })
+  const paths = Array.from({ length: MAX_REPLY_FILE_CHECKS }, (_, i) => i + '.md')
+  const results = await Promise.all([...paths, paths[0], 'missing.md'].map(path => actions.checkReplyFile(path, '/root')))
+  assert.deepEqual(batches, [paths, ['missing.md']])
+  assert.deepEqual(results, [...paths.map(() => '/root'), '/root', null])
+  assert.equal(getState().drawer, null)
+  assert.deepEqual(watched, [])
+  // The target may be gone by the time the link is clicked.
+  api.resolveFile = async () => { throw new Error('deleted') }
+  await actions.openReplyFile(paths[0], '', '/root')
+  assert.ok(getState().files.error)
+  assert.deepEqual(watched, [])
+})
+
+test('only fully qualified reply paths can be checked outside the original workspace', async () => {
+  const { actions, api, dispatch, getState } = fixture()
+  const checked: string[] = []
+  Object.assign(api, { checkFiles: async (inputs: string[]) => {
+    checked.push(...inputs)
+    return inputs.map(() => true)
+  } })
+  const windows = 'D:\\Reports', posix = '/Reports'
+  dispatch({ type: 'workdir_switched', info: { ...getState().info, cwd: windows } })
+  for (const origin of ['C:\\Reports', null]) {
+    for (const file of ['/Reports/qty.md', '\\Reports\\qty.md', 'D:qty.md', '\\\\host\\share\\qty.md'])
+      assert.equal(await actions.checkReplyFile(file, origin), null)
+  }
+  assert.equal(await actions.checkReplyFile('D:/Reports/qty.md', 'C:\\Reports'), windows)
+  assert.equal(await actions.checkReplyFile('D:\\Reports\\qty.md', null), windows)
+  actions.resetWorkspace()
+  dispatch({ type: 'workdir_switched', info: { ...getState().info, cwd: posix } })
+  assert.equal(await actions.checkReplyFile('//host/share/qty.md', null), null)
+  assert.equal(await actions.checkReplyFile('D:/Reports/qty.md', null), null)
+  assert.equal(await actions.checkReplyFile('/Reports/qty.md', '/other'), posix)
+  assert.deepEqual(checked, ['D:/Reports/qty.md', 'D:\\Reports\\qty.md', '/Reports/qty.md'])
+})
+
+test('relative reply paths need their original workspace and stale checks cannot cross a switch', async () => {
+  const { actions, api, dispatch, getState } = fixture()
+  const switchTo = (cwd: string) => {
+    actions.resetWorkspace()
+    dispatch({ type: 'workdir_switched', info: { ...getState().info, cwd } })
+  }
+  switchTo('/a')
+  let release!: (results: boolean[]) => void
+  let calls = 0
+  Object.assign(api, { checkFiles: () => { calls++; return new Promise<boolean[]>(resolve => { release = resolve }) } })
+  assert.equal(await actions.checkReplyFile('same.md', null), null)
+  assert.equal(await actions.checkReplyFile('same.md', '/b'), null)
+  assert.equal(calls, 0)
+  const stale = actions.checkReplyFile('same.md', '/a')
+  await Promise.resolve()
+  switchTo('/b')
+  await actions.openReplyFile('same.md', '', '/a')
+  assert.equal(getState().drawer, null)
+  switchTo('/a')
+  release([true])
+  assert.equal(await stale, null)
+  Object.assign(api, { checkFiles: async () => { throw new Error('offline') } })
+  assert.equal(await actions.checkReplyFile('same.md', '/a'), null)
 })
 
 test('expansion limits precede lexing, table construction and bitmap decode', () => {

@@ -253,6 +253,7 @@ interface AgentApi extends DraftApi {
   rebuildMemoryIndexes: Invoke<'memory:rebuild-indexes'>
   addDocs: Invoke<'memory:add-docs'>
   resolveFile: Invoke<'files:resolve'>
+  checkFiles: Invoke<'files:check'>
   listFiles: Invoke<'files:list'>
   previewFile: Invoke<'files:preview'>
   revealFile: Invoke<'files:reveal'>
