@@ -868,9 +868,9 @@ for (const file of [false, true, 'web'] as const) test(file === 'web' ? 'web exc
 
 test('truncated quoted reply carries timeline link so main model can call read_conversation before commit_route to recover omitted middle content', { timeout: DSH_TIMEOUT_MS }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-quote-read-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const historyDb = openIndependentHistory({ file: path.join(dir, 'history.db') })
   t.after(() => historyDb.close())
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
   const fullReply = [
     '背景排查已完成，共梳理了 4 个模块的超时配置：',
