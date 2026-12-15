@@ -902,6 +902,10 @@ test('sidebar report opens from a reply and retains reading position', async ({ 
 test('isolated web reader respects navigation, permissions and lifecycle', async ({ scenario }, info) => {
   const run = await scenario({ phase: 'memory', bridge: 'real' })
   const { application, page } = await run.start('web-reader')
+  // This scenario clicks the composer while the reader is open. Narrow windows overlay it.
+  const readerWindow = await application.browserWindow(page)
+  await readerWindow.evaluate(win => win.setSize(1360, 860))
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThan(1132)
   await application.evaluate(({ session }) => {
     const guest = session.fromPartition('persist:viva-reader', { cache: false })
     guest.protocol.handle('https', request => {

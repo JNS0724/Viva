@@ -156,7 +156,6 @@ test('formatQuotedReply attaches original link, marks truncation, escapes closin
 
 test('history-db, schema, reader, review, export, and legacy migration round-trip user message quotes', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viva-quote-db-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const dbPath = path.join(dir, 'history.db')
 
   // Simulate a legacy DB missing the `quote` column on `messages`.
@@ -178,6 +177,7 @@ test('history-db, schema, reader, review, export, and legacy migration round-tri
 
   const db = openHistoryDb({ file: dbPath })
   t.after(() => db.close())
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
   const quote: MessageQuote = {
     messageId: 'm1',
