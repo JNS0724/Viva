@@ -129,6 +129,20 @@ async function pageSteps(win: SmokeWindow, outDir: string, expect: Expect) {
   expect(page.title === `#${OTHER_ASK}` && page.rows.includes(OTHER_ASK) && page.act === '关掉这件' && page.said.some((text: string) => text.includes(`收到：「${OTHER_ASK}」`)),
     'its line should open the 后台 page, the task shown whole', page)
   await capture(win, outDir, 'tasks-page')
+  const zoom = await win.webContents.getZoomFactor()
+  try {
+    await win.webContents.setZoomFactor(2)
+    const sizes = await run(win, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const page = document.getElementById('tasks-page')
+      resolve([page, ...['.tp-main', '.tp-head', '.tp-scroll'].map(selector => page.querySelector(selector))].map(el => ({
+        name: el.className, width: el.clientWidth, height: el.clientHeight, content: el.scrollWidth,
+      })))
+    })))`)
+    expect(sizes.every(({ width, height, content }: { width: number, height: number, content: number }) =>
+      width > 0 && height > 0 && content <= width + 1), 'zoomed task details should fit without horizontal clipping', sizes)
+  } finally {
+    await win.webContents.setZoomFactor(zoom)
+  }
   // Its list folds to a narrow strip (« at its head) and unfolds from there (»); the task shown stays.
   await run(win, `document.querySelector('#tasks-page .tp-side .tp-fold').click()`)
   const folded = await until(win, `(() => {
