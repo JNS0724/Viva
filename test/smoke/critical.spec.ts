@@ -726,7 +726,10 @@ test('sidebar terminal runs a real shell, keeps its session across tabs and rest
   const input = drawer.locator('.xterm-helper-textarea')
   await expect(input).toBeFocused()
   const command = async (text: string) => {
+    // The PTY can focus xterm before the shell starts reading interactive input.
+    await expect(screen).toContainText(/\S/)
     await page.keyboard.type(text)
+    await expect(screen).toContainText(text)
     await page.keyboard.press('Enter')
   }
   const { cwd } = await page.evaluate(() => window.agent.getInfo())
