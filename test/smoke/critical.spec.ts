@@ -734,7 +734,7 @@ test('sidebar terminal runs a real shell, keeps its session across tabs and rest
   }
   const { cwd } = await page.evaluate(() => window.agent.getInfo())
   fs.writeFileSync(path.join(cwd, 'viva-check.txt'), 'WORKSPACE_OK')
-  const readFile = process.platform === 'win32' ? 'Get-Content viva-check.txt' : 'cat viva-check.txt'
+  const readFile = process.platform === 'win32' ? '[IO.File]::ReadAllText("$PWD/viva-check.txt")' : 'cat viva-check.txt'
   await command(readFile)
   await expect(screen).toContainText('WORKSPACE_OK')
   await drawer.screenshot({ path: info.outputPath('terminal-running.png') })
