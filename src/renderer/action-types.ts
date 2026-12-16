@@ -95,6 +95,7 @@ export interface ActionPayloads extends ConversationPayloads {
   toast_hide: { key: number }
   tab_activate: { id?: number, direction?: number }
   tab_close: { id: number }
+  terminal_open: { id: number }
   tab_tree: { open: boolean }
   files_listed: { path: string, truncated?: boolean, entries: State['files']['folders'][string] }
   files_toggled: { path: string }

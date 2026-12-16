@@ -163,6 +163,8 @@ interface DraftApi extends LanguageApi {
   onDraft: (callback: (draft: import('../shared/composer-draft.ts').DraftSnapshot) => void) => Unlisten
 }
 interface AgentApi extends DraftApi {
+  terminalCommand: Invoke<'terminal:command'>
+  onTerminal: (fn: (event: import('../shared/terminal.ts').TerminalEvent) => void) => Unlisten
   clearBrowserData: Invoke<'browser:clear'>
   browserExcerpt: Invoke<'browser:excerpt'>
   browserCommand: Invoke<'browser:command'>

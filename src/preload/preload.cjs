@@ -69,6 +69,12 @@ contextBridge.exposeInMainWorld('agent', /** @satisfies {AgentApi} */ ({
     ipcRenderer.on('language:changed', listener)
     return () => ipcRenderer.removeListener('language:changed', listener)
   },
+  terminalCommand: (id, command) => ipcRenderer.invoke('terminal:command', id, command),
+  onTerminal: (fn) => {
+    const listener = (/** @type {Electron.IpcRendererEvent} */ _event, /** @type {import('../shared/terminal.ts').TerminalEvent} */ data) => fn(data)
+    ipcRenderer.on('terminal:event', listener)
+    return () => ipcRenderer.removeListener('terminal:event', listener)
+  },
   clearBrowserData: () => ipcRenderer.invoke('browser:clear'),
   browserExcerpt: (id, href) => ipcRenderer.invoke('browser:excerpt', id, href),
   browserCommand: (id, command) => ipcRenderer.invoke('browser:command', id, command),

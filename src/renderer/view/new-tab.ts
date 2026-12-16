@@ -31,7 +31,7 @@ function home(handlers: Handlers, id: number) {
   folder.setAttribute('aria-label', t('tabs.tree'))
   const shortcuts = h('div', { class: 'start-actions' },
     shortcut('globe', t('tabs.web'), () => { input.focus(); input.select() }),
-    folder, tasks)
+    folder, tasks, shortcut('terminal', t('tabs.terminal'), handlers.openTerminal))
   const element = h('div', { class: 'reader-start' },
     h('label', { class: 'start-query' }, icon('search', 16), input), shortcuts, results)
   function render() {

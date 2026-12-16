@@ -7,7 +7,7 @@ export function createTabsActions({ getState, dispatch, files, warn }: Pick<Acti
 }) {
   function resume() {
     const f = getState().files
-    if (f.browser) return
+    if (f.browser || f.terminal) return
     if (f.selected || f.requested) return files.refreshPreview()
     files.refreshTaskFiles()
   }

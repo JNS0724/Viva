@@ -22,6 +22,7 @@ const id = z.string().max(MAX_ID_CHARS)
 const fileOwner = z.object({ taskId: id, runId: id, segmentId: id }).strict()
 const path = z.string().max(MAX_PATH_CHARS)
 const count = z.number().int().nonnegative()
+const terminalSize = { cols: z.int().min(2).max(1000), rows: z.int().min(1).max(500) }
 const record = z.looseObject({})
 const images = z.array(z.looseObject({ id })).max(MAX_IMAGES)
 const quotedTask = z.strictObject({
@@ -65,6 +66,13 @@ export const IPC_ARGS = Object.freeze({
   'diagnostics:debug': z.tuple([z.boolean()]),
   'language:get': read(none),
   'language:set': z.tuple([z.enum(['system', 'zh-CN', 'en'])]),
+  'terminal:command': z.tuple([count, z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('open'), cwd: path.min(1), ...terminalSize }),
+    z.strictObject({ action: z.literal('resize'), ...terminalSize }),
+    z.strictObject({ action: z.literal('write'), data: z.string().min(1).max(65536) }),
+    z.strictObject({ action: z.literal('ack'), length: z.int().positive() }),
+    z.strictObject({ action: z.literal('close') }),
+  ])]),
   'browser:clear': none,
   'browser:excerpt': z.tuple([count, path]),
   'browser:command': z.tuple([count, z.union([

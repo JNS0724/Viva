@@ -1,4 +1,5 @@
 import { registerBrowser } from './browser.ts'
+import { registerTerminal } from './terminal.ts'
 import { pathToFileURL } from 'node:url'
 import { t } from '../shared/i18n/translate.ts'
 import { randomBytes } from 'node:crypto'
@@ -592,7 +593,12 @@ app.whenReady().then(async () => {
   const started = await keeper.start()
   forwardChannels(started)
   shellPreferences = await started.connection.control<Preferences>('preferences-get')
-  registerBrowser(ipcMain, () => win, pathToFileURL(path.join(CODE_ROOT, 'src', 'renderer', 'index.html')).href)
+  const trusted = pathToFileURL(path.join(CODE_ROOT, 'src', 'renderer', 'index.html')).href
+  registerBrowser(ipcMain, () => win, trusted)
+  registerTerminal(ipcMain, () => win, trusted, async () => {
+    const info = await (await backendConnection()).rpc('agent:info', []) as import('../shared/agent-info.ts').AgentInfo
+    return info.cwd
+  })
   registerThemeIpc(ipcMain, {
     getTheme: () => shellPreferences.theme,
     saveTheme: async (theme) => {

@@ -10,6 +10,7 @@ import { fileItems } from './selectors.ts'
  * written; what is open and selected stays.
  */
 export const initialFiles = Object.freeze({
+  terminal: null as number | null,
   browser: null as import('../shared/browser.ts').BrowserPage | null,
   bookmark: null as { label: string, offset: number } | null,
   taskKey: null as TaskFileKey | null,

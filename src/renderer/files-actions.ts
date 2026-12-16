@@ -240,7 +240,7 @@ export function createFilesActions({ api, getState, dispatch, errorMessage, warn
     retryTaskFiles() { return listTaskFiles(getState().files.taskKey) },
     refreshTaskFiles() {
       const { drawer, files } = getState()
-      if (drawer === 'browse' && !files.browser && !files.requested && !files.selected && (!files.loading || files.loading === 'task-files') && !files.links.length && !files.error) void listTaskFiles(files.taskKey)
+      if (drawer === 'browse' && !files.terminal && !files.browser && !files.requested && !files.selected && (!files.loading || files.loading === 'task-files') && !files.links.length && !files.error) void listTaskFiles(files.taskKey)
     },
     leaveReader: stop,
     resetWorkspace() {

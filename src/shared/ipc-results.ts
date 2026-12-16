@@ -86,6 +86,7 @@ export interface IpcResults {
   'diagnostics:clear': { status: 'cleared' | 'cleanup_pending' | 'busy' }
   'diagnostics:debug': void
   'diagnostics:status': { state: 'initializing' | 'ready' | 'stalled' | 'unavailable' | 'closed'; droppedCount: number; queuedBytes: number; activeCount: number; exporting: boolean; debugRemainingMs: number; cleanupPending: boolean }
+  'terminal:command': boolean
   'browser:clear': boolean
   'browser:excerpt': import('./file-quote.ts').WebQuote | null
   'browser:command': boolean
