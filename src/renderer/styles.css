@@ -981,6 +981,16 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-touched { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .file-preview { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+/* view/browse.ts — task file paths can wrap, even in a long, scrolling list. */
+[data-file-list] > [data-file-row] { flex: none; }
+[data-file-list] > button[data-file-row] {
+  display: flex; flex-direction: column; gap: var(--titlebar-compact-gap);
+  height: auto; padding: var(--browse-gap) var(--titlebar-gutter);
+  text-align: start;
+}
+[data-file-list] > button[data-file-row] > span { word-break: break-all; }
+[data-file-row] > small { color: var(--ink-3); font-size: var(--reader-label); font-weight: 400; }
+[data-file-row] time { flex: none; white-space: nowrap; }
 .file-head { display: flex; flex-direction: column; gap: 8px; }
 .file-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .file-title-name { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1404,7 +1414,7 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
 .tp-empty { align-items: center; justify-content: center; padding: 40px; }
 .tp-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 28px; border-bottom: 1px solid var(--line); }
 /* Stacked two-row detail header for background tasks (view/tasks-page.ts): title + actions on row 1, model badge + status on row 2. */
-.tp-head-stacked { flex-direction: column; align-items: stretch; gap: 8px; }
+.tp-head-stacked { flex-flow: column nowrap; align-items: stretch; gap: 8px; }
 .tp-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 /* Two-row copy beside the maid avatar in scheduled task details (view/schedules-page.ts). */
 .fu-head { flex-wrap: nowrap; align-items: center; gap: 14px; }
@@ -1458,6 +1468,23 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
   .fu-head { flex-wrap: wrap; }
   .fu-head > .tp-head-copy { flex: 1 1 180px; }
   .tp-scroll { padding-right: 42px; }
+}
+
+/* At high zoom, share the available height with the task list. A folded list stays beside the detail. */
+@media (max-width: 640px) {
+  #tasks-page:has(> .tp-side[data-folded="false"]) { flex-direction: column; }
+  #tasks-page > .tp-side[data-folded="false"] {
+    width: 100%; max-height: 30%; padding-block: 4px; border-right: 0; border-bottom: 1px solid var(--line);
+  }
+  #tasks-page > .tp-side > * { flex-shrink: 0; }
+  #tasks-page .tp-side-head { padding-bottom: 0; }
+  #tasks-page .tp-group { padding-block: 4px; }
+  #tasks-page .tp-main { min-height: 0; }
+  #tasks-page .tp-head-stacked { max-height: 65%; overflow-y: auto; padding: 8px 12px; }
+  #tasks-page .tp-head-stacked > * { flex-shrink: 0; }
+  #tasks-page .tp-title { flex-basis: 3em; }
+  #tasks-page .tp-head-meta { flex-wrap: nowrap; gap: 6px; }
+  #tasks-page .tp-act, #tasks-page .tp-files { padding-inline: 8px; }
 }
 
 /* ---------- 能力 page (view/capabilities.ts, capability-*.ts): skills, MCP and plugins as tabs, each listed beside the one picked ---------- */

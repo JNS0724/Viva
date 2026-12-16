@@ -664,6 +664,45 @@ test('task progress stays compact and opens the selected worker', async ({ scena
   await expect(grips).toHaveCount(0)
   await mainWindow.evaluate(win => win.webContents.setZoomFactor(1))
   await expect(grips).toHaveCount(2)
+
+  // The task detail's Artifacts button opens a list of files and sources in the drawer.
+  await page.evaluate(async () => {
+    const { initialState, reduce } = await import(new URL('./state.js', location.href).href) as typeof import('../../src/renderer/state.ts')
+    const { renderDrawer } = await import(new URL('./view/drawer.js', location.href).href) as typeof import('../../src/renderer/view/drawer.ts')
+    const drawer = document.createElement('aside')
+    drawer.className = 'drawer'
+    drawer.id = 'artifacts-fixture'
+    drawer.dataset.overHub = 'true'
+    document.body.append(drawer)
+    const key = { taskId: 'task', runId: 'run', segmentId: 'segment' }
+    const row = { ...key, title: '对比不同环境的依赖版本并生成项目构建报告', at: Date.now() }
+    const rows = [
+      { ...row, path: 'report.md', historical: false },
+      { ...row, href: 'https://example.org/' + 'a'.repeat(100) },
+      ...Array.from({ length: 20 }, (_, i) => ({ ...row, title: row.title.repeat(3),
+        path: '项目/构建产物/' + 'a'.repeat(96) + i + '.log', historical: false })),
+    ]
+    const state = reduce(initialState, { type: 'files_task_list', key, list: { rows, epoch: 1, limited: false, historical: false } })
+    const handlers = { openTaskFile: file => { drawer.dataset.opened = file.path } } as Handlers
+    renderDrawer(drawer, { ...state, drawer: 'browse' }, handlers)
+  })
+  const drawer = page.locator('#artifacts-fixture')
+  for (const width of [360, 560]) {
+    await drawer.evaluate((el, width) => el.style.setProperty('--drawer-width', width + 'px'), width)
+    await expect(drawer).toHaveCSS('width', width + 'px')
+    const list = drawer.locator('[data-file-list]')
+    await list.screenshot({ path: info.outputPath('task-artifacts-' + width + '.png') })
+    await expect(list.locator('[data-file-row]')).toHaveCount(22)
+    expect(await list.evaluate(el => ({
+      fits: el.scrollWidth <= el.clientWidth + 1,
+      scrolls: el.scrollHeight > el.clientHeight,
+      overflow: [...el.querySelectorAll<HTMLElement>('[data-file-row]')].filter(row =>
+        row.scrollHeight > row.clientHeight + 1 || row.scrollWidth > row.clientWidth + 1).length,
+    }))).toEqual({ fits: true, scrolls: true, overflow: 0 })
+  }
+  await drawer.locator('button[data-file-row]').last().click()
+  await expect(drawer).toHaveAttribute('data-opened', '项目/构建产物/' + 'a'.repeat(96) + '19.log')
+  await drawer.evaluate(el => el.remove())
 })
 
 test('sidebar report opens from a reply and retains reading position', async ({ scenario }, info) => {

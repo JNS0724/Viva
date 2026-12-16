@@ -260,7 +260,7 @@ export function browseView(root: HTMLElement, state: State, handlers: Handlers) 
   const files = list ? [
     h('strong', { text: list.historical ? t('browse.taskHistory') : t('browse.task') }),
     ...list.rows.map(row => {
-      const suffix = ' · ' + row.title + ' · ' + new Date(row.at).toLocaleTimeString()
+      const time = new Date(row.at).toLocaleTimeString()
       const key = JSON.stringify([row.taskId, row.runId, row.segmentId, 'href' in row ? ['link', row.href] : row.path, list.epoch])
       if ('href' in row) {
         const href = safeHref(webReference(row.href))
@@ -269,11 +269,15 @@ export function browseView(root: HTMLElement, state: State, handlers: Handlers) 
         const node = existing.get(key) ?? h('div', { class: 'browse-bar', 'data-file-row': key },
           h('button', { type: 'button', class: 'file-name md-link', title: href, onClick: () => handlers.openLink(href) }),
           button(t('browse.copy'), () => handlers.copyAddress(href)))
-        node.firstElementChild!.textContent = '↗ ' + url.host + url.pathname + suffix
+        node.firstElementChild!.textContent = '↗ ' + url.host + url.pathname + ' · ' + row.title + ' · ' + time
         return node
       }
-      const node = existing.get(key) ?? h('button', { type: 'button', class: 'btn btn-outline btn-small', 'data-file-row': key })
-      node.textContent = row.path + suffix
+      const node = existing.get(key) ?? h('button', { type: 'button', class: 'btn btn-outline btn-small', 'data-file-row': key },
+        h('span', { text: row.path }), h('small', { class: 'browse-bar' }, h('span', { class: 'file-name' }), h('time')))
+      const meta = node.lastElementChild!
+      meta.firstElementChild!.textContent = row.title
+      meta.lastElementChild!.textContent = time
+      node.title = row.path + ' · ' + row.title + ' · ' + time
       node.onclick = () => handlers.openTaskFile(row, list.epoch)
       return node
     }),
