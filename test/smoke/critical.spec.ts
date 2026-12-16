@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { execFileSync } from 'node:child_process'
 import { test, expect } from './fixtures.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -703,6 +704,75 @@ test('task progress stays compact and opens the selected worker', async ({ scena
   await drawer.locator('button[data-file-row]').last().click()
   await expect(drawer).toHaveAttribute('data-opened', '项目/构建产物/' + 'a'.repeat(96) + '19.log')
   await drawer.evaluate(el => el.remove())
+})
+
+test('sidebar terminal runs a real shell, keeps its session across tabs and restarts after exit', async ({ scenario }, info) => {
+  const run = await scenario({ phase: 'setup', bridge: 'real' })
+  const { page, application } = await run.start('terminal')
+  const windowHandle = await application.browserWindow(page)
+  await windowHandle.evaluate(win => win.setSize(1420, 850))
+  const problems: string[] = []
+  page.on('console', message => {
+    if (message.type() === 'error' && !message.text().includes('/history-search-frame.html')) problems.push(message.text())
+  })
+  page.on('pageerror', error => problems.push(error.message))
+  const drawer = page.locator('#drawer')
+  const toggle = page.locator('#toggle-drawer')
+  await toggle.click()
+  await drawer.screenshot({ path: info.outputPath('terminal-home.png') })
+  const launch = drawer.getByRole('button', { name: '终端', exact: true })
+  await launch.click()
+  const screen = drawer.locator('.xterm-rows')
+  const input = drawer.locator('.xterm-helper-textarea')
+  await expect(input).toBeFocused()
+  const command = async (text: string) => {
+    await page.keyboard.type(text)
+    await page.keyboard.press('Enter')
+  }
+  const { cwd } = await page.evaluate(() => window.agent.getInfo())
+  fs.writeFileSync(path.join(cwd, 'viva-check.txt'), 'WORKSPACE_OK')
+  const readFile = process.platform === 'win32' ? 'Get-Content viva-check.txt' : 'cat viva-check.txt'
+  await command(readFile)
+  await expect(screen).toContainText('WORKSPACE_OK')
+  await drawer.screenshot({ path: info.outputPath('terminal-running.png') })
+  if (process.platform === 'win32') {
+    // The test runner launches Viva directly. The shell should retain the same integrity level.
+    const level = execFileSync('whoami.exe', ['/groups'], { encoding: 'utf8' }).match(/S-1-16-\d+/)?.[0]
+    expect(level).toBeTruthy()
+    await command("whoami.exe /groups | ForEach-Object { if ($_ -match 'S-1-16-\\d+') { $matches[0] } }")
+    await expect(screen).toContainText(level!)
+    console.log('[smoke] terminal integrity matches launcher', level)
+  }
+  const width = await screen.evaluate(el => el.clientWidth)
+  await drawer.locator('.drawer-head [data-enlarged]').click()
+  await expect.poll(() => screen.evaluate(el => el.clientWidth)).toBeGreaterThan(width)
+  await drawer.locator('.drawer-head [data-enlarged]').click()
+  await page.evaluate(() => window.agent.setTheme('light'))
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await drawer.screenshot({ path: info.outputPath('terminal-light.png') })
+  await drawer.getByRole('button', { name: '新标签页', exact: true }).click()
+  await launch.click()
+  await expect(input).toBeFocused()
+  await expect(screen).not.toContainText('WORKSPACE_OK')
+  await drawer.getByRole('tab', { name: '终端 1' }).click()
+  await expect(screen).toContainText('WORKSPACE_OK')
+  await drawer.getByRole('button', { name: '收起抽屉' }).click()
+  await toggle.click()
+  await expect(screen).toContainText('WORKSPACE_OK')
+  await expect(input).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveAttribute('data-open', 'true')
+  await page.keyboard.press('Control+c')
+  await command('exit 7')
+  await expect(drawer.getByRole('status')).toContainText('退出码 7')
+  await drawer.getByRole('button', { name: '重新启动' }).click()
+  await expect(input).toBeFocused()
+  await command(readFile)
+  await expect(screen).toContainText('WORKSPACE_OK')
+  await drawer.getByRole('button', { name: '关闭标签页 终端 2' }).click()
+  await drawer.getByRole('button', { name: '关闭标签页 终端 3' }).click()
+  await expect(drawer).toHaveAttribute('data-open', 'false')
+  expect(problems).toEqual([])
 })
 
 test('sidebar report opens from a reply and retains reading position', async ({ scenario }, info) => {

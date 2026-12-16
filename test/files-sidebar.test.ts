@@ -39,6 +39,29 @@ function fixture() {
   return { api, actions, dispatch, getState, watched, tabs, web, choose(id: number) { choice = id } }
 }
 
+test('terminal tabs survive file navigation and are cleared on workspace reset', async () => {
+  const { createWorkDirActions } = await import('../src/renderer/workdir-actions.ts')
+  const { dispatch, getState, actions, tabs, api } = fixture()
+  dispatch({ type: 'terminal_open', id: 5 })
+  await tabs.newTab()
+  assert.equal(getState().files.terminal, null)
+  await tabs.selectTab(1)
+  assert.equal(getState().files.terminal, 5)
+  await actions.selectFile('notes.txt')
+  assert.equal(getState().files.terminal, null)
+  assert.equal(getState().files.selected, 'notes.txt')
+  const dirs = createWorkDirActions({ api: api as unknown as AgentApi, dispatch, getState, errorMessage: String, showToast() {} })
+  await dirs.switchTo('/other')
+  assert.equal(getState().workDir.confirm, '/other')
+  dirs.cancelConfirm()
+  await tabs.selectTab(1)
+  assert.equal(getState().files.terminal, 5)
+  actions.resetWorkspace()
+  dispatch({ type: 'files_reset' })
+  assert.equal(getState().files.terminal, null)
+  assert.equal(getState().tabs.items.length, 1)
+})
+
 test('reopen restores only the bounded page group and position, changed targets fail before watch', async () => {
   const { dispatch, actions, getState, api, watched } = fixture()
   await actions.selectFile('a.txt')

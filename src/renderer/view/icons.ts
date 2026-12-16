@@ -1,6 +1,8 @@
 const NS = 'http://www.w3.org/2000/svg'
 
 const ICONS = {
+  terminal: [['rect', { x: 2, y: 4, width: 20, height: 16, rx: 3 }], ['path', { d: 'm6 9 3 3-3 3m6 0h5' }]],
+  clear: [['path', { d: 'm3 15 11-11a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H8l-5-5Zm5-5 8 7m-5 3h10' }]],
   outline: [['path', { d: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11' }]],
   quote: [['path', { d: 'M10 6H4v7h6v-2c0 5-2 7-5 8M20 6h-6v7h6v-2c0 5-2 7-5 8' }]],
   wrap: [['path', { d: 'M3 6h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 16h5' }]],

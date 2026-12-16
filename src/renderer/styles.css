@@ -823,6 +823,20 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .tab[aria-selected="true"] { background: var(--accent); color: var(--bg); }
 .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .drawer-body > .row-between .label { color: var(--ink-3); }
+/* view/terminal.ts — the PTY remains attached to its tab while the panel is hidden. */
+.drawer-body:has(> .terminal-panel) { padding: 0; }
+.terminal-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.terminal-panel .terminal-bar, .terminal-panel .terminal-notice {
+  flex: none; color: var(--ink-2); padding: var(--browse-gap) var(--titlebar-gutter);
+}
+.terminal-bar { border-bottom: 1px solid var(--line); }
+.terminal-bar .file-name { font-size: 12px; }
+.terminal-screen { flex: 1; min-height: 0; overflow: hidden; margin: var(--titlebar-gutter) var(--browse-gap) var(--browse-gap) var(--titlebar-gutter); }
+.terminal-host, .terminal-host .xterm { height: 100%; }
+.terminal-host .xterm { font-variant-ligatures: none; }
+.terminal-host .xterm .xterm-viewport { background-color: var(--drawer-bg); }
+.terminal-notice { justify-content: space-between; border-top: 1px solid var(--line); font-size: 13px; }
+.terminal-notice button { flex: none; }
 
 /* view/browse.ts, view/drawer.ts and view/files-panel.ts */
 .drawer-resize { position: absolute; z-index: 2; -webkit-app-region: no-drag; inset: 0 auto 0 0; width: var(--browse-gap); cursor: ew-resize; touch-action: none; }
@@ -932,13 +946,16 @@ body:has(.hub[data-open="true"]) .titlebar, body:has(.drawer[data-open="true"]) 
 .start-query { height: var(--reader-query); padding-inline: calc(var(--browse-gap) * 2); font-size: var(--reader-text); box-shadow: var(--reader-query-shadow); border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius-tile); color: var(--ink-2); }
 .start-query:focus-within { border-color: var(--accent); }
 .start-query input { min-width: 0; flex: 1; background: transparent; border: 0; outline: none; font: inherit; color: var(--ink); }
-.start-actions { margin-top: calc(var(--browse-gap) * 2.5); gap: calc(var(--browse-gap) * 1.25); }
+.start-actions { margin-top: calc(var(--browse-gap) * 2.5); gap: calc(var(--browse-gap) * 1.25); flex-wrap: wrap; }
 .start-actions button, .start-row { border: 0; background: transparent; color: var(--ink); font: inherit; border-radius: var(--browse-gap); padding: var(--browse-gap); }
 .start-actions button {
   background: color-mix(in srgb, var(--raised) 70%, var(--drawer-bg)); flex-direction: column;
-  flex: 1; font-weight: 500; min-height: var(--reader-shortcut); border-radius: var(--titlebar-gutter);
+  flex: 1; min-width: calc(var(--reader-button) * 2); font-weight: 500; min-height: var(--reader-shortcut); border-radius: var(--titlebar-gutter);
 }
 .start-actions button:is(:hover,[aria-pressed=true]), .start-row:hover { background: var(--raised); color: var(--accent); }
+@container (width < 380px) {
+  .start-actions button { flex-basis: calc(50% - var(--browse-gap)); }
+}
 .start-results { flex-direction: column; align-items: stretch; gap: 0; }
 .start-results small { font-size: var(--reader-label); color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .start-results > small { margin: calc(var(--browse-gap) * 3) var(--browse-gap) var(--browse-gap); }
@@ -1469,7 +1486,6 @@ button.tp-group[aria-expanded="true"] .tp-group-chevron { transform: rotate(90de
   .fu-head > .tp-head-copy { flex: 1 1 180px; }
   .tp-scroll { padding-right: 42px; }
 }
-
 /* At high zoom, share the available height with the task list. A folded list stays beside the detail. */
 @media (max-width: 640px) {
   #tasks-page:has(> .tp-side[data-folded="false"]) { flex-direction: column; }

@@ -74,6 +74,18 @@ export function copyPageLibraryPackages(root: string, output: string, libraries:
   return [...packages]
 }
 
+/** xterm 6.0's DOM renderer uses a style attribute for RGB and contrast-adjusted
+ * cell colors. Apply those two properties via CSSOM in the page copy, leaving
+ * installed packages untouched and keeping the renderer's strict CSP. */
+function adaptTerminalColors() {
+  const file = path.join(OUT, 'node_modules/@xterm/xterm/lib/xterm.mjs')
+  const source = fs.readFileSync(file, 'utf8')
+  const original = '_addStyle(t,e){t.setAttribute("style",`${t.getAttribute("style")||""}${e};`)}'
+  const adapted = '_addStyle(t,e){const [key,value]=e.split(":");if(key==="color"||key==="background-color")t.style.setProperty(key,value)}'
+  if (source.split(original).length !== 2) throw new Error('Review xterm color rendering against the page CSP after upgrading xterm')
+  fs.writeFileSync(file, source.replace(original, adapted))
+}
+
 function build() {
   fs.rmSync(OUT, { recursive: true, force: true })
   emitCode()
@@ -82,6 +94,7 @@ function build() {
   assets.forEach(copy)
   const libraries = pageLibraries()
   const packages = copyPageLibraryPackages(ROOT, OUT, libraries)
+  adaptTerminalColors()
   if (!fs.existsSync(ENTRY)) throw new Error(`the build has no ${path.relative(ROOT, ENTRY)}`)
   console.log(`[build] out/: code from tsc, ${assets.length} other files, ${packages.length} page library packages (${packages.join(', ')})`)
 }

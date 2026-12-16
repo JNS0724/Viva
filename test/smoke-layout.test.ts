@@ -26,8 +26,9 @@ test('the source smoke tests cover independent memory, schedules and real task r
   const source = (file: string) => fs.readFileSync(path.join(import.meta.dirname, 'smoke', file), 'utf8')
   const specs = ['critical.spec.ts', ...integrationSpecs()]
   const titles = specs.flatMap(file => [...source(file).matchAll(/\btest\('([^']+)'/g)].map(match => match[1]))
-  assert.equal(titles.length, 22)
+  assert.equal(titles.length, 23)
   for (const title of [
+    'sidebar terminal runs a real shell, keeps its session across tabs and restarts after exit',
     'isolated web reader respects navigation, permissions and lifecycle',
     'sidebar report opens from a reply and retains reading position',
     'task progress stays compact and opens the selected worker',

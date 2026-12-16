@@ -11,7 +11,7 @@ function renderTabs(view: DrawerView, state: State) {
   const children = tabReaders(state).map(({ id, reader }) => {
     const web = reader.browser
     const path = reader.selected || reader.requested
-    const name = web ? web.title || web.href : path ? path.split('/').at(-1) || path :
+    const name = reader.terminal ? t('tabs.terminal') + ' ' + reader.terminal : web ? web.title || web.href : path ? path.split('/').at(-1) || path :
       reader.taskKey ? t('browse.task') : reader.links.length ? t('browse.sources') : t('tabs.new')
     const existing = tabs.querySelector<HTMLElement>('[data-reader-id="' + id + '"]')
     const tab = existing ?? h('div', { class: 'reader-tab', 'data-reader-id': id },
@@ -20,7 +20,7 @@ function renderTabs(view: DrawerView, state: State) {
     tab.dataset.blank = String(blank(reader))
     const button = tab.querySelector('button')!
     const active = state.tabs.active === id
-    if (button.textContent !== name) button.replaceChildren(icon(web ? 'globe' : path ? 'file' : 'layers', 15), h('span', { text: name }))
+    if (button.textContent !== name) button.replaceChildren(icon(reader.terminal ? 'terminal' : web ? 'globe' : path ? 'file' : 'layers', 15), h('span', { text: name }))
     button.title = web ? web.href : path || name
     button.setAttribute('aria-selected', String(active))
     button.tabIndex = active ? 0 : -1

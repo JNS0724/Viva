@@ -27,6 +27,7 @@ import { createExtensionActions } from './extension-actions.ts'
 import { createProposalActions } from './proposal-actions.ts'
 import { createDoneNotice } from './done-notice-actions.ts'
 import { createTabsActions } from './tabs-actions.ts'
+import { createTerminalActions } from './terminal-actions.ts'
 import { shouldRefreshTaskFiles } from './files-state.ts'
 import { createFilesActions } from './files-actions.ts'
 import { createHistoryActions } from './history-actions.ts'
@@ -190,6 +191,7 @@ function dispatch(action: Action) {
   if (next.tasks.seen !== state.tasks.seen) storeSeen(next.tasks.seen)
   const refreshList = shouldRefreshTaskFiles(state, next, action)
   const oldBrowser = state.files.browser
+  if (state.tabs !== next.tabs || state.files.terminal !== next.files.terminal) terminals.sync(next)
   if (oldBrowser || state.tabs !== next.tabs || next.files.browser) browser.sync(state, next)
   state = next
   if (isResourceQuote(state.quote) && !quoteRoot) rememberQuoteScope()
@@ -518,6 +520,7 @@ const capabilityActions = createCapabilityActions({
 })
 const filesActions = createFilesActions({ api, getState: () => state, dispatch, errorMessage, warn: historyActions.showToast })
 const tabs = createTabsActions({ getState: () => state, dispatch, files: filesActions, warn: historyActions.showToast })
+const terminals = createTerminalActions({ api, getState: () => state, dispatch, leaveReader: filesActions.leaveReader })
 const browser = createBrowserActions({ api, getState: () => state, dispatch, escape: closeTopmost,
   ...tabs, leaveReader: filesActions.leaveReader, warn: historyActions.showToast, choose: choosePage,
   find: () => findWeb(dom.drawer), refresh: updateWebLayout })
@@ -581,6 +584,8 @@ const handlers = {
   ...importFlowActions,
   ...filesActions,
   ...tabs,
+  openTerminal: terminals.openTerminal,
+  terminalPanel: terminals.terminalPanel,
   browserCommand: browser.command,
   askClearBrowser: browser.askClearBrowser,
   cancelClearBrowser: browser.cancelClearBrowser,
@@ -1196,6 +1201,7 @@ async function boot() {
   wireDismissal()
   wireBrowse(handlers)
   api.onBrowser(browser.receive)
+  api.onTerminal(terminals.receive)
   wireFolderDrop()
   api.onIslandAction?.((action) => handlers.islandAction(action))
   // Coming to the window, or leaving it, changes what 已完成 waits for (done-notice-actions.ts).

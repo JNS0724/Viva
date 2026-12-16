@@ -210,6 +210,10 @@ const readers = new WeakMap<HTMLElement, { preview: unknown, mode: string, local
 
 export function browseView(root: HTMLElement, state: State, handlers: Handlers) {
   const f = state.files
+  if (f.terminal) {
+    readers.delete(root)
+    return [handlers.terminalPanel(f.terminal)]
+  }
   if (f.browser) {
     readers.delete(root)
     return webView(root, handlers, f.browser, state.tabs)

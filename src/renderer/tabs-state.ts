@@ -4,7 +4,7 @@ import { initialFiles } from './files-state.ts'
 
 export const MAX_TABS = 10
 type Reader = State['files']
-export type SavedReader = Pick<Reader, 'browser' | 'history' | 'index' | 'taskKey' | 'links' | 'source' | 'requested'> & {
+export type SavedReader = Pick<Reader, 'browser' | 'terminal' | 'history' | 'index' | 'taskKey' | 'links' | 'source' | 'requested'> & {
   selected: string | null, version?: string
 }
 type Tab = { id: number, saved?: SavedReader }
@@ -12,17 +12,20 @@ export const initialTabs = Object.freeze({ items: [{ id: 1 }] as Tab[], active: 
   back: [] as number[], forward: [] as number[] })
 
 export function saveReader(f: State['files']): SavedReader {
-  return { browser: f.browser, selected: f.selected, history: f.history, index: f.index, source: f.source, version: f.preview?.version ?? f.expectedVersion,
+  return { terminal: f.terminal, browser: f.browser, selected: f.selected, history: f.history, index: f.index, source: f.source, version: f.preview?.version ?? f.expectedVersion,
     taskKey: f.taskKey, links: f.links, requested: f.requested }
 }
 export function blank(f: SavedReader) {
-  return !f.browser && !f.selected && !f.requested && !f.links.length && !f.taskKey
+  return !f.terminal && !f.browser && !f.selected && !f.requested && !f.links.length && !f.taskKey
 }
 export function tabReaders(state: State) {
   return state.tabs.items.map(tab => ({ id: tab.id, reader: tab.saved ?? saveReader(state.files) }))
 }
 export function hasLiveWeb(state: State) {
   return tabReaders(state).some(({ reader }) => reader.browser && !['sleeping', 'blocked'].includes(reader.browser.error ?? ''))
+}
+export function hasTerminal(state: State) {
+  return tabReaders(state).some(({ reader }) => reader.terminal !== null)
 }
 const taskId = (key?: TaskFileKey | null) => key && [key.taskId, key.runId, key.segmentId]
 const identity = (source?: TaskFileSource | null) => JSON.stringify([taskId(source?.key), source?.epoch])
@@ -49,6 +52,11 @@ function activate(state: State, id: number, close = false, direction = 0): State
 }
 
 export const TAB_ACTIONS = {
+  terminal_open: (state, { id }) => {
+    if (!state.files.terminal && !blank(saveReader(state.files))) return state
+    return { ...state, tabs: { ...state.tabs, tree: false },
+      files: { ...state.files, terminal: id, loading: null, taskList: null, error: null } }
+  },
   tab_activate: (state, { id, direction }) => {
     if (id === state.tabs.active) return state
     if (id === undefined) return state.tabs.items.length < MAX_TABS ? activate(state, state.tabs.serial + 1) : state
